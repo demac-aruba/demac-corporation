@@ -183,6 +183,12 @@ test('an already-cancelled clean Project booking can recover with one guarded re
   const sources = await call('history_sources', { projectId: input.projectId });
   assert.equal(sources.status, 200, JSON.stringify(sources.body));
   assert.equal(sources.body.sources[0].appointmentId, 'DEMO-OLD');
+  const blockedRef = db.collection('bookingCapacityLocks').doc(lockId('2026-09-21', 'DEMO-VAN', '09:30'));
+  await blockedRef.set({ kind: 'internal', active: true, blockId: 'demo-internal' });
+  const blocked = await call('history_preview', { ...input, requestId: 'legacy-recovery-blocked' });
+  assert.equal(blocked.body.options?.length ?? 0, 0);
+  assert.equal((await blockedRef.get()).data().blockId, 'demo-internal');
+  await blockedRef.set({ active: false });
   const preview = await call('history_preview', input);
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   const confirm = { requestId: 'legacy-recovery-confirm', offerId: preview.body.offer.id,

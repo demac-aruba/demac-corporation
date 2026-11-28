@@ -40,7 +40,7 @@ async function main(){
  try {for(const width of [1440,390]){
   const context=await browser.newContext({viewport:{width,height:1000}}), page=await context.newPage();const errors=[],external=[],groupWrites=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await context.route('**/*',route=>{const url=route.request().url();if(url.startsWith(origin))return route.continue();if(url==='https://us-central1-demo-dynamic-fleet.cloudfunctions.net/officeBookingAuthority'){const req=route.request().postDataJSON();if(req.action==='save_van_schedule_groups')groupWrites.push(req.data);assert.ok(['get_van_schedule_groups','save_van_schedule_groups'].includes(req.action));return route.fulfill({json:{success:true,version:1,groups:[]}});}external.push(url);return route.abort();});
+  await context.route('**/*',route=>{const url=route.request().url();if(url.startsWith(origin))return route.continue();if(url==='https://us-central1-demo-dynamic-fleet.cloudfunctions.net/officeBookingAuthority'){const req=route.request().postDataJSON();if(req.action==='list_internal_blocks')return route.fulfill({json:{blocks:[]}});if(req.action==='save_van_schedule_groups')groupWrites.push(req.data);assert.ok(['get_van_schedule_groups','save_van_schedule_groups'].includes(req.action));return route.fulfill({json:{success:true,version:1,groups:[]}});}external.push(url);return route.abort();});
   await page.clock.install({time:new Date('2026-10-27T12:00:00Z')});await page.goto(origin);
   await page.locator('[data-van-lane]').nth(3).waitFor();
   assert.equal(await page.locator('[data-van-lane]').count(),4);

@@ -25,6 +25,7 @@ const {
   assignmentCapacityInterval,
   candidateAvailability,
   capacityLockSlots,
+  internalSlotKey,
   intervalsOverlap,
   workOrderBlocksOperationalMoveCapacity,
   workOrderCapacityInterval,
@@ -96,7 +97,9 @@ async function loadSchedulingData(db, startDate, endDate) {
     db.collection("vanHalfDaySchedules").get(),
   ]);
   return canonicalizeSchedulingData({
-    internalBlocks: snapshotItems(internalLocks).filter(lock => lock.kind === "internal" && lock.active && lock.slot),
+    internalSlotKeys: new Set(snapshotItems(internalLocks)
+      .filter(lock => lock.kind === "internal" && lock.active && lock.slot)
+      .map(lock => internalSlotKey(lock.date, lock.vanId, lock.slot))),
     workOrders: snapshotItems(workOrderSnapshot),
     services: snapshotItems(serviceSnapshot),
     properties: snapshotItems(propertySnapshot),

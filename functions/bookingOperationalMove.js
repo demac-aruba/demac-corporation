@@ -393,9 +393,17 @@ function createOperationalMoveAuthority({
       const guard = overtime ? afterHoursGuard(targetDate, requiredVanId) : null;
       const guardRef = guard ? db.collection(collections.capacityLocks).doc(guard.id) : null;
       const guardSnapshot = guardRef ? await transaction.get(guardRef) : null;
+      const sourceLocks = await Promise.all((appointment.capacityLockIds || []).map(lockId => transaction.get(db.collection(collections.capacityLocks).doc(lockId))));
+      if (sourceLocks.some(snapshot => snapshot.exists && snapshot.data().active !== false && snapshot.data().appointmentId !== id)) {
+        throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, 'The source reservation ownership changed; no reservations were released.');
+      }
+      for (const { snapshot } of lockSnapshots) {
+        const lock = snapshot.data();
+        if (lock?.kind === "internal" && lock.active !== false) {
+          throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, "El spot está bloqueado para uso interno.", { reason: "internal-capacity-block" });
+        }
+      }
       if (overtime) {
-        const sourceLocks = await Promise.all((appointment.capacityLockIds || []).map((lockId) => transaction.get(db.collection(collections.capacityLocks).doc(lockId))));
-        if (sourceLocks.some((snapshot) => snapshot.exists && snapshot.data().active !== false && snapshot.data().appointmentId !== id)) throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, 'The source reservation ownership changed; no reservations were released.');
         const linked = existingLinkedWorkOrderIds(appointment, currentOrders);
         if (currentOrders.some((order) => order.appointmentAssignmentRole === 'support') || linked.length !== overtime.sourceOrders.length || (appointment.workOrderIds || []).length !== linked.length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'Linked Work Orders changed. Use the coordinated appointment workflow.');
         for (const { snapshot } of lockSnapshots) {
@@ -414,7 +422,7 @@ function createOperationalMoveAuthority({
         return { success: true, appointmentId: id, proposal: overtime.proposal };
       }
 
-      // Capacity locks are a concurrency guard, not a second hidden scheduling rule.
+      // Internal reservations and overtime locks were verified above.
       // If the visible canonical work-order schedule has no conflict, detached/stale lock
       // ownership is healed by the atomic lock swap below. Concurrent real bookings still
       // collide on these lock documents and Firestore retries one transaction safely.

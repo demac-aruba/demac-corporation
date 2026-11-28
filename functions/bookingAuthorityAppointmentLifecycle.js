@@ -217,6 +217,15 @@ function createBookingAppointmentLifecycle({
   }
   if (!schedulingProvider) throw new Error("A schedulingProvider is required.");
 
+  async function ownedReleaseRefs(transaction, appointmentId, lockIds = []) {
+    const refs = (Array.isArray(lockIds) ? lockIds : []).map(lockId => db.collection(collections.capacityLocks).doc(lockId));
+    const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+    return refs.filter((_, index) => {
+      const lock = snapshots[index].data();
+      return lock?.active !== false && lock?.appointmentId === appointmentId;
+    });
+  }
+
   async function cancelAppointment({ appointmentId, reason, note = "", actor = {} } = {}) {
     const id = cleanText(appointmentId, 180);
     if (!id) {
@@ -275,6 +284,7 @@ function createBookingAppointmentLifecycle({
         }
       }
 
+      const releaseRefs = await ownedReleaseRefs(transaction, id, appointment.capacityLockIds);
       const actorInfo = actorFields(actor);
       const event = historyEvent({
         kind: "cancelled",
@@ -309,8 +319,8 @@ function createBookingAppointmentLifecycle({
           updatedAt: now.toISOString(),
         }), { merge: true });
       }
-      for (const lockId of Array.isArray(appointment.capacityLockIds) ? appointment.capacityLockIds : []) {
-        transaction.set(db.collection(collections.capacityLocks).doc(lockId), compactObject({
+      for (const ref of releaseRefs) {
+        transaction.set(ref, compactObject({
           active: false,
           releasedAtIso: now.toISOString(),
           updatedAtIso: now.toISOString(),
@@ -663,6 +673,7 @@ function createBookingAppointmentLifecycle({
       const newWorkOrderIds = new Set(workOrderIds);
       const oldWorkOrderIds = Array.isArray(current.workOrderIds) ? current.workOrderIds : [];
       const oldLockIds = Array.isArray(current.capacityLockIds) ? current.capacityLockIds : [];
+      const releaseRefs = await ownedReleaseRefs(transaction, id, oldLockIds.filter(lockId => !newLockIds.has(lockId)));
       const actorInfo = actorFields(actor);
       const previousSchedule = scheduleSnapshot(current);
       const nextSchedule = {
@@ -754,9 +765,8 @@ function createBookingAppointmentLifecycle({
           updatedAt: now.toISOString(),
         }), { merge: true });
       }
-      for (const oldLockId of oldLockIds) {
-        if (newLockIds.has(oldLockId)) continue;
-        transaction.set(db.collection(collections.capacityLocks).doc(oldLockId), compactObject({
+      for (const ref of releaseRefs) {
+        transaction.set(ref, compactObject({
           active: false,
           releasedAtIso: now.toISOString(),
           updatedAtIso: now.toISOString(),

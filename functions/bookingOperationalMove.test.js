@@ -582,3 +582,17 @@ test('four morning slots on a half-day Van do not create a phantom afternoon con
   assert.equal(db.read('appointments/APT-1').startTime, '13:30');
   assert.equal(db.read('workOrders/MORNING').time, '08:30');
 });
+
+
+test("normal drag preserves internal reservations at the destination or in a stale source reference", async () => {
+  const { supportCapacityLock } = require("./bookingAdhocSupport");
+  const destination = supportCapacityLock("2026-08-18", "VAN-2", "14:30").id;
+  for (const id of [destination, "OLD-1"]) {
+    const { db, authority } = fixture({
+      [`bookingCapacityLocks/${id}`]: { kind: "internal", active: true, blockId: "internal-test" },
+    });
+    const before = structuredClone([...db.store]);
+    await assert.rejects(() => authority.moveAppointment(moveInput()), { code: BOOKING_ERROR_CODES.SLOT_CONFLICT });
+    assert.deepEqual([...db.store], before);
+  }
+});

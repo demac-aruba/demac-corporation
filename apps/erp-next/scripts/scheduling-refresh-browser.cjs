@@ -92,6 +92,10 @@ async function runCase(browser, origin, label, viewport) {
   page.on('pageerror',e=>errors.push(e.message));
   await context.route('**/*',route=>{
     if(route.request().url().startsWith(origin+'/'))return route.continue();
+    if(route.request().url()==='https://us-central1-demo-demac-scheduling.cloudfunctions.net/officeBookingAuthority') {
+      assert.equal(route.request().postDataJSON().action, 'list_internal_blocks');
+      return route.fulfill({json:{blocks:[]}});
+    }
     if(route.request().url()==='https://us-central1-demo-demac-scheduling.cloudfunctions.net/projectAuthority') {
       assert.deepEqual(route.request().postDataJSON(),{action:'schedule_list',data:{}});
       return route.fulfill({json:{success:true,projects:projectSnapshots}});
@@ -192,7 +196,7 @@ async function main(){
   await build({absWorkingDir:APP,tsconfig:path.join(APP,'tsconfig.json'),stdin:{contents:entry,loader:'tsx',resolveDir:APP},outfile:path.join(output,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
     define:{'process.env':JSON.stringify({NODE_ENV:'production',NEXT_PUBLIC_FIREBASE_PROJECT_ID:'demo-demac-scheduling',NEXT_PUBLIC_PERFORMANCE_TELEMETRY_ENABLED:'false'})},
     plugins:[{name:'synthetic-read-boundary',setup(b){b.onResolve({filter:/.*/},args=>{
-      if(args.importer.endsWith('shared-projects.ts')&&path.basename(args.path)==='session')return {path:'session',namespace:'synthetic'};
+      if(['shared-projects.ts','office-booking-authority.ts'].includes(path.basename(args.importer))&&path.basename(args.path)==='session')return {path:'session',namespace:'synthetic'};
       if(!args.importer.endsWith('live-scheduling-overview.tsx'))return;
       const key=path.basename(args.path);if(stubs[key])return {path:key,namespace:'synthetic'};
     });b.onLoad({filter:/.*/,namespace:'synthetic'},args=>({contents:stubs[args.path],loader:'tsx',resolveDir:APP}));}}]});

@@ -18,7 +18,8 @@ permissions:
 
 jobs:
   support-browser:
-    runs-on: ubuntu-latest
+    # Playwright 1.57 publishes Chromium for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       GCLOUD_PROJECT: demo-demac-support

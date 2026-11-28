@@ -584,3 +584,65 @@ test("internal van time reserves all requested slots, rejects support and releas
   assert.equal((await list()).blocks.length,0);
   await authority.addSupport(addInput());
 });
+
+test("released internal spots retain audit only on the group and cannot reappear on reused booking locks", async () => {
+  const { internalVanBlocks } = require("./internalVanBlocks");
+  const { db, authority } = fixture();
+  const actor = addInput().actor;
+  const block = {date: DATE, vanId: "VAN-2", start: "13:30", count: 1, reason: "Office", blockId: require("node:crypto").randomUUID()};
+  const lock = supportCapacityLock(DATE, block.vanId, block.start);
+  const call = (action, data=block) => internalVanBlocks(db, action, data, actor);
+  await call("create_internal_block");
+  await call("release_internal_block");
+  assert.deepEqual(db.read("bookingCapacityLocks/"+lock.id), {...lock, active:false});
+  await authority.addSupport(addInput());
+  await call("release_internal_block");
+  assert.equal(db.read("bookingCapacityLocks/"+lock.id).active,true);
+  assert.equal((await call("list_internal_blocks",{start:DATE,end:DATE})).blocks.length,0);
+  assert.equal(db.read("bookingCapacityLocks/INTERNAL-"+block.blockId).releasedBy.id,actor.id);
+});
+
+test("internal booking validates calendar, conditioned crew, business window, legacy service duration and complete slot set", async () => {
+  const { internalVanBlocks } = require("./internalVanBlocks");
+  const block = {date:DATE,vanId:"VAN-2",start:"13:30",count:1,reason:"Office",blockId:require("node:crypto").randomUUID()};
+  for (const [seed, params] of [
+    [{},{date:"2026-02-30"}], [{},{start:"10:30",count:2}], [{},{reason:{}}],
+    [{"staffAbsences/abs":{staffId:"support-driver-date",active:true,fromDate:DATE,toDate:DATE}},{}],
+    [{"calendarClosures/holiday":{date:DATE,active:true}},{}],
+    [{"vanHalfDaySchedules/half":{weekday:"4",active:true,vanId:"VAN-2",workdayStart:"08:00",workdayEnd:"11:30"}},{start:"11:30"}],
+    [{"workOrders/legacy":{date:DATE,time:"13:30",vanId:"VAN-2",status:"Confirmada",serviceId:"legacy"},
+      "services/legacy":{durationMinutes:120}},{start:"14:30"}],
+    [{["bookingCapacityLocks/"+supportCapacityLock(DATE,"VAN-2","14:30").id]:{active:true,appointmentId:"existing"}},{count:2}],
+  ]) {
+    const {db}=fixture(seed);
+    await assert.rejects(internalVanBlocks(db,"create_internal_block",{...block,...params},addInput().actor));
+    assert.equal(db.read("bookingCapacityLocks/INTERNAL-"+block.blockId),undefined);
+    assert.equal(db.read("bookingCapacityLocks/"+supportCapacityLock(DATE,"VAN-2","13:30").id),undefined);
+  }
+});
+
+test("internal blocks read only the dated crew, required service definitions and calendar settings", async () => {
+  const { internalVanBlocks } = require("./internalVanBlocks");
+  const { db } = fixture();
+  const reads = [];
+  const runTransaction = db.runTransaction.bind(db);
+  db.runTransaction = callback => runTransaction(async tx => {
+    const read = tx.get.bind(tx);
+    tx.get = ref => {
+      reads.push({collection:ref.collectionName, id:ref.id, filters:ref.filters});
+      return read(ref);
+    };
+    return callback(tx);
+  });
+  await internalVanBlocks(db,"create_internal_block",{
+    date:DATE,vanId:"VAN-2",start:"13:30",count:2,reason:"Office",blockId:require("node:crypto").randomUUID()
+  },addInput().actor);
+  const readsOf = collection => reads.filter(item => item.collection === collection);
+  assert.deepEqual(readsOf("staffProfiles").map(item => item.id).sort(),["support-driver-date","support-helper-date","support-third-date"]);
+  assert.deepEqual(readsOf("staffAbsences").map(item => item.filters[0].value).sort(),["support-driver-date","support-helper-date","support-third-date"]);
+  assert.equal(readsOf("services").length,0);
+  assert.deepEqual(readsOf("businessSettings").map(item => item.id),["business-calendar"]);
+  for (const name of ["workOrders","dailyVanAssignments","calendarClosures"]) {
+    assert.deepEqual(readsOf(name).map(item => item.filters),[[{field:"date",operator:"==",value:DATE}]]);
+  }
+});

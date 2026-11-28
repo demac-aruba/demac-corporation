@@ -502,3 +502,33 @@ test('legacy appointment stays unclassified when property gains independent dwel
   assert.equal(db.read('appointments/APT-LIVE-1').status, 'cancelled');
   assert.equal(db.read('appointments/APT-LIVE-1').dwellingId, undefined);
 });
+
+
+test("stale appointment lock IDs cannot release an internal Van reservation on cancel or reschedule", async () => {
+  const reserved = { kind: "internal", active: true, blockId: "internal-test" };
+  for (const operation of ["cancelAppointment", "rescheduleAppointment"]) {
+    const { db, lifecycle } = fixture({
+      "bookingOffers/OFR-RESCHEDULE-1": openOffer(),
+      "bookingCapacityLocks/lock-old-0830": reserved,
+    });
+    await lifecycle[operation]({
+      appointmentId: "APT-LIVE-1", reason: "Customer change",
+      offerId: "OFR-RESCHEDULE-1", offerVersion: 1, optionId: "OPT-NEW",
+    });
+    assert.deepEqual(db.read("bookingCapacityLocks/lock-old-0830"), reserved);
+    assert.equal(db.read("bookingCapacityLocks/lock-old-0930").active, false);
+  }
+});
+
+test("late internal reservation blocks reschedule without changing original capacity or work order", async () => {
+  const { db, lifecycle } = fixture({
+    "bookingOffers/OFR-RESCHEDULE-1": openOffer(),
+    "bookingCapacityLocks/lock-new-1430": { kind: "internal", active: true, blockId: "internal-test" },
+  });
+  await assert.rejects(lifecycle.rescheduleAppointment({
+    appointmentId: "APT-LIVE-1", reason: "Customer change",
+    offerId: "OFR-RESCHEDULE-1", offerVersion: 1, optionId: "OPT-NEW",
+  }), error => error.code === "slot_conflict");
+  assert.equal(db.read("bookingCapacityLocks/lock-old-0830").active, true);
+  assert.equal(db.read("workOrders/WO-APT-LIVE-1-1").date, "2098-12-20");
+});

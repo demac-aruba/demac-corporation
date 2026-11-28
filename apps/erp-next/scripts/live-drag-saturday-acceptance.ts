@@ -76,3 +76,13 @@ requireCondition(candidates.some((candidate) => candidate.start === '13:30'), 'S
 requireCondition(candidates.some((candidate) => candidate.start === '08:30'), 'Saturday drag must preserve the normal 08:30 morning start.');
 
 console.log('Saturday live drag acceptance passed: candidate keys and rendered drop targets share one canonical Monday-Saturday schedule.');
+
+const fifthVanCapacity = { ...capacityState, vans: new Map(capacityState.vans) };
+fifthVanCapacity.vans.set('VAN-5', { id: 'VAN-5', active: true, status: '' });
+const blocked = new Set([liveMoveTargetKey('VAN-5', '13:30')]);
+const twoSpots = { ...appointment, scheduledSlotCount: 2, scheduledDurationMinutes: 60 };
+const availableMoves = liveDragMoveCandidates(saturday!, twoSpots, [assignment], fifthVanCapacity, blocked);
+requireCondition(availableMoves.some(slot => slot.vanId === 'VAN-5' && slot.start === '08:30'),
+  'A new active van should be available through the canonical fleet.');
+requireCondition(!availableMoves.some(slot => slot.vanId === 'VAN-5' && ['10:30', '13:30'].includes(slot.start)),
+  'Move must reject any blocked start it owns, including the next service spot across lunch.');

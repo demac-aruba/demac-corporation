@@ -62,6 +62,7 @@ export function liveOperationalMoveCapacityCandidates(
   appointment: BrowserAppointmentRecord,
   jobs: CalendarDispatchJob[],
   capacityState: LiveOperationalCapacityState | null = null,
+  blockedSpots?: ReadonlySet<string>,
 ): CandidateSlot[] {
   if (!day.isOpen || liveCompanyClosureReason(capacityState, day.dateKey) || appointment.status === 'cancelled' || appointment.assignments.length !== 1) return [];
 
@@ -77,7 +78,8 @@ export function liveOperationalMoveCapacityCandidates(
   const otherJobs = jobs.filter((job) => !assignmentIds.has(job.id) && job.status !== 'cancelled');
   const candidates: CandidateSlot[] = [];
 
-  for (const van of previewVans.filter((resource) => resource.active)) {
+  const vans = capacityState ? [...capacityState.vans.values()] : previewVans;
+  for (const van of vans.filter(resource => resource.active)) {
     if (!liveVanOperationallyAvailable(capacityState, van.id, day.dateKey)) continue;
     const halfDay = liveVanIsHalfDay(capacityState, van.id, day.dateKey);
     const schedule = liveVanHalfDaySchedule(capacityState, van.id, day.dateKey);
@@ -91,6 +93,7 @@ export function liveOperationalMoveCapacityCandidates(
       const ownedStarts = weeklyRest
         ? Array.from({ length: capacitySlotCount }, (_, index) => minutesToTime(timeToMinutes(start) + index * 60))
         : starts.slice(startIndex, startIndex + capacitySlotCount);
+      if (blockedSpots && ownedStarts.some(time => blockedSpots.has(liveMoveTargetKey(van.id, time)))) continue;
       const ordinaryEnd = halfDay ? timeToMinutes(liveVanHalfDaySchedule(capacityState, van.id, day.dateKey)?.workdayEnd || '13:00') : dayEnd;
       const possibleOvertime = weeklyRest || ownedStarts.length < capacitySlotCount || timeToMinutes(end) > ordinaryEnd;
       if (possibleOvertime && ((!weeklyRest && van.id === appointment.assignments[0].vanId) || !ownedStarts.length || timeToMinutes(end) >= 24 * 60 || appointment.status !== 'confirmed')) continue;
@@ -128,10 +131,11 @@ export function liveDragMoveCandidates(
   appointment: BrowserAppointmentRecord | undefined,
   jobs: CalendarDispatchJob[],
   capacityState: LiveOperationalCapacityState | null = null,
+  blockedSpots?: ReadonlySet<string>,
 ): CandidateSlot[] {
   if (!appointment || appointment.status === 'cancelled' || appointment.assignments.length !== 1) return [];
   const current = appointmentSnapshot(appointment);
-  return liveOperationalMoveCapacityCandidates(day, appointment, jobs, capacityState)
+  return liveOperationalMoveCapacityCandidates(day, appointment, jobs, capacityState, blockedSpots)
     .filter((slot) => !(slot.vanId === current.primaryVanId && slot.start === current.primaryStart));
 }
 
