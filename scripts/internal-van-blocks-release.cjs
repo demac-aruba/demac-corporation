@@ -117,46 +117,41 @@ function applyHunks(directory, diff, file) {
     );
   }
 }
-// Older customer channels intentionally keep their own v15 offer semantics.
-// Backport only the approved atomic roster check inside the existing transaction.
-function synchronizeAgentCrew(root, candidate) {
-  const filename = "bookingAuthoritySchedulingProvider.js";
-  const file = path.join(candidate,filename);
-  const source = fs.readFileSync(file,"utf8");
-  if (!source.includes('"erp-booking-scheduling-provider-v15"') || source.includes("regular-crew-changed")) return [];
-  const reviewed="ff02340169e6f8eaace308eea115b44dec5876d8";
-  const rosterProvider=run("git",["show",reviewed+":functions/"+filename],{cwd:root});
-  const first=rosterProvider.indexOf("      // Regular bookings can be prepared before an atomic fleet transfer commits.");
-  const end=rosterProvider.indexOf("      if (option.workloadSupport)", first);
-  assert.ok(first>=0 && end>first);
-  const staleCrewCheck=rosterProvider.slice(first,end);
-  assert.ok(staleCrewCheck.includes("regular-crew-changed"));
-  const anchor="      const halfDaySchedules = canonical.vanHalfDaySchedules;";
-  const oldImport='const { canonicalizeSchedulingData } = require("./bookingVanIdentity");';
-  assert.equal(source.split(anchor).length,2,"Ambiguous v15 capacity transaction");
-  let result=source;
-  if (!source.includes('canonicalizeSchedulingData, resolveCanonicalVanId')) {
-    assert.equal(source.split(oldImport).length,2);
-    result=result.replace(oldImport,'const { canonicalizeSchedulingData, resolveCanonicalVanId } = require("./bookingVanIdentity");');
+// The two WhatsApp functions use the shared provider with a customer context.
+// Upgrade only provider code and the specific dependencies that resolve crews
+// and calendar dates. Full output and commit parity is checked on both packages.
+const customerProviderSteps = [
+  {before:"359b9b30a575208c8c390c41a2919561c33cbf37",after:"f615370af669a234c0bd2501234efa20a9132a56",
+    files:["bookingAuthoritySchedulingProvider.js","bookingAuthoritySchedulingEngine.js"]},
+  {before:"8327da2c4eef7cf9f07d2ab54100838069a83712",after:"ff02340169e6f8eaace308eea115b44dec5876d8",
+    files:["bookingAuthoritySchedulingProvider.js","bookingSchedulingPrimitives.js","vanRosterHistory.js"]},
+];
+function synchronizeCustomerProvider(root, candidate) {
+  const observed=fs.readFileSync(path.join(candidate,"bookingAuthoritySchedulingProvider.js"),"utf8");
+  if (!observed.includes('"erp-booking-scheduling-provider-v15"')) return [];
+  const changed=new Set();
+  for(const {before,after,files} of customerProviderSteps) {
+    for(const file of files) {
+      const source="functions/"+file;
+      const patch=run("git",["diff",before,after,"--",source],{cwd:root});
+      assert.ok(patch,"Missing reviewed provider delta: "+file);
+      const canonical=run("git",["show",after+":"+source],{cwd:root});
+      const current=path.join(candidate,file);
+      if(fs.existsSync(current) && fs.readFileSync(current,"utf8")===canonical) continue;
+      try {
+        run("git",["apply","--no-index","-p2","--reverse","--check","-"],{cwd:candidate,input:patch});
+        continue;
+      } catch { /* Forward application must match the actual deployed source. */ }
+      applyHunks(candidate,patch,file);
+      changed.add(file);
+    }
   }
-  fs.writeFileSync(file,result.replace(anchor,staleCrewCheck+anchor));
-  const touched=[filename];
-  // Include the paired effective-date helpers where the archived caller predates them.
-  for(const relative of ["bookingSchedulingPrimitives.js","vanRosterHistory.js"]) {
-    const canonical=run("git",["show",reviewed+":functions/"+relative],{cwd:root});
-    const live=path.join(candidate,relative);
-    if(fs.existsSync(live) && (fs.readFileSync(live,"utf8")===canonical ||
-      (relative==="bookingSchedulingPrimitives.js" && fs.readFileSync(live,"utf8").includes("require('./vanRosterHistory').crewForDate")))) continue;
-    const patch=run("git",["diff","8327da2c4eef7cf9f07d2ab54100838069a83712",reviewed,"--","functions/"+relative],{cwd:root});
-    applyHunks(candidate,patch,relative);
-    touched.push(relative);
-  }
-  return touched;
+  return [...changed];
 }
 function prepareSource(root, baseline, candidate, files, name) {
   fs.cpSync(baseline, candidate, { recursive: true });
   const original = manifest(baseline);
-  const compatibilityFiles=name.startsWith("processCustomerAgent") ? synchronizeAgentCrew(root,candidate) : [];
+  const compatibilityFiles=name.startsWith("processCustomerAgent") ? synchronizeCustomerProvider(root,candidate) : [];
   for (const file of files) {
     const diff = run("git", ["diff", BASE, "HEAD", "--", "functions/" + file], {
       cwd: root,
@@ -403,6 +398,19 @@ async function main() {
           ? "booking-dwelling-runtime-smoke.cjs"
           : "internal-van-blocks-smoke.cjs",
     });
+    if(name.startsWith("processCustomerAgent")) {
+      stage="customer-offer-and-commit-parity";
+      const modules=path.join(testRoot,"dependencies-"+result.dependencyLockSha256,"node_modules");
+      const makeCopy=(dir,label)=>{
+        const dest=path.join(testRoot,"parity-"+label);
+        fs.cpSync(dir,dest,{recursive:true});fs.symlinkSync(modules,path.join(dest,"node_modules"),"dir");
+        return dest;
+      };
+      const parity=run(process.execPath,["--require",path.join(root,"scripts/booking-dwelling-test-network.cjs"),path.join(root,"scripts/customer-booking-provider-parity.cjs"),
+        makeCopy(baseline.directory,"before"),makeCopy(candidate,"after")],{env:isolatedTestEnv(process.env)});
+      const match=parity.match(/CUSTOMER_BOOKING_PARITY_PASS (.+)/);
+      assert.ok(match,"Missing actual-source customer parity proof");record.customerParity=JSON.parse(match[1]);
+    }
     assert.equal(hash(manifest(candidate)), candidateHash);
     Object.assign(record, {
       tests: result.testsPassed,
