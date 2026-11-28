@@ -174,6 +174,10 @@ function routePolicy(routeConfig) {
     : ROUTE_POLICIES.ENFORCED;
 }
 
+function internalSlotKey(date, vanId, slot) {
+  return `${date}|${vanId}|${slot}`;
+}
+
 function candidateAvailability({ date, time, allocation, van, assignment, data, routeConfig, candidateZone, manualOperationalMove = false }) {
   if (manualOperationalMove) {
     if (!vanCanReceiveOperationalMove(van, assignment)) return null;
@@ -185,6 +189,8 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
   if (allocation.fullDay && (halfDay || time !== "08:30")) return null;
   const requestedInterval = assignmentCapacityInterval({ time, allocation, halfDay });
   if (!requestedInterval) return null;
+  if (data.internalSlotKeys?.size && requestedInterval.lockSlots.some(slot =>
+    data.internalSlotKeys.has(internalSlotKey(date, van.id, slot)))) return null;
 
   const sameVanOrders = data.workOrders
     .filter((order) => {
@@ -247,6 +253,7 @@ module.exports = {
   capacityLockSlots,
   endTimeFromDuration,
   endTimeFromOccupiedSlots,
+  internalSlotKey,
   intervalsOverlap,
   normalizeOrderTime,
   routePolicy,

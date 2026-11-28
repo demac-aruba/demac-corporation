@@ -76,6 +76,15 @@ const OFFICE_BOOKING_ACTIONS = Object.freeze({
   ADJUST_HISTORICAL_REGULAR_CAPACITY: "adjust_historical_regular_capacity",
 });
 
+const INTERNAL_BLOCK_ACTIONS = new Set(['list_internal_blocks', 'create_internal_block', 'release_internal_block']);
+
+function internalBlockRole(role) {
+  const normalized = cleanText(role, 80).toLowerCase().replace(/[\s-]+/g, "_");
+  if (["operation", "operations", "manager", "supervisor"].includes(normalized)) return "operations";
+  if (["project_manager", "projects"].includes(normalized)) return "project_manager";
+  return requireOfficeRole(role);
+}
+
 function requireOfficeRole(role) {
   const normalized = cleanText(role, 80).toLowerCase().replace(/[\s-]+/g, "_");
   if (!OFFICE_BOOKING_ROLES.includes(normalized)) {
@@ -559,8 +568,9 @@ function createOfficeBookingApi({
     }
     const profileSnapshot = await db.collection("users").doc(uid).get();
     const profile = profileSnapshot.exists ? profileSnapshot.data() || {} : {};
-    const role = requireOfficeRole(profile.role || decoded.role);
-    if (profile.active === false) {
+    const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(cleanText(request.body?.action, 120));
+    const role = isBlockAction ? internalBlockRole(profile.role) : requireOfficeRole(profile.role || decoded.role);
+    if (profile.active === false || (isBlockAction && profile.active !== true)) {
       const error = new Error("This user is inactive.");
       error.code = "permission_denied";
       throw error;
@@ -1184,6 +1194,10 @@ function createOfficeBookingApi({
 
   async function execute({ action, data = {}, identity }) {
     const actor = officeActor(identity);
+    if (INTERNAL_BLOCK_ACTIONS.has(action)) {
+      internalBlockRole(identity?.role);
+      return require('./internalVanBlocks').internalVanBlocks(db, action, data, actor);
+    }
     if (action === 'list_property_locations' || action === 'save_property_locations') {
       requireOfficeRole(identity?.role);
       const locations = createPropertyLocationService({ db });

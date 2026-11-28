@@ -95,8 +95,14 @@ function createHistoricalProjectProvider({ db, input: rawInput, uid }) {
     supportsHistoricalProjects: true,
     async checkAvailability({ now }) {
       const current = await evidence(now);
-      const sameDay = await db.collection('workOrders').where('date', '==', current.option.date).get();
-      if (sameDay.docs.some(doc => conflicts(doc.data(), current.option))) return { options: [], reason: 'Historical Van or technician capacity is occupied.' };
+      const { date, assignments } = current.option;
+      const lockRefs = current.slots.map(slot => db.collection('bookingCapacityLocks').doc(lockId(date, assignments[0].vanId, slot)));
+      const [sameDay, locks] = await Promise.all([
+        db.collection('workOrders').where('date', '==', date).get(),
+        db.getAll(...lockRefs),
+      ]);
+      if (locks.some(snap => snap.exists && snap.data().active !== false)
+        || sameDay.docs.some(doc => conflicts(doc.data(), current.option))) return { options: [], reason: 'Historical Van or technician capacity is occupied.' };
       return { options: [current.option], providerVersion: 'project-history-v1', metadata: {
         projectHistory: { ...input, actorId: uid }, bookingMode: 'backdated', backdatingAcknowledged: true, workAlreadyPerformed: true,
         originalSlots: current.originalSlots, historicalTechnicianIds: current.option.assignments[0].technicianIds,

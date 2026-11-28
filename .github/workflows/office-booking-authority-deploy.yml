@@ -28,6 +28,7 @@ on:
       - 'functions/servicePricingAuthority*'
       - 'apps/erp-next/**/appointment-charge*'
       - 'firebase.appointment-charges-test.json'
+      - 'functions/internalVanBlocks*'
       - 'functions/officeBookingAuthority.js'
       - 'functions/bookingScheduleHistory*'
       - 'functions/officeBookingAuthorityFacade.js'
@@ -112,6 +113,7 @@ on:
       - 'functions/servicePricingAuthority*'
       - 'apps/erp-next/**/appointment-charge*'
       - 'firebase.appointment-charges-test.json'
+      - 'functions/internalVanBlocks*'
       - 'functions/officeBookingAuthority.js'
       - 'functions/bookingScheduleHistory*'
       - 'functions/officeBookingAuthorityFacade.js'
@@ -255,7 +257,8 @@ jobs:
           NODE
 
   validate-appointment-charges:
-    runs-on: ubuntu-latest
+    # The pinned Playwright release supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
@@ -290,7 +293,7 @@ jobs:
         run: >-
           "$RUNNER_TEMP/charge-tools/node_modules/.bin/firebase" emulators:exec
           --only firestore --project demo-demac-charges --config firebase.appointment-charges-test.json
-          'node --test --test-concurrency=1 functions/appointmentCharges.emulator.test.cjs functions/serviceCatalogEditing.emulator.test.cjs'
+          'node --test --test-concurrency=1 functions/appointmentCharges.emulator.test.cjs functions/serviceCatalogEditing.emulator.test.cjs && node --test functions/internalVanBlocks.emulator.test.cjs'
       - name: Real component browser flows and visual evidence
         env:
           BOOKING_MODAL_TEST_TOOLS: ${{ runner.temp }}/charge-tools

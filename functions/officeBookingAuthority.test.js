@@ -486,3 +486,18 @@ test("multi-slot support cannot bypass Office authentication and role checks", a
   }
   assert.equal(calls, 0);
 });
+
+test("internal block actions require a provisioned active scheduling principal", async () => {
+  for (const [role, active, token, expected] of [
+    ["operations",true,"test-token",409], ["Project Manager",true,"test-token",409],
+    ["projects",true,"test-token",409], ["manager",true,"test-token",409],
+    ["office",false,"test-token",403], ["auditor",true,"test-token",403],
+    ["technician",true,"test-token",403], ["office",true,"",401],
+  ]) {
+    const api = createOfficeBookingApi({db:createDb({role, active}),verifyIdToken, bookingAuthority:createAuthority()});
+    for (const action of ["create_internal_block","release_internal_block","list_internal_blocks"]) {
+      const result=await api.handle(request({action,data:{}},token));
+      assert.equal(result.status,expected,role + " / " + action);
+    }
+  }
+});

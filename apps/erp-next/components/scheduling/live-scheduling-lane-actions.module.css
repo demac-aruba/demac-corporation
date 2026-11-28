@@ -22,17 +22,18 @@
   cursor: not-allowed;
 }
 
-.slotInteractive {
-  position: relative;
-}
-
 .slotCardButton {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
   border: 0;
-  border-radius: inherit;
+  padding: 0;
   background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -41,15 +42,13 @@
   outline-offset: 2px;
 }
 
-.slotContent {
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-}
+.availabilityLabel strong,
+.availabilityLabel span { display: block; }
+.availabilityLabel strong { color: var(--success); }
+.availabilityLabel span { color: var(--muted); }
 
 .slotActions {
-  position: relative;
-  z-index: 2;
+  grid-column: 1 / -1;
 }
 
 .vanPager {
@@ -463,3 +462,29 @@
   }
 
 }
+
+.blockedSlot.blockedSlot {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: default;
+}
+
+.blockedSlot > div:nth-child(2) > strong {
+  color: var(--text);
+}
+
+.blockDialog {
+  width: min(25rem, calc(100% - 2rem));
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.blockDialog::backdrop { background: rgb(5 12 23 / 48%); }
+.blockDialog h3 { margin-top: 0; }
+.blockDialog label { display: grid; gap: 0.35rem; }
+.blockDialog input, .blockDialog select { min-width: 0; padding: 0.5rem; font: inherit; }
+.blockDialog button + button { margin-inline-start: 0.5rem; }

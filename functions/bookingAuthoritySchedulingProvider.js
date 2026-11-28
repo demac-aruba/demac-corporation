@@ -25,6 +25,7 @@ const {
   assignmentCapacityInterval,
   candidateAvailability,
   capacityLockSlots,
+  internalSlotKey,
   intervalsOverlap,
   workOrderBlocksOperationalMoveCapacity,
   workOrderCapacityInterval,
@@ -69,6 +70,7 @@ function backdatingConfirmationRequired({ targetPassed, backdated, operationalMo
 async function loadSchedulingData(db, startDate, endDate) {
   const workOrderQuery = db.collection("workOrders").where("date", ">=", startDate).where("date", "<=", endDate);
   const [
+    internalLocks,
     workOrderSnapshot,
     serviceSnapshot,
     propertySnapshot,
@@ -81,6 +83,7 @@ async function loadSchedulingData(db, startDate, endDate) {
     businessSnapshot,
     halfDaySnapshot,
   ] = await Promise.all([
+    db.collection("bookingCapacityLocks").where("internalSlotDate", ">=", startDate).where("internalSlotDate", "<=", endDate).get(),
     workOrderQuery.get(),
     db.collection("services").get(),
     db.collection("properties").get(),
@@ -94,6 +97,9 @@ async function loadSchedulingData(db, startDate, endDate) {
     db.collection("vanHalfDaySchedules").get(),
   ]);
   return canonicalizeSchedulingData({
+    internalSlotKeys: new Set(snapshotItems(internalLocks)
+      .filter(lock => lock.kind === "internal" && lock.active && lock.slot)
+      .map(lock => internalSlotKey(lock.date, lock.vanId, lock.slot))),
     workOrders: snapshotItems(workOrderSnapshot),
     services: snapshotItems(serviceSnapshot),
     properties: snapshotItems(propertySnapshot),

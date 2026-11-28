@@ -245,3 +245,20 @@ test("full-day availability exposes work end and reserved capacity end separatel
   assert.equal(result.fullDay, true);
   assert.equal(result.slots, 6);
 });
+
+
+test("multi-spot availability checks every requested internal spot only on the same date and Van", () => {
+  const { internalSlotKey } = require("./bookingCapacityAvailability");
+  const date = "2026-08-24";
+  const data = { workOrders: [], services: [], properties: [], vanHalfDaySchedules: [],
+    internalSlotKeys: new Set([internalSlotKey(date, "VAN-1", "09:30")]) };
+  const check = (vanId, time, count) => candidateAvailability({
+    date, time, allocation: { quantity: 1, durationMinutes: count * 60, slots: count },
+    van: { id: vanId, active: true }, assignment: { driverStaffId:"driver", technicianIds:["driver"], status:"Disponible" },
+    data, routeConfig: { routePolicy: "advisory", zones: [] },
+  });
+  assert.equal(check("VAN-1", "08:30", 2), null);
+  assert.ok(check("VAN-2", "08:30", 2));
+  assert.ok(check("VAN-1", "08:30", 1));
+  assert.ok(check("VAN-1", "10:30", 1));
+});

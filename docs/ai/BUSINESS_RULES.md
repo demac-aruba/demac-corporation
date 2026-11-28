@@ -19,6 +19,12 @@ engineering index; it does not replace that registry.
 - `OPS-VAN-PROFILE-*`: canonical Van ownership of regular crew, date-scoped override separation,
   optional third-helper semantics, Van profile lifecycle, and vehicle maintenance/repair history.
 - `OPS-ROUTE-*`: route anchors and calculated availability precede customer preference.
+- `OPS-SCHED-INTERNAL-001`: Office schedulers may reserve consecutive operating spots on one van
+  for internal, non-billable time. Calendar closures, breaks, crew availability and existing
+  capacity ownership apply. The reservation is atomic across the selected spots. Releasing it
+  requires ownership of the entire group and preserves the actor, reason and timestamps.
+  Non-billable minutes are recorded once on the group. Reservations do not generate customer
+  appointments, work orders, messages, invoices or payroll entries.
 - `OPS-SCHED-SUPPORT-001`: coworker support with one or more consecutive available slots may be added to current/future confirmed
   appointments and, with explicit historical acknowledgement, past confirmed/completed work.
   Default to one slot; stop at occupied capacity, a clock gap/lunch or the shift end.
