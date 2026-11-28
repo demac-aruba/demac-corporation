@@ -564,3 +564,23 @@ test("historical support requires a reason and a complete acknowledgement", asyn
     assert.equal(JSON.stringify([...db.store]), before);
   }
 });
+
+test("internal van time reserves all requested slots, rejects support and releases with attribution", async () => {
+  const {internalVanBlocks} = require('./internalVanBlocks');
+  const {db,authority} = fixture();
+  const actor = addInput().actor;
+  const data = {date:DATE,vanId:'VAN-2',start:'13:30',count:2,reason:'Uso interno',blockId:require('node:crypto').randomUUID()};
+  const call = action => internalVanBlocks(db,action,data,actor);
+  await call('create_internal_block');
+  await call('create_internal_block');
+  const list = () => internalVanBlocks(db,'list_internal_blocks',{start:DATE,end:DATE},actor);
+  assert.equal((await list()).blocks.length,2);
+  await assert.rejects(authority.addSupport(addInput()), /occupied/);
+  const record = () => db.read('bookingCapacityLocks/INTERNAL-'+data.blockId);
+  assert.equal(record().nonBillableMinutes,120);
+  assert.equal(record().billable,false);
+  await call('release_internal_block');
+  assert.equal(record().releasedBy.id,actor.id);
+  assert.equal((await list()).blocks.length,0);
+  await authority.addSupport(addInput());
+});

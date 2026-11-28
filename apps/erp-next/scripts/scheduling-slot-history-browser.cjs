@@ -17,6 +17,7 @@ export function createOfficeLifecycleRequestId(){return 'synthetic-request';}
 export async function prepareOfficeAppointmentMove(){throw Error('Write forbidden in history fixture');}
 export async function moveOfficeAppointment(){throw Error('Write forbidden in history fixture');}
 export async function callOfficeBookingAuthority(action,data,timeout,signal){
+ if(action==='list_internal_blocks')return {blocks:[]};
  if(action!=='list_schedule_history')throw Error('Unexpected write: '+action);
  window.historyReads.push({action,data});await new Promise(resolve=>setTimeout(resolve,window.historyDelay));
  if(signal.aborted)throw new DOMException('Aborted','AbortError');

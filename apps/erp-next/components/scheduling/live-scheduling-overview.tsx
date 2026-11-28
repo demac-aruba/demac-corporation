@@ -1,5 +1,7 @@
 'use client';
 
+import { callOfficeBookingAuthority } from '../../lib/office-booking-authority';
+type InternalBlock = { blockId: string; date: string; vanId: string; slot: string; reason: string };
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/auth-provider';
 import type { BrowserAppointmentRecord } from '../../lib/browser-operational';
@@ -130,7 +132,7 @@ function activeSetSpan(jobs: CalendarDispatchJob[], slots: DisplaySlot[], startI
   return span;
 }
 
-function occupancyForDay(day: OperationalDay, jobs: CalendarDispatchJob[], vans: DisplayVan[], capacityState: LiveOperationalCapacityState | null) {
+function occupancyForDay(blocks: InternalBlock[], day: OperationalDay, jobs: CalendarDispatchJob[], vans: DisplayVan[], capacityState: LiveOperationalCapacityState | null) {
   if (!day.isOpen) return { total: 0, occupied: 0, open: 0, percent: 0 };
   let total = 0;
   let occupied = 0;
@@ -138,7 +140,7 @@ function occupancyForDay(day: OperationalDay, jobs: CalendarDispatchJob[], vans:
     for (const slot of displaySlotsForVan(day, van.id, capacityState)) {
       if (!slot.operational) continue;
       total += 1;
-      if (jobs.some((job) => job.dateKey === day.dateKey && job.vanId === van.id && overlapsSlot(job, slot))) occupied += 1;
+      if (blocks.some(b => b.date === day.dateKey && b.vanId === van.id && b.slot === slot.start) || jobs.some((job) => job.dateKey === day.dateKey && job.vanId === van.id && overlapsSlot(job, slot))) occupied += 1;
     }
   }
   if (!total) return { total: 0, occupied: 0, open: 0, percent: 0 };
@@ -200,6 +202,10 @@ function LiveSchedulingSession() {
   const history = useScheduleHistory(() => { setSelectedHistory(null); void refreshPrincipal().catch(() => undefined); });
   const [today] = useState(() => currentArubaDateKey());
   const [activeDate, setActiveDate] = useState(today);
+  const [blocks, setBlocks] = useState<InternalBlock[]>([]);
+  const [blockTarget, setBlockTarget] = useState<{date:string; vanId:string; start:string; blockId:string; max:number; release:boolean} | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [blockError, setBlockError] = useState('');
   const [appointments, setAppointments] = useState<BrowserAppointmentRecord[]>([]);
   const [projectState, setProjectState] = useState<
     | { kind: 'planning'; state: BrowserProjectsPreviewState }
@@ -298,8 +304,11 @@ function LiveSchedulingSession() {
     if (forceCapacity) invalidateLiveSchedulingReferenceCache();
     const promise = (async () => {
     try {
-      const [next, capacityResult] = await Promise.all([
+      const [next, blockResult, capacityResult] = await Promise.all([
         loadLiveSchedulingAppointmentsFast({ startDate: weekStartDate, endDate: weekEndDate }),
+        callOfficeBookingAuthority<{blocks: InternalBlock[]}>('list_internal_blocks', {start:weekStartDate,end:weekEndDate})
+          .then(({blocks}) => ({blocks, error: ''}))
+          .catch(() => ({blocks: [], error: 'No se pudieron verificar los spots bloqueados. Actualiza la agenda.'})),
         loadLiveOperationalCapacityState({ startDate: weekStartDate, endDate: weekEndDate, force: forceCapacity })
           .then((value) => ({ value, error: '' }))
           .catch((capacityLoadError) => ({
@@ -309,8 +318,9 @@ function LiveSchedulingSession() {
       ]);
       if (!current()) return;
       setAppointments((items) => current() ? retainSchedulingAttribution(items, next) : items);
-      setCapacityState(capacityResult.value);
-      setCapacityError(capacityResult.error);
+      setBlocks(blockResult.blocks);
+      setCapacityState(blockResult.error ? null : capacityResult.value);
+      setCapacityError(blockResult.error || capacityResult.error);
       setError('');
       setLastSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       setLoading(false);
@@ -448,14 +458,14 @@ function LiveSchedulingSession() {
     return result;
   }, [appointments, projectLabels]);
   const weekSummaries = useMemo(
-    () => Object.fromEntries(week.map((day) => [day.dateKey, occupancyForDay(day, jobs, allVans, capacityState)])),
-    [capacityState, jobs, allVans, week],
+    () => Object.fromEntries(week.map((day) => [day.dateKey, occupancyForDay(blocks, day, jobs, allVans, capacityState)])),
+    [blocks, capacityState, jobs, allVans, week],
   );
   const activeDay = week.find((day) => day.dateKey === activeDate) ?? week[0];
   const activeJobs = jobs.filter((job) => job.dateKey === activeDate);
   // Removing an unavailable lane must never make its existing bookings inaccessible.
   const unavailableVanJobs = activeJobs.filter((job) => !vans.some((van) => van.id === job.vanId));
-  const activeOccupancy = occupancyForDay(activeDay, jobs, vans, capacityState);
+  const activeOccupancy = occupancyForDay(blocks, activeDay, jobs, vans, capacityState);
   const confirmed = appointments.filter((appointment) => appointment.dateKey === activeDate && appointment.status === 'confirmed').length;
   const temporaryHolds = appointments.filter((appointment) => appointment.dateKey === activeDate && appointment.status === 'temporary_hold').length;
   const selectedAppointment = appointments.find((appointment) => appointment.id === selectedAppointmentId) ?? null;
@@ -471,8 +481,9 @@ function LiveSchedulingSession() {
   });
   const armedLink = moveArmedJobId ? jobLinks.get(moveArmedJobId) : undefined;
   const dragCandidates = useMemo(
-    () => liveDragMoveCandidates(activeDay, armedLink?.appointment, activeJobs, capacityState),
-    [activeDay, activeJobs, armedLink?.appointment, capacityState],
+    () => liveDragMoveCandidates(activeDay, armedLink?.appointment, activeJobs, capacityState)
+      .filter(slot => !blocks.some(b => b.date === activeDay.dateKey && b.vanId === slot.vanId && b.slot >= slot.start && b.slot < slot.end)),
+    [activeDay, activeJobs, armedLink?.appointment, blocks, capacityState],
   );
   const dragCandidateMap = useMemo(
     () => new Map(dragCandidates.map((slot) => [liveMoveTargetKey(slot.vanId, slot.start), slot])),
@@ -932,6 +943,11 @@ function LiveSchedulingSession() {
                     <div><span>PM anchor</span><strong>{halfDay ? `Off after ${formatTime(halfDay.workdayEnd || '13:00')}` : anchorFor(activeJobs, van.id, 'pm')}</strong></div>
                   </div>
                   <VanScheduleSlots
+                    blocks={blocks.filter(b => b.vanId === van.id && b.date === activeDay.dateKey)}
+                    onBlock={(start,max,existing) => {
+                      setBlockError('');
+                      setBlockTarget({date:activeDay.dateKey,vanId:van.id,start,max,blockId:existing || crypto.randomUUID(),release:Boolean(existing)});
+                    }}
                     slots={vanSlots}
                     jobs={vanJobs}
                     vanId={van.id}
@@ -1006,7 +1022,29 @@ function LiveSchedulingSession() {
       {selectedHistory ? <SlotHistoryDialog items={selectedHistory} onClose={() => setSelectedHistory(null)} /> : null}
       {selectedAppointment ? <LiveAppointmentDetailsDrawer currentUserId={principal.userId} appointment={selectedAppointment} project={projectLabels.get(selectedAppointment.id)} canManage={canManage} onClose={() => setSelectedAppointmentId('')} onChanged={() => { void history.refresh(true); return refresh(); }} /> : null}
       {bookingTarget ? <LiveAppointmentCreateDrawer availableSlotStarts={capacityState ? displaySlotsForVan(activeDay, bookingTarget.vanId, capacityState, activeJobs)
-        .filter(slot => slot.operational && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : undefined} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && Boolean(capacityState) && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingTarget(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
+        .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : undefined} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && Boolean(capacityState) && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingTarget(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
+      {blockTarget && <dialog ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); if (!blockBusy) setBlockTarget(null); }}>
+        <form onSubmit={async event => {
+          event.preventDefault();
+          if (blockBusy) return;
+          const values = new FormData(event.currentTarget);
+          setBlockBusy(true); setBlockError('');
+          try {
+            await callOfficeBookingAuthority(blockTarget.release ? 'release_internal_block' : 'create_internal_block', {...blockTarget,count:Number(values.get('count')),reason:values.get('reason')});
+            setBlockTarget(null);
+            await refresh(true);
+          } catch (error) { setBlockError(error instanceof Error ? error.message : 'No se pudo guardar.'); }
+          finally { setBlockBusy(false); }
+        }}>
+          <h3>{blockTarget.release ? 'Liberar todos los spots del bloqueo' : 'Bloquear spots no facturables'}</h3>
+          <p>{blockTarget.vanId} · {blockTarget.date} · {formatTime(blockTarget.start)}</p>
+          {!blockTarget.release && <><label>Spots consecutivos <select name="count">{Array.from({length:blockTarget.max},(_,i) => <option key={i}>{i+1}</option>)}</select></label>
+          <p><label>Motivo <input name="reason" required maxLength={160} placeholder="Cita médica, uso interno…" /></label></p></>}
+          {blockError && <p role="alert">{blockError}</p>}
+          <button type="button" disabled={blockBusy} onClick={() => setBlockTarget(null)}>Cancelar</button>
+          <button disabled={blockBusy}>{blockTarget.release ? 'Liberar' : 'Confirmar bloqueo'}</button>
+        </form>
+      </dialog>}
       {afterHoursTarget ? <AfterHoursEmergencyDrawer target={afterHoursTarget} onClose={() => setAfterHoursTarget(null)} onCreated={handleCreatedAfterHours} /> : null}
       {pendingDragMove ? <DragMoveConfirmation move={pendingDragMove} busy={moveBusy} onCancel={cancelPendingMove} onConfirm={() => void confirmPendingMove()} /> : null}
     </section>
@@ -1014,6 +1052,7 @@ function LiveSchedulingSession() {
 }
 
 function VanScheduleSlots({
+  blocks, onBlock,
   slots,
   jobs,
   vanId,
@@ -1033,6 +1072,8 @@ function VanScheduleSlots({
   onArmMove,
   onDropMove,
 }: {
+  blocks: InternalBlock[];
+  onBlock: (start:string,max:number,existing?:string) => void;
   slots: DisplaySlot[];
   jobs: CalendarDispatchJob[];
   vanId: string;
@@ -1066,6 +1107,17 @@ function VanScheduleSlots({
     const weeklyRestMoveTarget = Boolean(moveArmedJobId) && !moveBusy && !slot.operational
       && validDropTargets.has(liveMoveTargetKey(vanId, slot.start))
       && overtimeDropTargets.has(liveMoveTargetKey(vanId, slot.start));
+    const block = blocks.find(b => b.slot === slot.start);
+    if (block) {
+      rows.push(<div key={slot.start} className={styles.openSlot}>
+        <div className={styles.slotTime}><strong>{formatTime(slot.start)}</strong><span>{formatTime(slot.end)}</span></div>
+        <div><strong>Bloqueado · No facturable</strong><div>{block.reason}</div></div>
+        {canCreate && <button className={styles.secondary} onClick={() => onBlock(slot.start,1,block.blockId)}>Liberar</button>}
+        <SlotHistoryNote items={slotHistory} disabled={historyDisabled} onOpen={onOpenHistory} />
+      </div>);
+      index++;
+      continue;
+    }
     if (!active.length && !slot.operational && !weeklyRestMoveTarget) {
       const canBookOvertime = slot.restDayOvertime && canCreate && !moveArmedJobId && !moveBusy;
       rows.push(<div
@@ -1115,6 +1167,14 @@ function VanScheduleSlots({
         <div className={createEnabled ? laneStyles.slotContent : undefined}><strong>{weeklyRestMoveTarget ? 'Día libre · overtime' : overtimeTarget ? 'Posible overtime' : dropEnabled ? 'Drop to move' : 'Available'}</strong><span>{overtimeTarget ? 'Requiere confirmación · conserva todos los cupos' : dropEnabled ? 'Valid for the complete appointment' : createEnabled || supportEnabled ? 'Choose how to use this operating capacity' : 'Open work spot'}</span></div>
         {dropEnabled ? <button type="button" className={styles.secondary} onClick={() => onDropMove(vanId, slot.start)}>{overtimeTarget ? 'REVISAR' : 'MOVE'}</button> : createEnabled || supportEnabled ? <div className={createEnabled ? laneStyles.slotActions : undefined} style={{ display: 'flex', gap: 5, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           {createEnabled ? <button type="button" className={styles.secondary} style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('book'); }}>BOOK</button> : null}
+          {createEnabled && <button type="button" className={styles.secondary} onClick={() => {
+            let max = 1;
+            for (const next of slots.slice(slots.indexOf(slot) + 1)) {
+              if (!next.operational || next.segment !== slot.segment || activeJobsForSlot(jobs,next).length || blocks.some(b => b.slot === next.start)) break;
+              max++;
+            }
+            onBlock(slot.start,max);
+          }}>Bloquear</button>}
           {supportEnabled ? <button type="button" className={styles.secondary} style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('support'); }}>SUPPORT</button> : null}
         </div> : <b>LIVE</b>}
         {createEnabled ? <button type="button" className={laneStyles.slotCardButton} aria-label={`Book ${vanId} at ${formatTime(slot.start)}`} onClick={() => runAvailableAction('card')} /> : null}

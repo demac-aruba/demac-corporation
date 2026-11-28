@@ -185,6 +185,8 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
   if (allocation.fullDay && (halfDay || time !== "08:30")) return null;
   const requestedInterval = assignmentCapacityInterval({ time, allocation, halfDay });
   if (!requestedInterval) return null;
+  if (data.internalBlocks?.some(block => block.date === date && block.vanId === van.id
+    && requestedInterval.lockSlots.includes(block.slot))) return null;
 
   const sameVanOrders = data.workOrders
     .filter((order) => {

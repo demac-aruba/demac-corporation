@@ -630,6 +630,10 @@ function createBookingAppointmentLifecycle({
         for (const entry of foreignActiveLocks) {
           const stored = entry.snapshot.data() || {};
           const ownerId = cleanText(stored.appointmentId, 180);
+          if (stored.kind === "internal") {
+            throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, "El spot está bloqueado para uso interno.",
+              { date: entry.lock.date, vanId: entry.lock.vanId, slot: entry.lock.slot });
+          }
           if (!appointmentStillOwnsLock(owners.get(ownerId), entry.lock.id)) continue;
           throw new BookingAuthorityError(
             BOOKING_ERROR_CODES.SLOT_CONFLICT,
