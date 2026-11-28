@@ -257,7 +257,7 @@ jobs:
           NODE
 
   validate-appointment-charges:
-    # Playwright 1.57 publishes Chromium for Ubuntu 24.04.
+    # The pinned Playwright release supports Ubuntu 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

@@ -22,23 +22,18 @@
   cursor: not-allowed;
 }
 
-.slotInteractive > .slotContent:nth-child(2) {
-  grid-column: 2 / -1;
-}
-
-.slotInteractive {
-  position: relative;
-}
-
 .slotCardButton {
   grid-column: 1 / -1;
-  grid-row: 1;
-  position: absolute;
-  inset: 0;
-  z-index: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
   border: 0;
-  border-radius: inherit;
+  padding: 0;
   background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -47,17 +42,13 @@
   outline-offset: 2px;
 }
 
-.slotContent {
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-}
+.availabilityLabel strong,
+.availabilityLabel span { display: block; }
+.availabilityLabel strong { color: var(--success); }
+.availabilityLabel span { color: var(--muted); }
 
 .slotActions {
-  grid-row: 2;
   grid-column: 1 / -1;
-  position: relative;
-  z-index: 2;
 }
 
 .vanPager {
