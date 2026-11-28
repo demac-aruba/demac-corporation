@@ -58,10 +58,16 @@ async function scenario(runtime, bookingRequest, change, moment) {
   const db = new TransactionalFirestore(seed());
   const provider = runtime.createProvider({ db });
   let selectedVan;
+  let documentsAtRevalidation;
+  function changeAvailability() {
+    mutate(db, selectedVan, change);
+    documentsAtRevalidation = Array.from(db.store, ([key, value]) => [key, structuredClone(value)])
+      .sort(([a], [b]) => a.localeCompare(b));
+  }
   const revalidate = provider.revalidateSelection.bind(provider);
   provider.revalidateSelection = async input => {
     const result = await revalidate(input);
-    if (moment === 'after-revalidation') mutate(db, selectedVan, change);
+    if (moment === 'after-revalidation') changeAvailability();
     return result;
   };
   const authority = runtime.createAuthority({ db, availabilityProvider: provider, clock: () => fixedTime,
@@ -72,7 +78,7 @@ async function scenario(runtime, bookingRequest, change, moment) {
   if (option) {
     assert.notEqual(option.workloadSupport, true);
     selectedVan = option.assignments[0].vanId;
-    if (moment === 'before-confirm') mutate(db, selectedVan, change);
+    if (moment === 'before-confirm') changeAvailability();
     const commit = { offerId: offer.offer.id, offerVersion: offer.offer.version, optionId: option.id,
       idempotencyKey: 'synthetic-customer-confirmation', context, actor };
     try {
@@ -85,20 +91,68 @@ async function scenario(runtime, bookingRequest, change, moment) {
     }
   }
   output.documents = Array.from(db.store).sort(([a],[b]) => a.localeCompare(b));
+  if (documentsAtRevalidation) output.documentsAtRevalidation = documentsAtRevalidation;
   return output;
+}
+
+// Newly rejected confirmations are intentional only if the selected Van or crew
+// actually became unavailable after this customer received the original offer.
+function expectedConflict(change, moment) {
+  if (change === 'reassign' && moment === 'after-revalidation') return 'regular-crew-changed';
+  if ((change === 'deactivate' && moment === 'after-revalidation') || change === 'unavailable') return 'van-unavailable';
+  return null;
+}
+
+function verifyCorrection(before, after, change, reason) {
+  assert.deepEqual(after.rejection, { code: 'slot_conflict', details: { reason } });
+  assert.equal(after.confirm, undefined);
+  assert.equal(after.replay, undefined);
+  assert.deepEqual(withoutProviderVersion(after.offer), withoutProviderVersion(before.offer));
+  assert.deepEqual(withoutProviderVersion(after.documentsAtRevalidation), withoutProviderVersion(before.documentsAtRevalidation));
+  assert.deepEqual(after.documents, after.documentsAtRevalidation, 'Rejection must leave the complete database unchanged');
+  assert.ok(!after.documents.some(([key]) => /^(appointments|workOrders|bookingCapacityLocks|bookingIdempotency)\//.test(key)));
+
+  const original = before.offer.options[0].assignments[0];
+  const saved = before.confirm.appointment.assignments[0];
+  assert.deepEqual(saved.technicianIds, original.technicianIds);
+  assert.equal(saved.vanId, original.vanId);
+  assert.equal(before.replay.replayed, true);
+  const van = before.documents.find(([key]) => key === 'vans/' + saved.vanId)[1];
+  if (change === 'reassign') {
+    assert.ok(saved.driverStaffId && saved.driverStaffId !== 'replacement');
+    assert.equal(van.responsibleStaffId, 'replacement');
+  } else if (change === 'deactivate') {
+    assert.equal(van.active, false);
+  } else {
+    assert.equal(van.status, 'Sin personal');
+  }
+}
+
+function decision(output) {
+  if (output.rejection) return [output.rejection.code, output.rejection.details.reason].join('/');
+  return output.confirm ? 'confirmed' : 'no-offer';
 }
 
 async function main() {
   const roots = process.argv.slice(2);
   assert.equal(roots.length, 2, 'Pass the baseline and candidate Functions package directories');
   const runtimes = roots.map(dir => runtime(path.resolve(dir)));
-  let comparisons = 0, confirmed = 0, unavailable = 0, changed = 0;
+  let comparisons = 0, confirmed = 0, unavailable = 0, changed = 0, staleCrewPrevented = 0, unavailableVanPrevented = 0;
   const compare = async (bookingRequest, change = 'none', moment = '') => {
     const [before, after] = await Promise.all(runtimes.map(instance => scenario(instance, bookingRequest, change, moment)));
     const label = [bookingRequest.workLines[0].presetId, bookingRequest.workLines[0].quantity,
       bookingRequest.constraints.requestedTime, change, moment].join(' ');
-    try { assert.deepEqual(withoutProviderVersion(after), withoutProviderVersion(before)); }
-    catch (error) { console.error('Customer booking parity mismatch:', label); throw error; }
+    try {
+      const reason = expectedConflict(change, moment);
+      if (reason && before.confirm?.success) {
+        verifyCorrection(before, after, change, reason);
+        if (change === 'reassign') staleCrewPrevented++;
+        else unavailableVanPrevented++;
+      } else {
+        assert.deepEqual(withoutProviderVersion(after), withoutProviderVersion(before));
+      }
+    }
+    catch (error) { console.error('Customer booking parity mismatch:', label, 'before=' + decision(before), 'after=' + decision(after)); throw error; }
     if (change === 'none' && before.offer.available) assert.ok(before.confirm?.success, label);
     if (before.confirm) confirmed++;
     if (!before.offer.available) unavailable++;
@@ -114,7 +168,7 @@ async function main() {
     for (const moment of ['before-confirm', 'after-revalidation']) await compare(request('standard_service',1,'08:30'), change, moment);
   }
   assert.ok(confirmed > 0);
-  console.log('CUSTOMER_BOOKING_PARITY_PASS', JSON.stringify({ comparisons, confirmed, unavailable, changed }));
+  console.log('CUSTOMER_BOOKING_PARITY_PASS', JSON.stringify({ comparisons, confirmed, unavailable, changed, staleCrewPrevented, unavailableVanPrevented }));
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

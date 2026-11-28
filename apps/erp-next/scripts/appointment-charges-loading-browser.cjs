@@ -363,6 +363,8 @@ async function main(){
   for(const originTab of ['Resumen','Historial'])await run('tab-session-stale-pristine-data-still-refreshes-'+originTab,async page=>{
    await openFinance(page);await page.getByText('Edición reservada para ti en esta cita.',{exact:true}).waitFor();await tab(page,originTab).click();
    await page.evaluate(()=>{window.__offset+=31000;window.__record.state.receivedCents=21000;window.__holdReads=true;});await tab(page,'Importes y pagos').click();await page.waitForFunction(()=>window.__reads.length===2);
+   // The transport records the call before React commits its pending state. Keep the response held while checking that state.
+   await page.locator('[data-charge-stage][aria-busy="true"]').waitFor();
    assert.match(await finance(page).innerText(),/Afl. 200.00/);assert.equal(await page.getByLabel('Monto recibido (Afl.)',{exact:true}).isDisabled(),true);assert.equal(await page.getByRole('button',{name:'Cerrar cita',exact:true}).isEnabled(),true);
    await page.evaluate(()=>{window.__holdReads=false;window.__release[1]();});await loaded(page);assert.match(await finance(page).innerText(),/Afl. 210.00/);assert.equal(await page.evaluate(()=>window.__leaseCalls.filter(c=>c.action==='acquire_appointment_charge_edit').length),1);assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
   },{__record:premium});

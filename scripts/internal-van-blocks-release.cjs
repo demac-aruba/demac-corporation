@@ -125,6 +125,9 @@ const customerProviderSteps = [
     files:["bookingAuthoritySchedulingProvider.js","bookingAuthoritySchedulingEngine.js"]},
   {before:"8327da2c4eef7cf9f07d2ab54100838069a83712",after:"ff02340169e6f8eaace308eea115b44dec5876d8",
     files:["bookingAuthoritySchedulingProvider.js","bookingSchedulingPrimitives.js","vanRosterHistory.js"]},
+  // Commit-time target recheck only. Keep the deployed customer search rules.
+  {before:"6821b04e81bb7e8af67d7ae9954f2920250825bd",after:"905854c05df81a995bb4fa7c27c3de36c11485e7",
+    files:["bookingAuthoritySchedulingProvider.js"]},
 ];
 function synchronizeCustomerProvider(root, candidate) {
   const observed=fs.readFileSync(path.join(candidate,"bookingAuthoritySchedulingProvider.js"),"utf8");
@@ -422,7 +425,12 @@ async function main() {
     prepared.push({ record, baseline, candidate });
     save();
     } catch (error) {
-      const message=String(error.message).split("\n")[0].slice(0,400);
+      const lines=String(error.stderr||"").split("\n");
+      const fixture=lines.find(line=>line.startsWith("Customer booking parity mismatch:") || line.startsWith("CUSTOMER_BOOKING_PARITY_MISMATCH"));
+      const missing=lines.join("\n").match(/Cannot find module '[^']*?([a-zA-Z0-9_-]+(?:\.js)?)'/);
+      const message=stage==="customer-offer-and-commit-parity" ?
+        (fixture?.slice(0,280) || (missing ? "Missing test/runtime dependency: "+missing[1] : "Parity process exited "+String(error.status??error.code??"unknown"))) :
+        String(error.message).split("\n")[0].slice(0,400);
       console.error(name+" "+stage+": "+message);
       summary.failures.push({name,stage,message});
       save();
