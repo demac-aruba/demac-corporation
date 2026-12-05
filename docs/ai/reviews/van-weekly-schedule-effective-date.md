@@ -19,6 +19,10 @@
 - Functions Firebase validation, booking authority, transactional WhatsApp, manual capacity moves/consent and work-order calculations, plus isolated Firestore movement tests. Communication tests use synthetic data.
 - Legacy Expo typecheck and `npm run build:web -- --max-workers 1`. The unrestricted parallel export exhausted local memory. The single-worker export completed including production prehooks. Legacy remains a date-aware reader and directs connected users to the canonical editor.
 
+## CI runner compatibility
+
+The first PR run failed in the installation step of three existing browser jobs (technician session, WhatsApp monitor and project budget). Their pinned Playwright versions do not support the Ubuntu 26.04 runner selected by `ubuntu-latest`. The browser jobs use Ubuntu 24.04, matching the existing ERP and roster browser jobs. Test commands, assertions, dependencies and production jobs were preserved.
+
 ## Release decision
 
 Source reviewed for a feature branch. Operations must approve publication to production. Roll out the dated consumers, the rules guard and the editor in the sequence described in the [decision](../adr/20261205-van-weekly-schedule-effective-date.md). After publication, refresh clients before use. The implementation preserves history available at the time of adoption; there is no reconstruction of prior configuration changes for which no record exists. This change does not write any live fleet setting.
