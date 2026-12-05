@@ -36,6 +36,12 @@ test("explicit historical slot arrays remain fallback metadata, not the modern t
   assert.equal(displayedOrderEndTime(order), "14:30");
 });
 
+test("a saved Monday morning allocation keeps its reserved end on the technician schedule", () => {
+  const rules = [{ vanId: "VAN-1", weekday: 1, versions: [{ effectiveFrom: "2026-12-07", weekday: 6, active: true }] }];
+  const order = { vanId: "VAN-1", date: "2026-12-07", time: "09:30", scheduledSlots: 3, appointmentCapacityEndTime: "12:30" };
+  assert.equal(canonicalReservedEndTime(order, rules), "12:30");
+});
+
 test("half-day duration ends at the real elapsed time and remains inside the half-day window", () => {
   const order = {
     date: "2026-08-29",

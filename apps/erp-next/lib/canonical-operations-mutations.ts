@@ -1,6 +1,7 @@
-import { getFirestoreDocument, listFirestoreCollection, saveFirestoreDocument, updateFirestoreDocument } from './firebase/firestore-rest';
+import { getFirestoreDocument, listFirestoreCollection, mutateFirestoreDocument, saveFirestoreDocument, updateFirestoreDocument } from './firebase/firestore-rest';
 import { requireFirebaseWebSession } from './firebase/session';
-import { validateDailyVanAssignment, validateVanCrew, vanOperatingStatus } from './van-profile';
+import { validateDailyVanAssignment, validateVanCrew, vanOperatingStatus, workedMinutes } from './van-profile';
+import { arubaDateKey } from './aruba-date';
 import { invalidateLiveOperationalCapacityState } from './live-operational-capacity';
 import type {
   CanonicalBusinessCalendar,
@@ -138,8 +139,44 @@ export function saveCanonicalStaffAbsence(absence: CanonicalStaffAbsence) {
   return upsertCanonicalDocument('staffAbsences', absence);
 }
 
-export async function saveCanonicalVanHalfDaySchedule(schedule: CanonicalVanHalfDaySchedule) {
-  const saved = await upsertCanonicalDocument('vanHalfDaySchedules', schedule);
+type HalfDayVersion = NonNullable<CanonicalVanHalfDaySchedule['versions']>[number];
+
+function sameHalfDayVersion(a?: HalfDayVersion, b?: HalfDayVersion) {
+  return a?.effectiveFrom === b?.effectiveFrom && a?.weekday === b?.weekday && a?.active === b?.active
+    && a?.workdayStart === b?.workdayStart && a?.workdayEnd === b?.workdayEnd && a?.extraMorningSlot === b?.extraMorningSlot;
+}
+
+export async function saveCanonicalVanHalfDaySchedule(
+  schedule: CanonicalVanHalfDaySchedule, effectiveFrom: string, original: CanonicalVanHalfDaySchedule | undefined,
+) {
+  const parsed = new Date(`${effectiveFrom}T12:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) || Number.isNaN(parsed.getTime())
+    || parsed.toISOString().slice(0, 10) !== effectiveFrom || effectiveFrom < arubaDateKey()) {
+    throw new Error('Elige una fecha de vigencia de hoy en adelante (hora de Aruba).');
+  }
+  const { vanId, weekday } = schedule;
+  if (!vanId || typeof weekday !== 'number' || !Number.isInteger(weekday) || weekday < 1 || weekday > 6) throw new Error('Selecciona la van y un día de lunes a sábado.');
+  const workdayStart = schedule.workdayStart ?? '08:00', workdayEnd = schedule.workdayEnd ?? '13:00';
+  workedMinutes(workdayStart, workdayEnd);
+  const { uid } = await requireFirebaseWebSession();
+  const version: HalfDayVersion = { effectiveFrom, active: schedule.active !== false, weekday, workdayStart, workdayEnd, savedBy: uid,
+    ...(schedule.extraMorningSlot ? { extraMorningSlot: schedule.extraMorningSlot } : {}) };
+  const id = original?.id ?? `half-day-${vanId}`;
+  const expected = original?.versions?.filter(item => item.effectiveFrom === effectiveFrom).at(-1);
+  const saved = await mutateFirestoreDocument<CanonicalVanHalfDaySchedule>('vanHalfDaySchedules', id, current => {
+    if ((!current && original) || (current && current.vanId !== (original?.vanId ?? vanId))) {
+      throw new Error('La regla semanal de esta van cambió. Actualiza la página antes de guardar.');
+    }
+    const versions = current?.versions ?? [];
+    const existing = versions.filter(item => item.effectiveFrom === effectiveFrom).at(-1);
+    if (sameHalfDayVersion(existing, version)) return null;
+    if (!sameHalfDayVersion(existing, expected)) {
+      throw new Error('Otro operador cambió la regla para esta fecha. Actualiza y revisa la regla antes de reemplazarla.');
+    }
+    // Existing top-level fields are the historical baseline. A Van without a document
+    // had no weekly partial day until its first effective version.
+    return { ...(!current ? { vanId, active: false } : {}), versions: [...versions, version], updatedAt: new Date().toISOString() };
+  });
   invalidateLiveOperationalCapacityState();
   return saved;
 }

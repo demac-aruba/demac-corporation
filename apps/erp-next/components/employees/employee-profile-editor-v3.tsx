@@ -1,9 +1,12 @@
 'use client';
 
+import { arubaDateKey as todayKey } from '../../lib/aruba-date';
+
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import {
   activeStaffAbsence,
+  activeVanHalfDayOnDate,
   canonicalVanId,
   loadCanonicalOperationsState,
   staffDisplayName,
@@ -186,7 +189,7 @@ function ExistingEmployeeProfile({ open, employee, operations, onClose, onChange
   const linkedUser = userByStaffId.get(profile.id);
   const payrollSettings = payrollSettingsForEmployee(settings, profile);
   const vanHalfDay = vanId
-    ? operations.vanHalfDaySchedules.find((rule) => canonicalVanId(rule.vanId, operations.vans) === vanId)
+    ? activeVanHalfDayOnDate(operations.vanHalfDaySchedules, vanId, operations.vans, today)
     : undefined;
   const absences = operations.staffAbsences
     .filter((absence) => absence.staffId === profile.id && absence.active !== false)
@@ -496,7 +499,6 @@ function Field({ label, full, children }: { label: string; full?: boolean; child
 function Meta({ label, value }: { label: string; value: string }) { return <div className={styles.meta}><span>{label}</span><strong>{value}</strong></div>; }
 function Info({ children }: { children: ReactNode }) { return <div className={styles.info}>{children}</div>; }
 function Status({ label, value }: { label: string; value: string }) { return <div className={styles.statusRow}><span className={styles.statusOk}>✓</span><div><strong>{label}</strong><span>{value}</span></div></div>; }
-function todayKey() { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; }
 function normalizeName(value: string) { return value.trim().toLocaleLowerCase('es').replace(/\s+/g, ' '); }
 function normalizePhone(value: string) { return value.replace(/\D/g, ''); }
 function rolesForType(type: string) { return type === 'Técnico' ? TECHNICAL_ROLES : OFFICE_ROLES; }

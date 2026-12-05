@@ -3,7 +3,8 @@ const { getFirestore } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
 const { cleanText } = require("./bookingAuthorityCore");
 const { AFTER_HOURS_KIND } = require("./bookingAfterHours");
-const { canonicalVanIdFromValue } = require("./bookingVanIdentity");
+const { resolveCanonicalVanId, scheduleVanAliases } = require("./bookingVanIdentity");
+const { weeklyRuleForDate } = require("./vanRosterHistory");
 const { TIME_ZONE } = require("./operatingCalendarService");
 const {
   calculateAttendanceVarianceWithWorkSegments,
@@ -123,20 +124,20 @@ function payrollPeriodForDate(date) {
   return `${start.toISOString().slice(0, 10)}_${end.toISOString().slice(0, 10)}`;
 }
 
-function sameVan(left, right) {
-  const a = canonicalVanIdFromValue(left) || cleanText(left, 120).toUpperCase();
-  const b = canonicalVanIdFromValue(right) || cleanText(right, 120).toUpperCase();
+function sameVan(left, right, aliases) {
+  const a = resolveCanonicalVanId(left, aliases) || cleanText(left, 120).toUpperCase();
+  const b = resolveCanonicalVanId(right, aliases) || cleanText(right, 120).toUpperCase();
   return Boolean(a && b && a === b);
 }
 
-function resolvedTechnicalSchedule(date, vanId, halfDaySchedules = []) {
+function resolvedTechnicalSchedule(date, vanId, halfDaySchedules = [], aliases) {
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   if (weekday === 0) {
     return { startTime: "", endTime: "", scheduledMinutes: 0, paidFreeMinutes: 0, expectedBreakMinutes: 0, source: "company_closed" };
   }
 
   const company = { startTime: "08:00", endTime: "17:00", scheduledMinutes: 480, paidFreeMinutes: 0, expectedBreakMinutes: 60, source: "company" };
-  const rule = halfDaySchedules.find((item) => item?.active !== false && sameVan(item?.vanId, vanId) && Number(item?.weekday) === weekday);
+  const rule = halfDaySchedules.map((item) => weeklyRuleForDate(item, date)).find((item) => item?.active !== false && sameVan(item?.vanId, vanId, aliases) && Number(item?.weekday) === weekday);
   if (!rule) return company;
 
   const startMinutes = minutesOfDay(rule.workdayStart || company.startTime);
@@ -320,9 +321,12 @@ function createWorkOrderApplicationService({ db, clock = () => new Date() } = {}
         throw new WorkOrderApplicationError("capacity_guard_missing", "The after-hours capacity guard is missing and must be reconciled before completion.", { guardId, workOrderId: id }, 409);
       }
 
-      const halfDaySnapshot = await transaction.get(db.collection("vanHalfDaySchedules"));
+      const [halfDaySnapshot, vanSnapshot] = await Promise.all([
+        transaction.get(db.collection("vanHalfDaySchedules")), transaction.get(db.collection("vans")),
+      ]);
       const halfDaySchedules = (halfDaySnapshot.docs || []).map((doc) => ({ id: doc.id, ...doc.data() }));
-      const schedule = resolvedTechnicalSchedule(workDate, workOrder.vanId, halfDaySchedules);
+      const aliases = scheduleVanAliases(vanSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })));
+      const schedule = resolvedTechnicalSchedule(workDate, workOrder.vanId, halfDaySchedules, aliases);
       const adjacentDates = [-1, 0, 1].map(offset => new Date(Date.parse(workDate + 'T12:00:00Z') + offset * 86400000).toISOString().slice(0, 10));
       // One single-field date query discovers legacy IDs without a new index or collection.
       const datedSnapshot = await transaction.get(db.collection('employeeTimesheets').where('date', 'in', adjacentDates));

@@ -28,7 +28,7 @@ function reservedSlotsForOrder(order, services = [], halfDaySchedules = []) {
   // It intentionally owns every sellable start for the Van/day.
   if (order.fullDaySingleProperty === true) return canonicalDaySlots(order.vanId, order.date, halfDaySchedules);
 
-  const interval = workOrderCapacityInterval(order, services, halfDay);
+  const interval = workOrderCapacityInterval(order, services, halfDay, halfDaySchedules);
   if (interval?.lockSlots?.length) return interval.lockSlots;
 
   // Historical fallback only: older records may contain an explicit lock/start array

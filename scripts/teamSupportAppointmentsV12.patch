@@ -141,7 +141,7 @@
    const selectedCalendarStatus = calendarDateStatus(selectedDate, businessCalendarSettings, calendarClosures);
    const selectedDateClosed = selectedCalendarStatus.closed;
    const combinedDataError = halfDayError ?? calendarDataError ?? teamDataError ?? dataError;
-   const isHalfDay = (candidateVanId: string, date = selectedDate) => vanHasHalfDayOnDate(candidateVanId, date, vanHalfDaySchedules);
+   const isHalfDay = (candidateVanId: string, date = selectedDate) => vanHasHalfDayOnDate(candidateVanId, date, vanHalfDaySchedules, agendaVans);
 +  const fullDaySevenService = Boolean(selectedVan && isSevenServiceFullDay(appointmentWorkItems, time, isHalfDay(selectedVan.id)));
 +  const workSlots = fullDaySevenService ? 6 : Math.ceil(workDurationMinutes / 60);
    const extendedDayLayout = agendaVans.some((van) => isHalfDay(van.id));

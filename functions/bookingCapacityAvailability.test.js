@@ -15,6 +15,28 @@ test('bounded overtime ownership stays occupied when service effort is shorter t
   assert.equal(interval.capacityEnd, 17 * 60 + 30);
 });
 
+test("booked Saturday capacity remains protected when a weekly change makes it a partial day", () => {
+  const { workOrderCapacityInterval } = require("./bookingCapacityAvailability");
+  const full = workOrderCapacityInterval({ time: "08:30", fullDaySingleProperty: true, scheduledSlots: 6,
+    appointmentDurationMinutes: 360 }, [], true);
+  assert.equal(full.capacityEnd, 16 * 60 + 30);
+  assert.deepEqual(full.lockSlots, ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"]);
+  const existing = workOrderCapacityInterval({ time: "09:30", scheduledSlots: 3, appointmentDurationMinutes: 180,
+    appointmentCapacityEndTime: "14:30" }, [], true);
+  assert.equal(existing.capacityEnd, 14 * 60 + 30);
+});
+
+test("retained work uses its booked anchors after a change, preserving both possibilities for snapshotless legacy work", () => {
+  const { workOrderCapacityInterval } = require("./bookingCapacityAvailability");
+  const policies = [{ vanId: "VAN-1", weekday: 1, versions: [{ effectiveFrom: "2026-12-07", weekday: 6, active: true }] }];
+  const order = { time: "09:30", vanId: "VAN-1", date: "2026-12-12", appointmentDurationMinutes: 180, scheduledSlots: 3 };
+  const slots = saved => workOrderCapacityInterval({ ...order, ...saved }, [], true, policies).lockSlots;
+  assert.deepEqual(slots({}), ["09:30", "10:30", "11:30", "13:30"]);
+  assert.deepEqual(slots({ appointmentCapacityEndTime: "14:30" }), ["09:30", "10:30", "13:30"]);
+  assert.deepEqual(slots({ appointmentCapacityEndTime: "12:30" }), ["09:30", "10:30", "11:30"]);
+  assert.deepEqual(slots({ scheduledSlots: ["09:30", "10:30", "13:30"] }), ["09:30", "10:30", "13:30"]);
+});
+
 test("operational capacity matches LIVE cancelled/rescheduled status semantics", () => {
   assert.equal(workOrderBlocksOperationalMoveCapacity({ appointmentId: "APT-1", status: "Confirmada" }), true);
   assert.equal(workOrderBlocksOperationalMoveCapacity({ appointmentId: "APT-1", status: "Pendiente" }), true);

@@ -79,6 +79,16 @@ function canonicalizeVanCatalog(vans = []) {
   return { aliases, vans: realignCoreScheduleGroups(canonicalVans) };
 }
 
+// Historical rules may still refer to the physical ID of a retired fleet profile.
+function scheduleVanAliases(vans) {
+  const aliases = new Map();
+  for (const van of vans) {
+    const canonical = canonicalVanIdFromRecord(van);
+    if (canonical) aliases.set(van.id, canonical);
+  }
+  return aliases;
+}
+
 function resolveCanonicalVanId(value, aliases = new Map()) {
   // Historical appointment references may contain a physical Firestore document ID that
   // looks like VAN-<large number>. Resolve known aliases before treating the value as a lane.
@@ -93,19 +103,22 @@ function normalizeVanReference(item, aliases) {
 }
 
 function canonicalizeSchedulingData(data = {}) {
-  const catalog = canonicalizeVanCatalog(Array.isArray(data.vans) ? data.vans : []);
+  const vans = Array.isArray(data.vans) ? data.vans : [];
+  const catalog = canonicalizeVanCatalog(vans);
+  const ruleAliases = scheduleVanAliases(vans);
   return {
     ...data,
     vans: catalog.vans,
     workOrders: (Array.isArray(data.workOrders) ? data.workOrders : []).map((item) => normalizeVanReference(item, catalog.aliases)),
     dailyVanAssignments: (Array.isArray(data.dailyVanAssignments) ? data.dailyVanAssignments : []).map((item) => normalizeVanReference(item, catalog.aliases)),
-    vanHalfDaySchedules: (Array.isArray(data.vanHalfDaySchedules) ? data.vanHalfDaySchedules : []).map((item) => normalizeVanReference(item, catalog.aliases)),
+    vanHalfDaySchedules: (Array.isArray(data.vanHalfDaySchedules) ? data.vanHalfDaySchedules : []).map((item) => normalizeVanReference(item, ruleAliases)),
     vanAliases: catalog.aliases,
   };
 }
 
 module.exports = {
   CANONICAL_VAN_IDS,
+  scheduleVanAliases,
   canonicalVanIdFromRecord,
   canonicalVanIdFromValue,
   canonicalizeSchedulingData,

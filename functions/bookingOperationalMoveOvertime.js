@@ -1,8 +1,9 @@
 // A bounded extension of the existing manual-move authority, never an availability
 // provider for automatic bookings. Ordinary booking slots are deliberately unchanged.
 const { BOOKING_ERROR_CODES, BookingAuthorityError, cleanText } = require('./bookingAuthorityCore');
-const { REGULAR_SLOTS, bookingSlots, hashId, isHalfDay, resolveAssignment, resolveCrewMembership, vanCanReceiveAppointments, arubaDateParts } = require('./bookingSchedulingPrimitives');
+const { REGULAR_SLOTS, bookingSlots, hashId, halfDayScheduleFor, isHalfDay, resolveAssignment, resolveCrewMembership, vanCanReceiveAppointments, arubaDateParts } = require('./bookingSchedulingPrimitives');
 const { normalizeOrderTime, workOrderDurationMinutes, workOrderCapacityInterval } = require('./bookingCapacityAvailability');
+const { scheduleFields } = require('./vanRosterHistory');
 const { activeOpenAfterHours, businessDateOpen, timeMinutes } = require('./bookingAfterHours');
 
 const clock = (n) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
@@ -12,12 +13,11 @@ const fail = (reason, message, code = BOOKING_ERROR_CODES.AVAILABILITY_CHANGED) 
 };
 
 function ordinaryMoveWindow(data, vanId, date) {
-  const halfDay = isHalfDay(vanId, date, data.vanHalfDaySchedules);
-  const schedule = halfDay && data.vanHalfDaySchedules.find((item) => item.active !== false && item.vanId === vanId && Number(item.weekday) === new Date(`${date}T12:00:00Z`).getUTCDay());
-  const starts = bookingSlots(halfDay);
+  const schedule = halfDayScheduleFor(vanId, date, data.vanHalfDaySchedules);
+  const starts = bookingSlots(Boolean(schedule));
   const start = schedule ? timeMinutes(schedule.workdayStart || '08:00') : 8 * 60;
   const end = schedule ? timeMinutes(schedule.workdayEnd || '13:00') : timeMinutes(starts.at(-1)) + 60;
-  return { start, end, schedule: schedule || null, starts: starts.filter((value) => timeMinutes(value) >= start && timeMinutes(value) + 60 <= end) };
+  return { start, end, schedule: schedule ? scheduleFields(schedule) : null, starts: starts.filter((value) => timeMinutes(value) >= start && timeMinutes(value) + 60 <= end) };
 }
 
 function moveOvertimePlan({ data, appointment, assignment, van, date, time, slotCount, durationMinutes, now, actor, requestId }) {
@@ -56,7 +56,7 @@ function moveOvertimePlan({ data, appointment, assignment, van, date, time, slot
   for (const order of data.workOrders) {
     if (inactive(order) || sourceOrders.some((source) => source.id === order.id)) continue;
     const otherStart = timeMinutes(normalizeOrderTime(order.time));
-    const interval = workOrderCapacityInterval(order, [], isHalfDay(order.vanId, date, data.vanHalfDaySchedules));
+    const interval = workOrderCapacityInterval(order, [], isHalfDay(order.vanId, date, data.vanHalfDaySchedules), data.vanHalfDaySchedules);
     const otherEnd = activeOpenAfterHours(order) ? 24 * 60 : Math.max(interval?.capacityEnd || 0, timeMinutes(order.operationalMoveOvertime?.capacityEnd || '') || 0, otherStart + workOrderDurationMinutes(order, []));
     const otherVan = data.vans.find((item) => item.id === order.vanId);
     const otherCrew = [...(order.technicianIds || []), ...(otherVan ? resolveCrewMembership(otherVan, date, data.dailyVanAssignments).technicianIds : [])];

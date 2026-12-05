@@ -1,6 +1,20 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { resolveAssignment, resolveCrewMembership } = require("./bookingSchedulingPrimitives");
+const { halfDayScheduleFor, resolveAssignment, resolveCrewMembership } = require("./bookingSchedulingPrimitives");
+
+test("selects the dated weekly rule before testing its weekday or disabled flag", () => {
+  const base = { vanId: "VAN-1", active: false, weekday: 1, versions: [
+    { effectiveFrom: "2026-12-07", active: true, weekday: 6, workdayStart: "09:00", workdayEnd: "12:30" },
+    { effectiveFrom: "2027-01-01", active: false, weekday: 6 },
+  ] };
+  assert.equal(halfDayScheduleFor("VAN-1", "2026-12-05", [base]), null);
+  assert.equal(halfDayScheduleFor("VAN-1", "2026-12-07", [base]), null);
+  const saturday = halfDayScheduleFor("VAN-1", "2026-12-12", [base]);
+  assert.equal(saturday.workdayStart, "09:00");
+  assert.equal(saturday.workdayEnd, "12:30");
+  assert.equal(halfDayScheduleFor("VAN-1", "2027-01-02", [base]), null);
+  assert.equal(halfDayScheduleFor("VAN-2", "2026-12-12", [base]), null);
+});
 
 test("dated crew membership overrides recurring crew without applying readiness", () => {
   const van = {
