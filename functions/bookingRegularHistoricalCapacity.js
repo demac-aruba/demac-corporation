@@ -1,5 +1,6 @@
 'use strict';
 
+const { scheduleVanAliases } = require('./bookingVanIdentity');
 const { BOOKING_ERROR_CODES, BookingAuthorityError, cleanText, hashKey } = require('./bookingAuthorityCore');
 const { arubaDateParts, capacitySlotsForOwnership, isHalfDay, minutesTime, timeMinutes,
   orderBlocksCapacity } = require('./bookingSchedulingPrimitives');
@@ -32,10 +33,11 @@ function normalizeInput(value = {}) {
 
 async function readContext({ db, get, appointmentId, now }) {
   const appointmentRef = db.collection('appointments').doc(appointmentId);
-  const [appointmentSnap, claimSnap, halfDaySnapshot] = await Promise.all([
+  const [appointmentSnap, claimSnap, halfDaySnapshot, vanSnapshot] = await Promise.all([
     get(appointmentRef),
     get(db.collection('projectBookingClaims').doc(appointmentId)),
     get(db.collection('vanHalfDaySchedules')),
+    get(db.collection('vans')),
   ]);
   const appointment = appointmentSnap.exists ? appointmentSnap.data() : null;
   if (!appointment || appointment.bookingAuthorityVersion !== 1 || appointment.status !== 'confirmed'
@@ -69,7 +71,8 @@ async function readContext({ db, get, appointmentId, now }) {
   if (!Number.isSafeInteger(currentSlots) || currentSlots < 1 || currentSlots > 6
     || Number(order.scheduledSlots) !== currentSlots) fail('Current Regular Booking slots disagree with the Work Order.');
   if (!Array.isArray(halfDaySnapshot.docs)) fail('Historical Van capacity policy could not be read.');
-  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()));
+  const aliases = scheduleVanAliases(vanSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })));
+  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()), aliases);
   const quantity = Number(assignment.quantity);
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 6
     || (order.airConditionerCount !== undefined && Number(order.airConditionerCount) !== quantity)

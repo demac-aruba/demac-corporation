@@ -17,6 +17,7 @@ const {
 const {
   normalizeOrderTime,
   workOrderDurationMinutes,
+  workOrderCapacityInterval,
 } = require("./bookingCapacityAvailability");
 const {
   canonicalizeSchedulingData,
@@ -66,9 +67,9 @@ function weekday(dateKey) {
   return new Date(`${dateKey}T12:00:00Z`).getUTCDay();
 }
 
-function manualOccupiedSlots(dateKey, startTime, slotCount) {
+function manualOccupiedSlots(dateKey, startTime, slotCount, halfDay = false) {
   if (weekday(dateKey) === 0) return [];
-  return capacitySlotsForOwnership(startTime, slotCount, false);
+  return capacitySlotsForOwnership(startTime, slotCount, halfDay);
 }
 
 function activeAppointment(snapshot, appointmentId) {
@@ -224,13 +225,10 @@ function operationalConflict({ orders, appointmentId, vanId, targetStart, target
     if (cleanText(order.vanId, 120) !== vanId) return false;
     const existingStart = timeToMinutes(normalizeOrderTime(order.time));
     if (existingStart === null) return false;
-    const existingSlotCount = orderSlotCount(order, []);
-    const existingSlots = capacitySlotsForOwnership(normalizeOrderTime(order.time), existingSlotCount, isHalfDay(vanId, cleanText(order.date, 20), halfDaySchedules));
-    const capacityConflict = existingSlots.some((slot) => targetSlotSet.has(slot));
-    const existingEnd = Math.max(
-      existingStart + workOrderDurationMinutes(order, []),
-      order.operationalMoveOvertime?.accepted === true ? timeToMinutes(order.operationalMoveOvertime.capacityEnd) || 0 : 0,
-    );
+    const halfDay = isHalfDay(vanId, cleanText(order.date, 20), halfDaySchedules);
+    const interval = workOrderCapacityInterval(order, [], halfDay, halfDaySchedules);
+    const capacityConflict = interval.lockSlots.some(slot => targetSlotSet.has(slot));
+    const existingEnd = interval.capacityEnd;
     const elapsedConflict = targetStartMinutes < existingEnd && targetEndMinutes > existingStart;
     return capacityConflict || elapsedConflict;
   }) || null;
@@ -355,10 +353,12 @@ function createOperationalMoveAuthority({
       const currentOrders = canonical.workOrders.filter((order) => cleanText(order.appointmentId, 180) === id);
       const slotCount = slotCountFromCanonicalAppointment(appointment, assignment, currentOrders);
       const durationMinutes = durationFromCanonicalAppointment(appointment, assignment, currentOrders);
-      if (!prepareOnly && !overtimeConsent && !manualOccupiedSlots(targetDate, targetTime, slotCount).length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The complete appointment block does not fit in the selected time window.', { reason: 'target-outside-visible-capacity', targetVanId: requiredVanId, targetTime, slotCount });
+      const halfDay = isHalfDay(requiredVanId, targetDate, canonical.vanHalfDaySchedules);
+      const ordinarySlots = manualOccupiedSlots(targetDate, targetTime, slotCount, halfDay);
+      if (!prepareOnly && !overtimeConsent && !ordinarySlots.length && !manualOccupiedSlots(targetDate, targetTime, slotCount).length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The complete appointment block does not fit in the selected time window.', { reason: 'target-outside-visible-capacity', targetVanId: requiredVanId, targetTime, slotCount });
       const overtime = moveOvertimePlan({ data: canonical, appointment, assignment, van: targetVan, date: targetDate, time: targetTime, slotCount, durationMinutes, now, actor, requestId: stableRequestId });
       if (overtimeConsent && !overtime) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The overtime calculation changed. Select the destination again.');
-      const requestedSlots = overtime?.owned || manualOccupiedSlots(targetDate, targetTime, slotCount);
+      const requestedSlots = overtime?.owned || ordinarySlots;
       if (!requestedSlots.length) {
         throw new BookingAuthorityError(
           BOOKING_ERROR_CODES.AVAILABILITY_CHANGED,
@@ -450,7 +450,7 @@ function createOperationalMoveAuthority({
         ...(overtime ? { additionalHelperStaffId: crew.additionalHelperStaffId } : {}),
         time: targetTime,
         endTime: targetEnd,
-        ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { capacityEndTime: capacityEnd } : {}),
+        capacityEndTime: capacityEnd,
         slots: slotCount,
         role: assignment.role || "primary",
       });
@@ -485,7 +485,7 @@ function createOperationalMoveAuthority({
         date: targetDate,
         startTime: targetTime,
         endTime: targetEnd,
-        ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { capacityEndTime: capacityEnd } : {}),
+        capacityEndTime: capacityEnd,
         assignments: [nextAssignment],
         primaryVanId: requiredVanId,
         capacityLockIds: newLocks.map((lock) => lock.id),
@@ -516,7 +516,7 @@ function createOperationalMoveAuthority({
           vanId: requiredVanId,
           technicianIds: crew.technicianIds,
           scheduledSlots: slotCount,
-          ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { appointmentCapacityEndTime: capacityEnd } : {}),
+          appointmentCapacityEndTime: capacityEnd,
           operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
           ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
           updatedAt: now.toISOString(),

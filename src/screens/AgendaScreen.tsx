@@ -645,7 +645,7 @@ export function AgendaScreen() {
   const selectedCalendarStatus = calendarDateStatus(selectedDate, businessCalendarSettings, calendarClosures);
   const selectedDateClosed = selectedCalendarStatus.closed;
   const combinedDataError = halfDayError ?? calendarDataError ?? teamDataError ?? dataError;
-  const isHalfDay = (candidateVanId: string, date = selectedDate) => vanHasHalfDayOnDate(candidateVanId, date, vanHalfDaySchedules);
+  const isHalfDay = (candidateVanId: string, date = selectedDate) => vanHasHalfDayOnDate(candidateVanId, date, vanHalfDaySchedules, agendaVans);
   const extendedDayLayout = agendaVans.some((van) => isHalfDay(van.id));
   const cancelledSlots = useMemo<CancelledSlotRecord[]>(() => {
     const records: CancelledSlotRecord[] = [];

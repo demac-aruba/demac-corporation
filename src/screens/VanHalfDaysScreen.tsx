@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { arubaDateKey } from '../../apps/erp-next/lib/aruba-date';
+import { canonicalVanId } from '../../apps/erp-next/lib/van-identity';
 import { Button, Card, Pill, SectionTitle } from '../components/UI';
 import { useAppState } from '../state/AppState';
 import { useTeamState } from '../state/TeamState';
-import { VanHalfDaySchedule, VanHalfDayWeekday, useVanHalfDayState } from '../state/VanHalfDayState';
+import { VanHalfDaySchedule, VanHalfDayWeekday, useVanHalfDayState, vanWeeklyRuleOnDate } from '../state/VanHalfDayState';
 import { colors } from '../theme';
 
 const weekdays: { value: VanHalfDayWeekday; short: string; label: string }[] = [
@@ -15,27 +17,18 @@ const weekdays: { value: VanHalfDayWeekday; short: string; label: string }[] = [
   { value: 6, short: 'SÁB', label: 'Sábado' },
 ];
 
-function scheduleFor(vanId: string, schedules: VanHalfDaySchedule[]) {
-  return schedules.find((item) => item.vanId === vanId);
-}
-
 export function VanHalfDaysScreen() {
   const { width } = useWindowDimensions();
   const compact = width < 980;
-  const { workOrders } = useAppState();
+  const { workOrders, currentUser } = useAppState();
+  const demo = currentUser?.authProvider === 'demo';
+  const today = arubaDateKey();
   const { vans, staffProfiles } = useTeamState();
-  const { vanHalfDaySchedules, halfDayLoading, halfDayError, saveVanHalfDaySchedule, refreshVanHalfDays } = useVanHalfDayState();
+  const { vanHalfDaySchedules, halfDayLoading, halfDayError, saveDemoVanHalfDaySchedule, refreshVanHalfDays } = useVanHalfDayState();
   const [drafts, setDrafts] = useState<Record<string, VanHalfDayWeekday | 0>>({});
-  const [savingVanId, setSavingVanId] = useState('');
   const [message, setMessage] = useState('');
 
-  const activeVans = useMemo(() => vans.filter((van) => van.active !== false).slice(0, 4), [vans]);
-
-  const selectedDay = (vanId: string) => {
-    if (Object.prototype.hasOwnProperty.call(drafts, vanId)) return drafts[vanId];
-    const schedule = scheduleFor(vanId, vanHalfDaySchedules);
-    return schedule?.active ? schedule.weekday : 0;
-  };
+  const activeVans = useMemo(() => vans.filter((van) => van.active !== false), [vans]);
 
   const teamNames = (vanId: string) => {
     const van = vans.find((item) => item.id === vanId);
@@ -44,18 +37,19 @@ export function VanHalfDaysScreen() {
   };
 
   const futureConflicts = (vanId: string, weekday: number) => {
-    if (!weekday) return 0;
-    const today = new Date().toISOString().slice(0, 10);
-    return workOrders.filter((order) => order.vanId === vanId
-      && order.date >= today
-      && new Date(`${order.date}T12:00:00`).getDay() === weekday
-      && order.time >= '13:00'
-      && !['Cancelada', 'Completada', 'Facturada', 'Pagada'].includes(order.status)).length;
+    const laneId = canonicalVanId(vanId, vans);
+    return workOrders.filter((order) => {
+      if (canonicalVanId(order.vanId, vans) !== laneId || order.date < today
+          || ['Cancelada', 'Completada', 'Facturada', 'Pagada'].includes(order.status)) return false;
+      const rule = demo ? { active: !!weekday, weekday, workdayEnd: '13:00' }
+        : vanWeeklyRuleOnDate(vanId, order.date, vanHalfDaySchedules, vans);
+      return rule != null && rule.active !== false
+        && new Date(`${order.date}T12:00:00Z`).getUTCDay() === Number(rule.weekday)
+        && order.time >= (rule.workdayEnd ?? '13:00');
+    }).length;
   };
 
-  const save = async (vanId: string) => {
-    const weekday = selectedDay(vanId);
-    setSavingVanId(vanId);
+  const save = (vanId: string, weekday: number) => {
     setMessage('');
     const schedule: VanHalfDaySchedule = {
       id: vanId,
@@ -68,8 +62,7 @@ export function VanHalfDaysScreen() {
       notes: weekday ? 'Jornada continua sin pausa de almuerzo. Tarde libre desde la 1:00 p. m.' : 'Beneficio semanal desactivado.',
       updatedAt: new Date().toISOString(),
     };
-    const result = await saveVanHalfDaySchedule(schedule);
-    setSavingVanId('');
+    const result = saveDemoVanHalfDaySchedule(schedule);
     if (!result.ok) return setMessage(result.message ?? 'No se pudo guardar la tarde libre.');
     const dayName = weekdays.find((day) => day.value === weekday)?.label;
     setMessage(weekday ? `${vans.find((van) => van.id === vanId)?.name}: tarde libre asignada para los ${dayName?.toLowerCase()}.` : `${vans.find((van) => van.id === vanId)?.name}: tarde libre desactivada.`);
@@ -80,28 +73,33 @@ export function VanHalfDaysScreen() {
     <ScrollView contentContainerStyle={styles.page}>
       <SectionTitle
         title="Tardes libres por van"
-        subtitle="Asigna una tarde libre semanal al equipo completo de cada van. Ese día trabajan de 8:00 a. m. a 1:00 p. m., sin pausa de almuerzo y con un cuarto cupo a las 11:30 a. m."
+        subtitle={demo ? "Asigna una tarde libre semanal al equipo completo de cada van. Ese día trabajan de 8:00 a. m. a 1:00 p. m., sin pausa de almuerzo y con un cuarto cupo a las 11:30 a. m." : "Consulta el día parcial vigente de cada equipo. Para programar un cambio, abre la van en ERP Next y selecciona Crew & Schedule."}
         action={<Button compact variant="secondary" label="Actualizar" onPress={() => void refreshVanHalfDays()} />}
       />
 
       {halfDayError ? <View style={styles.errorBox}><Text style={styles.errorText}>{halfDayError}</Text></View> : null}
       {message ? <View style={styles.successBox}><Text style={styles.successText}>{message}</Text></View> : null}
 
-      <Card style={styles.policyCard}>
+      {demo ? <Card style={styles.policyCard}>
         <View style={styles.policyIcon}><Text style={styles.policyIconText}>½</Text></View>
         <View style={{ flex: 1 }}>
           <Text style={styles.policyTitle}>Regla operativa</Text>
           <Text style={styles.policyText}>La tarde libre pertenece a la van y cubre al técnico responsable y a su ayudante. Nunca se asigna individualmente. Los cupos de 1:30, 2:30 y 3:30 p. m. quedan bloqueados en rojo en la agenda.</Text>
         </View>
-      </Card>
+      </Card> : process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID === 'demac-corporation' ? (
+        <Button label="Abrir Vans en ERP Next" onPress={() => {
+          void Linking.openURL('https://demac-aruba.com/vans/').catch(() => setMessage('Abre demac-aruba.com/vans/ en tu navegador.'));
+        }} />
+      ) : null}
 
       {halfDayLoading ? <Text style={styles.loading}>Sincronizando configuración…</Text> : null}
 
       <View style={[styles.grid, compact && styles.gridCompact]}>
         {activeVans.map((van) => {
-          const weekday = selectedDay(van.id);
+          const rule = vanWeeklyRuleOnDate(van.id, today, vanHalfDaySchedules, vans);
+          const dirty = demo && Object.prototype.hasOwnProperty.call(drafts, van.id);
+          const weekday = dirty ? drafts[van.id] : (rule && rule.active !== false ? Number(rule.weekday) || 0 : 0);
           const conflicts = futureConflicts(van.id, weekday);
-          const dirty = Object.prototype.hasOwnProperty.call(drafts, van.id);
           return (
             <Card key={van.id} style={styles.vanCard}>
               <View style={styles.vanHeader}>
@@ -113,36 +111,41 @@ export function VanHalfDaysScreen() {
                 <Pill label={weekday ? 'Beneficio activo' : 'Sin asignar'} tone={weekday ? 'success' : 'neutral'} />
               </View>
 
-              <Text style={styles.fieldLabel}>Día semanal asignado</Text>
-              <View style={styles.dayGrid}>
-                {weekdays.map((day) => (
-                  <Pressable
-                    key={day.value}
-                    onPress={() => setDrafts((previous) => ({ ...previous, [van.id]: day.value }))}
-                    style={[styles.dayButton, weekday === day.value && styles.dayButtonActive]}
-                  >
-                    <Text style={[styles.dayShort, weekday === day.value && styles.dayTextActive]}>{day.short}</Text>
-                    <Text style={[styles.dayLabel, weekday === day.value && styles.dayTextActive]}>{day.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
+              {demo ? (<>
+                <Text style={styles.fieldLabel}>Día semanal asignado</Text>
+                <View style={styles.dayGrid}>
+                  {weekdays.map((day) => (
+                    <Pressable
+                      key={day.value}
+                      onPress={() => setDrafts((previous) => ({ ...previous, [van.id]: day.value }))}
+                      style={[styles.dayButton, weekday === day.value && styles.dayButtonActive]}
+                    >
+                      <Text style={[styles.dayShort, weekday === day.value && styles.dayTextActive]}>{day.short}</Text>
+                      <Text style={[styles.dayLabel, weekday === day.value && styles.dayTextActive]}>{day.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
 
-              <Pressable onPress={() => setDrafts((previous) => ({ ...previous, [van.id]: 0 }))} style={[styles.noneButton, weekday === 0 && styles.noneButtonActive]}>
-                <Text style={[styles.noneText, weekday === 0 && styles.noneTextActive]}>Sin tarde libre semanal</Text>
-              </Pressable>
+                <Pressable onPress={() => setDrafts((previous) => ({ ...previous, [van.id]: 0 }))} style={[styles.noneButton, weekday === 0 && styles.noneButtonActive]}>
+                  <Text style={[styles.noneText, weekday === 0 && styles.noneTextActive]}>Sin tarde libre semanal</Text>
+                </Pressable>
 
-              <View style={styles.timeline}>
-                <View style={styles.timelineMorning}><Text style={styles.timelineTitle}>08:00–13:00</Text><Text style={styles.timelineText}>4 cupos · sin lunch</Text></View>
-                <View style={styles.timelineOff}><Text style={styles.timelineOffTitle}>13:00 en adelante</Text><Text style={styles.timelineOffText}>Tarde libre</Text></View>
-              </View>
+                <View style={styles.timeline}>
+                  <View style={styles.timelineMorning}><Text style={styles.timelineTitle}>08:00–13:00</Text><Text style={styles.timelineText}>4 cupos · sin lunch</Text></View>
+                  <View style={styles.timelineOff}><Text style={styles.timelineOffTitle}>13:00 en adelante</Text><Text style={styles.timelineOffText}>Tarde libre</Text></View>
+                </View>
 
-              {conflicts > 0 ? <View style={styles.warningBox}><Text style={styles.warningTitle}>⚠ {conflicts} cita{conflicts !== 1 ? 's' : ''} futura{conflicts !== 1 ? 's' : ''} en conflicto</Text><Text style={styles.warningText}>Existen trabajos en la tarde para este día semanal. La agenda los mostrará como conflicto para que puedan reprogramarse.</Text></View> : null}
+                <Button
+                  label={dirty ? 'Guardar cambio' : 'Guardar configuración'}
+                  onPress={() => save(van.id, weekday)}
+                />
+              </>) : (
+                <Text style={styles.fieldLabel}>{weekday
+                  ? `${weekdays.find((day) => day.value === weekday)?.label} · ${rule?.workdayStart ?? '08:00'}–${rule?.workdayEnd ?? '13:00'}`
+                  : 'Sin tarde libre semanal'}</Text>
+              )}
 
-              <Button
-                label={savingVanId === van.id ? 'Guardando…' : dirty ? 'Guardar cambio' : 'Guardar configuración'}
-                disabled={savingVanId === van.id}
-                onPress={() => void save(van.id)}
-              />
+              {conflicts > 0 ? <View style={styles.warningBox}><Text style={styles.warningTitle}>⚠ {conflicts} cita{conflicts !== 1 ? 's' : ''} futura{conflicts !== 1 ? 's' : ''} en conflicto</Text><Text style={styles.warningText}>Hay trabajos programados durante la tarde libre. Puedes revisarlos en la agenda.</Text></View> : null}
             </Card>
           );
         })}

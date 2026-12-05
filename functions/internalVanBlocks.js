@@ -13,11 +13,10 @@ const {
 const { canonicalizeSchedulingData } = require("./bookingVanIdentity");
 const {
   capacitySlotsForOwnership,
-  isHalfDay,
+  halfDayScheduleFor,
   normalizeRouteConfig,
   resolveAssignment,
   resolveCrewMembership,
-  weekday,
   snapshotItems,
   timeMinutes,
 } = require("./bookingSchedulingPrimitives");
@@ -118,13 +117,12 @@ async function internalVanBlocks(db, action, data, actor) {
       invalid("Van o fecha no disponible.");
     }
 
-    const halfDay = isHalfDay(vanId, date, canonical.vanHalfDaySchedules);
-    const slots = capacitySlotsForOwnership(start, count, halfDay);
+    const schedule = halfDayScheduleFor(vanId, date, canonical.vanHalfDaySchedules);
+    const slots = capacitySlotsForOwnership(start, count, Boolean(schedule));
     if (slots.length !== count || slots.some((slot, i) => timeMinutes(slot) !== timeMinutes(start) + 60 * i)) {
       invalid("Selecciona spots disponibles y consecutivos.");
     }
-    if (halfDay) {
-      const schedule = canonical.vanHalfDaySchedules.find(item => item.active !== false && item.vanId === vanId && Number(item.weekday) === weekday(date));
+    if (schedule) {
       const opens = timeMinutes(schedule.workdayStart || "08:00");
       const closes = timeMinutes(schedule.workdayEnd || "13:00");
       if (opens === null || closes === null || timeMinutes(start) < opens || timeMinutes(slots.at(-1)) + 60 > closes) {

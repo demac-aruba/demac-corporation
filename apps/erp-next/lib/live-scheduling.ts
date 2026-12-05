@@ -8,6 +8,7 @@ import {
   liveVanHalfDaySchedule,
   loadLiveOperationalCapacityState,
   type LiveOperationalCapacityState,
+  type LiveVanHalfDaySchedule,
 } from './live-operational-capacity';
 
 // BrowserAppointmentRecord still carries the old WorkPresetId for compatibility
@@ -270,8 +271,11 @@ function canonicalSlotStarts(
   vanId: string,
   dateKey: string,
 ) {
+  return policySlotStarts(liveVanHalfDaySchedule(state, vanId, dateKey));
+}
+
+function policySlotStarts(halfDay?: Pick<LiveVanHalfDaySchedule, 'workdayStart' | 'workdayEnd' | 'extraMorningSlot'>) {
   const regular = getRuntimeSchedulingSettings().serviceStartTimes;
-  const halfDay = liveVanHalfDaySchedule(state, vanId, dateKey);
   if (!halfDay) return regular;
   const windowStart = timeToMinutes(validTime(halfDay.workdayStart) || '08:00');
   const windowEnd = timeToMinutes(validTime(halfDay.workdayEnd) || '13:00');
@@ -284,27 +288,12 @@ function canonicalSlotStarts(
     .sort((left, right) => timeToMinutes(left) - timeToMinutes(right));
 }
 
-function endFromCanonicalSlotCount(
-  start: string,
-  count: number,
-  state: LiveOperationalCapacityState | null,
-  vanId: string,
-  dateKey: string,
-) {
-  const schedule = canonicalSlotStarts(state, vanId, dateKey);
+function bookedSlotStarts(schedule: string[], start: string, count: number) {
   const index = schedule.indexOf(start);
-  if (index >= 0 && index + count <= schedule.length) {
-    const lastStart = schedule[index + count - 1];
-    return minutesToTime(timeToMinutes(lastStart) + 60);
-  }
-  return minutesToTime(timeToMinutes(start) + count * 60);
+  return index >= 0 && index + count <= schedule.length ? schedule.slice(index, index + count) : [];
 }
 
-function assignmentEnd(
-  order: LiveWorkOrder,
-  vans: LiveVan[],
-  operationalState: LiveOperationalCapacityState | null,
-) {
+function assignmentEnd(order: LiveWorkOrder, reservedStarts: string[]) {
   const start = text(order.time) || '08:30';
 
   // Canonical appointment duration is elapsed work time. Lunch is not a sellable
@@ -326,13 +315,10 @@ function assignmentEnd(
 
   const slotCount = numericSlotCount(order.scheduledSlots);
   if (slotCount) {
-    return endFromCanonicalSlotCount(
-      start,
-      slotCount,
-      operationalState,
-      workOrderVanId(order, vans),
-      text(order.date),
-    );
+    const lastStart = reservedStarts[slotCount - 1];
+    return lastStart
+      ? minutesToTime(timeToMinutes(lastStart) + 60)
+      : minutesToTime(timeToMinutes(start) + slotCount * 60);
   }
 
   return minutesToTime(timeToMinutes(start) + 60);
@@ -346,9 +332,10 @@ function assignmentCapacitySlotStarts(
 ) {
   if (order.scheduledOvertime?.accepted && order.scheduledOvertime.slotStarts?.length) return order.scheduledOvertime.slotStarts.filter((slot) => Boolean(validTime(slot)));
   const schedule = canonicalSlotStarts(operationalState, vanId, text(order.date));
-  if (order.fullDaySingleProperty === true) return schedule;
+  const savedSlots = normalizedSlots(order.scheduledSlots);
+  if (savedSlots.length) return savedSlots;
   const count = numericSlotCount(order.scheduledSlots)
-    || normalizedSlots(order.scheduledSlots).length
+    || (order.fullDaySingleProperty ? getRuntimeSchedulingSettings().serviceStartTimes.length : 0)
     || Math.ceil(positiveInteger(order.appointmentDurationMinutes ?? order.duration, 60) / 60);
   if (order.operationalMoveOvertime?.accepted && order.operationalMoveOvertime.kind === 'weekly_rest_overtime') {
     return Array.from({ length: count }, (_, index) => minutesToTime(timeToMinutes(start) + index * 60));
@@ -359,8 +346,24 @@ function assignmentCapacitySlotStarts(
     while (owned.length < count) owned.push(minutesToTime(timeToMinutes(owned[owned.length - 1]) + 60));
     return owned;
   }
-  if (index < 0 || index + count > schedule.length) return [];
-  return schedule.slice(index, index + count);
+  const current = order.fullDaySingleProperty ? schedule : bookedSlotStarts(schedule, start, count);
+  const date = text(order.date);
+  const rule = operationalState?.halfDaySchedules.find((item) => item.vanId === vanId
+    && Array.isArray(item.versions) && item.versions.some((version) => version?.effectiveFrom <= date));
+  if (!rule) return current;
+
+  // Existing reservations may have been sold under an earlier rule. When available,
+  // match their saved capacity end and slot count before displaying the current grid.
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const earlierWindows = [rule, ...(rule.versions ?? []).filter((version) => version?.effectiveFrom <= date)]
+    .filter((candidate) => candidate?.active !== false && Number(candidate?.weekday) === weekday);
+  const alternatives = [current, bookedSlotStarts(policySlotStarts(), start, count),
+    ...earlierWindows.map((window) => bookedSlotStarts(policySlotStarts({
+      ...window, extraMorningSlot: window.extraMorningSlot ?? rule.extraMorningSlot,
+    }), start, count))].filter((slots) => slots.length === count);
+  const savedEnd = validTime(order.appointmentCapacityEndTime);
+  return alternatives.find((slots) => capacityEndFromSlotStarts(slots, '') === savedEnd)
+    ?? alternatives[0] ?? current;
 }
 
 function capacityEndFromSlotStarts(starts: string[], fallback: string) {
@@ -437,8 +440,8 @@ function workOrderAssignment(
   const legacySlots = normalizedSlots(order.scheduledSlots);
   const start = text(order.time) || legacySlots[0] || '08:30';
   const resolvedVanId = workOrderVanId(order, vans) || 'UNASSIGNED';
-  const end = assignmentEnd({ ...order, time: start }, vans, operationalState);
   const capacitySlotStarts = assignmentCapacitySlotStarts(order, start, resolvedVanId, operationalState);
+  const end = assignmentEnd({ ...order, time: start }, capacitySlotStarts);
   const capacityEnd = [
     end,
     validTime(order.appointmentCapacityEndTime),

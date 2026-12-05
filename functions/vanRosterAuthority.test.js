@@ -111,6 +111,18 @@ test('repeated transfers at the same instant preserve prior dates and select the
   assert.equal(crewForDate(van, '2026-10-26').regularHelperId, 'helper-a');
   assert.deepEqual(db.read('workOrders/pending').technicianIds, ['tech-a', 'helper-a']);
 });
+test('roster displays the version valid today in Aruba without altering queued rules', async () => {
+  const data = seed();
+  data['vanHalfDaySchedules/a'].versions = [
+    { effectiveFrom: '2026-10-26', active: true, weekday: 6, workdayStart: '09:00', workdayEnd: '12:00' },
+    { effectiveFrom: '2027-01-01', active: true, weekday: 1, workdayStart: '08:00', workdayEnd: '13:00' },
+  ];
+  const { db, call } = setup(data);
+  const rows = (await call('get_van_roster')).rows;
+  assert.deepEqual(rows[0].schedule, { id: 'a', active: true, weekday: 6, workdayStart: '09:00', workdayEnd: '12:00' });
+  assert.deepEqual(db.read('vanHalfDaySchedules/a'), data['vanHalfDaySchedules/a']);
+});
+
 test('retired weekly rules and a legacy van reference preserve the canonical transfer links', async () => {
   const data = seed();
   data['vanHalfDaySchedules/retired'] = { vanId: 'VAN-1', active: false, weekday: 4 };

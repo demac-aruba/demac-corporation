@@ -24,7 +24,7 @@ import {
   liveMoveTargetKey,
   projectCommittedLiveMove,
 } from '../lib/live-scheduling-move';
-import { buildOperationalWeek, findCandidateSlotsForDay, jobOwnsCapacityStart } from '../lib/scheduling-capacity';
+import { buildOperationalWeek, findCandidateSlotsForDay, jobOwnsCapacityStart, reservedLaneStarts } from '../lib/scheduling-capacity';
 import { arubaBookingClock, isBackdatedAppointmentTarget } from '../lib/scheduling-backdating';
 import { canOfferRegularHistoricalCapacityCorrection, regularHistoricalCapacitySource } from '../lib/regular-historical-capacity';
 import { getRuntimeSchedulingSettings } from '../lib/scheduling';
@@ -458,6 +458,33 @@ const overtimeExample = appointmentAt('APT-OVERTIME', 'Synthetic overtime exampl
 const overtimeCandidates = liveDragMoveCandidates(operationalDay!, overtimeExample, overtimeExample.assignments, baseCapacity);
 const overtimeTarget = overtimeCandidates.find((slot) => slot.vanId === 'VAN-2' && slot.start === '14:30');
 requireCondition(overtimeTarget?.possibleOvertime?.requiredSlots === 3 && overtimeTarget.possibleOvertime.ordinarySlots === 2 && overtimeTarget.end === '17:30', 'The three-slot / two ordinary slots case must retain all three hours and remain selectable.');
+const movedPartialDay: LiveOperationalCapacityState = {
+  ...baseCapacity,
+  halfDaySchedules: [{
+    id: 'rule-van-1', vanId: 'VAN-1', weekday: 1, active: true, workdayEnd: '13:00',
+    versions: [{ effectiveFrom: '2026-12-07', weekday: 6, active: true, workdayStart: '08:00', workdayEnd: '13:00' }],
+  }],
+};
+function existingReservation(date: string, time: string, scheduledSlots: number | string[], end: string, fullDaySingleProperty = false) {
+  return projectLiveSchedulingAppointments([{
+    ...canonicalWorkOrders[0], date, time, vanId: 'VAN-1', scheduledSlots, fullDaySingleProperty,
+    appointmentDurationMinutes: 60, appointmentCapacityEndTime: end,
+  }], clients, properties, [], [], movedPartialDay)[0].assignments[0];
+}
+const saturdayAfternoon = existingReservation('2026-12-12', '13:30', 2, '15:30');
+requireCondition(saturdayAfternoon.capacitySlotStarts?.join('|') === '13:30|14:30', 'A normal Saturday reservation must keep its two afternoon spots after a partial-day change.');
+const mondayExtra = existingReservation('2026-12-07', '11:30', 1, '12:30');
+const displayed = reservedLaneStarts('2026-12-07', 'VAN-1', [mondayExtra, saturdayAfternoon], []);
+requireCondition(displayed.includes('11:30') && !displayed.includes('13:30'), 'The lane must display a previously booked Monday 11:30 on its original date.');
+requireCondition(!liveOperationalStartTimes(movedPartialDay, 'VAN-1', '2026-12-07', getRuntimeSchedulingSettings().serviceStartTimes).includes('11:30'), 'A grandfathered reservation must not make 11:30 ordinary capacity.');
+const saturdayFull = existingReservation('2026-12-12', '08:30', 6, '16:30', true);
+requireCondition(saturdayFull.capacitySlotStarts?.join('|') === '08:30|09:30|10:30|13:30|14:30|15:30', 'Existing full-day assignments must retain all six original starts, including the Saturday afternoon.');
+const savedLunchEdge = existingReservation('2026-12-12', '10:30', 2, '14:30');
+requireCondition(savedLunchEdge.capacitySlotStarts?.join('|') === '10:30|13:30', 'Saved capacity end selects the original grid across lunch.');
+const explicitSlot = existingReservation('2026-12-07', '09:30', ['09:30', '10:30', '11:30'], '12:30');
+requireCondition(explicitSlot.capacitySlotStarts?.at(-1) === '11:30', 'An explicit list of reserved starts must remain authoritative.');
+requireCondition(reservedLaneStarts('2026-12-07', 'VAN-1', [], [{date: '2026-12-07', vanId: 'VAN-1', slot: '11:30'}]).includes('11:30'), 'An internal block on a retired slot stays visible for release.');
+
 const refreshedOvertime = projectLiveSchedulingAppointments([{ ...canonicalWorkOrders[0], time: '14:30', vanId: 'VAN-2', appointmentDurationMinutes: 180, scheduledSlots: 3, appointmentEndTime: '17:30', appointmentCapacityEndTime: '17:30', operationalMoveOvertime: { accepted: true, capacityEnd: '17:30' } }], clients, properties)[0];
 requireCondition(refreshedOvertime.scheduledSlotCount === 3 && refreshedOvertime.assignments[0].capacitySlotStarts?.join('|') === '14:30|15:30|16:30', 'Reload must preserve the three capacity units including the extension.');
 requireCondition(refreshedOvertime.assignments[0].possibleOvertime && refreshedOvertime.assignments[0].end === '17:30', 'Reload must retain the accepted estimate, without actual overtime data.');

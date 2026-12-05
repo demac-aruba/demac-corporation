@@ -141,6 +141,32 @@ test('transaction rejects a regular offer with crew captured before an atomic fl
   assert.deepEqual(await provider.validateTransaction({ transaction, db, request: request(), option: refreshed, appointmentId: 'new-booking' }), { available: false, reason: 'regular-crew-changed' });
 });
 
+test("offer and transaction apply the weekly rest rule on the appointment date, including a scheduled return", async () => {
+  const data = operationalData({
+    vans: [{ id: "legacy-2", name: "Van 2", active: false }, { id: "VAN-2", name: "Van 2", active: true, responsibleStaffId: "t1" }],
+    staffProfiles: [{ id: "t1", active: true, canDriveVan: true }],
+    vanHalfDaySchedules: [{ id: "weekly", vanId: "legacy-2", active: true, weekday: 1, versions: [
+      { effectiveFrom: "2027-01-01", active: true, weekday: 1, workdayStart: "08:00", workdayEnd: "13:00" },
+      { effectiveFrom: "2026-12-07", active: true, weekday: 6, workdayStart: "08:00", workdayEnd: "13:00" },
+    ] }],
+  });
+  const db = schedulingDb(data), provider = createSchedulingProvider({ db });
+  for (const [date, open] of [
+    ["2026-11-30", false], ["2026-12-05", true], ["2026-12-07", true],
+    ["2026-12-12", false], ["2027-01-02", true], ["2027-01-04", false],
+  ]) {
+    const booking = { ...request(), constraints: { requestedDate: date, requestedTime: "13:30" } };
+    const offer = await provider.checkAvailability({ request: booking, context: { channel: "office", requiredPrimaryVanId: "VAN-2" },
+      now: new Date("2026-11-25T12:00:00Z") });
+    assert.equal(offer.options.some(item => item.date === date && item.time === "13:30"), open, date);
+    const selected = option();
+    selected.assignments[0].vanId = "VAN-2";
+    const result = await provider.validateTransaction({ transaction: { get: ref => ref.get() }, db,
+      request: booking, option: { ...selected, date }, appointmentId: "new" });
+    assert.equal(result.available, open, date);
+  }
+});
+
 test("provider exposes canonical provider v16", () => {
   assert.equal(SCHEDULING_PROVIDER_VERSION, "erp-booking-scheduling-provider-v16");
 });

@@ -161,7 +161,7 @@ export function AgendaScheduleAuthorityScreen() {
     if (!available.some((property) => property.id === propertyId)) setPropertyId(available[0]?.id ?? '');
   }, [clientId, properties, propertyId]);
 
-  const isHalfDay = (vanId: string, date = selectedDate) => vanHasHalfDayOnDate(vanId, date, vanHalfDaySchedules);
+  const isHalfDay = (vanId: string, date = selectedDate) => vanHasHalfDayOnDate(vanId, date, vanHalfDaySchedules, vans);
 
   const resetAuthorityResult = () => {
     setOffer(null);

@@ -14,6 +14,12 @@ stubs['firestore-rest'] = `
 export async function listFirestoreCollection(name){if(window.failCapacity&&name==='vans')throw Error('Synthetic fleet read unavailable');window.capacityReads[name]=(window.capacityReads[name]||0)+1;return structuredClone(window.raw[name]||[]);}
 export async function queryFirestoreCollectionDateRange({collectionId}){return listFirestoreCollection(collectionId);}
 export async function getFirestoreDocument(name,id){return structuredClone((window.raw[name]||[]).find(item=>item.id===id)||null);}
+export async function mutateFirestoreDocument(name, id, changesFor) {
+  const current = await getFirestoreDocument(name, id);
+  const changes = changesFor(current);
+  if (!changes) return current;
+  return current ? updateFirestoreDocument(name, id, changes) : saveFirestoreDocument(name, { id, ...changes });
+}
 export async function saveFirestoreDocument(name,item){if((window.raw[name]||[]).some(x=>x.id===item.id))throw Error('Already exists');(window.raw[name]??=[]).push(structuredClone(item));window.writes.push({name,item});return item;}
 export async function updateFirestoreDocument(name,id,changes){const item=(window.raw[name]||[]).find(x=>x.id===id);if(!item)throw Error('Missing record');Object.assign(item,structuredClone(changes));window.writes.push({name,id,changes});return structuredClone(item);}
 `;

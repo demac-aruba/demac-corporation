@@ -388,6 +388,16 @@ test('support bookings remain protected by their existing coordinated move bound
   assert.deepEqual([...db.store], before);
 });
 
+test('manual move reserves the extra morning anchor of an effective half day', async () => {
+  const { db, authority } = overtimeFixture({ 'vanHalfDaySchedules/weekly': { active: true, vanId: 'VAN-2', weekday: 1,
+    versions: [{ effectiveFrom: '2026-08-18', active: true, weekday: 2, workdayStart: '08:00', workdayEnd: '13:00' }] } });
+  await authority.moveAppointment(moveInput({ targetVanId: 'VAN-2', requestedTime: '09:30' }));
+  const appointment = db.read('appointments/APT-1');
+  assert.deepEqual(appointment.capacityLockIds.map(id => db.read('bookingCapacityLocks/' + id).slot), ['09:30', '10:30', '11:30']);
+  assert.equal(db.read('workOrders/WO-1').appointmentCapacityEndTime, '12:30');
+  assert.equal(appointment.capacityEndTime, '12:30');
+});
+
 test('half-day tail uses canonical ordinary capacity without compressing work', async () => {
   const { authority } = overtimeFixture({ 'vanHalfDaySchedules/TUE': { active: true, vanId: 'VAN-2', weekday: 2, workdayStart: '08:00', workdayEnd: '13:00' } });
   const { input, proposal } = await prepareOvertime(authority, { requestedTime: '10:30' });

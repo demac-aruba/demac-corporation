@@ -1,8 +1,9 @@
 // Explicit office-only booking in weekly rest or beyond the ordinary capacity tail.
 // This never adds ordinary availability or changes attendance/payroll truth.
 const { BOOKING_ERROR_CODES, BookingAuthorityError } = require('./bookingAuthorityCore');
-const { REGULAR_SLOTS, bookingSlots, hashId, isHalfDay, resolveCrewMembership, arubaDateParts, normalizeTime } = require('./bookingSchedulingPrimitives');
+const { REGULAR_SLOTS, bookingSlots, hashId, halfDayScheduleFor, isHalfDay, resolveCrewMembership, arubaDateParts, normalizeTime } = require('./bookingSchedulingPrimitives');
 const { resolveWorkScope, allocationPlanForScope } = require('./bookingAuthoritySchedulingEngine');
+const { scheduleFields } = require('./vanRosterHistory');
 const { workOrderCapacityInterval, assignmentCapacityInterval } = require('./bookingCapacityAvailability');
 
 const KIND = 'weekly_rest_overtime';
@@ -16,9 +17,7 @@ function plannedOvertimePlan({ data, van, crew, date, time, workLines, now, acto
   if (!actor?.id || actor.source !== 'office-scheduling') fail('overtime-office-only', 'An authenticated office operator is required.', BOOKING_ERROR_CODES.INVALID_REQUEST);
   const current = arubaDateParts(now);
   if (date < current.date || (date === current.date && time <= current.time)) fail('overtime-past-start', 'Select a future start for planned overtime.');
-  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  const schedule = isHalfDay(van.id, date, data.vanHalfDaySchedules)
-    && data.vanHalfDaySchedules.find((item) => item.active !== false && item.vanId === van.id && Number(item.weekday) === weekday);
+  const schedule = halfDayScheduleFor(van.id, date, data.vanHalfDaySchedules);
   if (!capacityOvertime && !schedule) fail('overtime-not-weekly-rest', 'This Van has no weekly rest window on the selected date.');
   const regularStart = minutes(schedule?.workdayStart || '08:00');
   const regularEnd = minutes(schedule ? schedule.workdayEnd || '13:00' : '16:30');
@@ -60,7 +59,7 @@ function plannedOvertimePlan({ data, van, crew, date, time, workLines, now, acto
     const otherVan = data.vans.find((item) => item.id === order.vanId);
     const otherCrew = [...(order.technicianIds || []), ...(otherVan ? resolveCrewMembership(otherVan, date, data.dailyVanAssignments).technicianIds : [])];
     if (order.vanId !== van.id && !otherCrew.some((id) => members.includes(id))) continue;
-    const interval = workOrderCapacityInterval(order, data.services, isHalfDay(order.vanId, date, data.vanHalfDaySchedules));
+    const interval = workOrderCapacityInterval(order, data.services, isHalfDay(order.vanId, date, data.vanHalfDaySchedules), data.vanHalfDaySchedules);
     const otherStart = minutes(normalizeTime(order.time));
     const open = order.afterHoursOpenEnded === true && !['Completada', 'Facturada', 'Pagada'].includes(order.status);
     const otherEnd = open ? 24 * 60 : interval?.capacityEnd;
@@ -71,7 +70,7 @@ function plannedOvertimePlan({ data, van, crew, date, time, workLines, now, acto
     estimatedEnd: clock(end), capacityEnd: clock(capacityEnd), durationMinutes: scope.totalDurationMinutes,
     requiredSlots: slots, quantity: scope.totalQuantity, regularStart: clock(regularStart), regularEnd: clock(regularEnd), slotStarts,
     ...(capacityOvertime ? { ordinarySlots: ordinaryTail.length } : {}) };
-  const confirmationToken = hashId(JSON.stringify({ requestId, fingerprint, actorId: actor.id, proposal, crew, schedule, workItems: scope.workItems }), 64);
+  const confirmationToken = hashId(JSON.stringify({ requestId, fingerprint, actorId: actor.id, proposal, crew, schedule: schedule ? scheduleFields(schedule) : null, workItems: scope.workItems }), 64);
   const locks = slotStarts.map((slot) => ({ id: `BAL-${hashId(`${date}|${van.id}|${slot}`, 32).toUpperCase()}`, date, vanId: van.id, slot }));
   return { proposal: { ...proposal, confirmationToken }, locks, scope };
 }

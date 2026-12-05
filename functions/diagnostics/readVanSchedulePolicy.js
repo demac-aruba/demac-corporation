@@ -1,6 +1,9 @@
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
-const { canonicalizeVanCatalog } = require('../bookingVanIdentity');
+const { canonicalizeVanCatalog, scheduleVanAliases } = require('../bookingVanIdentity');
+
+const { weeklyRuleForDate } = require('../vanRosterHistory');
+const { arubaDateParts } = require('../bookingSchedulingPrimitives');
 
 initializeApp({ projectId: 'demac-corporation' });
 const db = getFirestore();
@@ -16,13 +19,15 @@ async function main() {
   ]);
   const rawVans = vansSnapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
   const catalog = canonicalizeVanCatalog(rawVans);
+  const ruleAliases = scheduleVanAliases(rawVans);
   const staff = new Map(staffSnapshot.docs.map((doc) => [doc.id, { id: doc.id, ...doc.data() }]));
   const halfDays = halfDaysSnapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-  const activeHalfDays = halfDays.filter((item) => item.active !== false);
+  const date = arubaDateParts().date;
+  const activeHalfDays = halfDays.map(rule => weeklyRuleForDate(rule, date)).filter((item) => item.active !== false);
   const vans = catalog.vans.map((van) => {
     const rules = activeHalfDays.filter((rule) => {
       const raw = text(rule.vanId);
-      return raw === van.id || catalog.aliases.get(raw) === van.id;
+      return raw === van.id || ruleAliases.get(raw) === van.id;
     });
     const driver = staff.get(van.responsibleStaffId);
     const helper = staff.get(van.regularHelperId);
@@ -49,6 +54,7 @@ async function main() {
     .map((profile) => ({ id: profile.id, name: profile.name || null, weeklyDayOffWeekday: profile.weeklyDayOffWeekday ?? null, weeklyDayOffEffectiveFrom: profile.weeklyDayOffEffectiveFrom || null }));
 
   console.log(JSON.stringify({
+    date,
     vanCount: catalog.vans.length,
     halfDayDocumentCount: halfDays.length,
     activeHalfDayCount: activeHalfDays.length,

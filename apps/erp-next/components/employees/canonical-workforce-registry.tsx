@@ -1,8 +1,10 @@
 'use client';
 
+import { vanHalfDayScheduleOnDate } from '../../lib/van-half-day-history';
 import { useEffect, useMemo, useState } from 'react';
 import {
   activeStaffAbsence,
+  activeVanHalfDayOnDate,
   canonicalVanId,
   loadCanonicalOperationsState,
   resolveCanonicalCrew,
@@ -53,7 +55,7 @@ export function CanonicalWorkforceRegistry() {
       active: state.staffProfiles.filter((profile) => profile.active !== false).length,
       vans: new Set(state.vans.map((van) => canonicalVanId(van.id, state.vans))).size,
       absent: state.staffProfiles.filter((profile) => Boolean(activeStaffAbsence(profile.id, today, state.staffAbsences))).length,
-      halfDays: state.vanHalfDaySchedules.length,
+      halfDays: state.vanHalfDaySchedules.filter((schedule) => vanHalfDayScheduleOnDate(schedule, today).active !== false).length,
     };
   }, [state, today]);
 
@@ -132,7 +134,7 @@ export function CanonicalWorkforceRegistry() {
         {canonicalVans.map((van) => {
           const crew = state ? resolveCanonicalCrew(van, today, state) : null;
           const vanId = state ? canonicalVanId(van.id, state.vans) : van.id;
-          const halfDay = state?.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, state.vans) === vanId);
+          const halfDay = state ? activeVanHalfDayOnDate(state.vanHalfDaySchedules, vanId, state.vans, today) : undefined;
           const source = crew?.daily ? 'Daily assignment' : 'Van profile';
           return <div className={styles.row} key={vanId}>
             <div className={styles.identity}><strong>{van.name || vanId}</strong><small>{vanId}{van.plate ? ` · ${van.plate}` : ''}</small></div>

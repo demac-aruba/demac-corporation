@@ -85,6 +85,18 @@ function fixture({ slots = 3, start = '08:30', backdated = false, durationMinute
 function input(overrides = {}) { return { appointmentId: 'APT-1', requestId: 'regular-capacity-request-1',
   expectedSlots: 3, slots: 4, reason: 'Correct historical Van allocation', noBillingAcknowledged: true, ...overrides }; }
 
+test('historical capacity resolves the rule on the booked date through the original fleet document ID', async () => {
+  const { db, authority } = fixture();
+  db.write('vans/legacy-101', { name: 'Van 1', active: false });
+  db.write('vanHalfDaySchedules/weekly', { vanId: 'legacy-101', active: true, weekday: 6, versions: [
+    { effectiveFrom: date, weekday: 1, active: true, workdayStart: '08:00', workdayEnd: '13:00' },
+    { effectiveFrom: '2026-09-22', weekday: 6, active: true, workdayStart: '08:00', workdayEnd: '13:00' },
+  ] });
+  await authority.adjust(actor, input());
+  assert.equal(db.read('workOrders/WO-1').appointmentCapacityEndTime, '12:30');
+  assert.ok(db.read('bookingCapacityLocks/' + lockId(date, 'VAN-1', '11:30')).active);
+});
+
 test('increase crosses lunch, preserves distinct worked and capacity ends, and never changes notifications', async () => {
   const { db, authority } = fixture();
   const beforeAppointmentRecipients = db.read('appointments/APT-1').notificationRecipients;

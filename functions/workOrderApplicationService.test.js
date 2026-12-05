@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
-  createWorkOrderApplicationService,
+  createWorkOrderApplicationService, resolvedTechnicalSchedule,
 } = require("./workOrderApplicationService");
 
 class FakeSnapshot {
@@ -203,10 +203,12 @@ test("canonical after-hours completion closes the Work Order, releases capacity 
 
 test("completion uses the Van/team partial-day schedule snapshot without converting the gap into overtime", async () => {
   const { db, service } = fixture({
+    "vans/legacy-101": { name: "Van 1", active: false },
     "vanHalfDaySchedules/van1-thursday": {
       id: "van1-thursday",
-      vanId: "VAN-1",
-      weekday: 4,
+      vanId: "legacy-101",
+      weekday: 1,
+      versions: [{ effectiveFrom: WORK_DATE, weekday: 4, active: true, workdayStart: "08:00", workdayEnd: "13:00" }],
       workdayStart: "08:00",
       workdayEnd: "13:00",
       active: true,
@@ -221,6 +223,14 @@ test("completion uses the Van/team partial-day schedule snapshot without convert
   assert.equal(entry.scheduledStartTime, "08:00");
   assert.equal(entry.scheduledEndTime, "13:00");
   assert.equal(entry.scheduleSnapshotSource, "van_team_partial_day");
+});
+
+test("after-hours attendance uses the rule in effect on the worked date", () => {
+  const rules = [{ vanId: "Van 1", weekday: 1, active: true, workdayStart: "08:00", workdayEnd: "13:00",
+    versions: [{ effectiveFrom: "2026-12-07", active: true, weekday: 6, workdayStart: "09:00", workdayEnd: "12:30" }] }];
+  assert.equal(resolvedTechnicalSchedule("2026-11-30", "VAN-1", rules).scheduledMinutes, 300);
+  assert.equal(resolvedTechnicalSchedule("2026-12-07", "VAN-1", rules).source, "company");
+  assert.equal(resolvedTechnicalSchedule("2026-12-12", "VAN-1", rules).scheduledMinutes, 210);
 });
 
 test("existing attendance and after-hours evidence are unioned without double counting overlap", async () => {

@@ -11,6 +11,12 @@ const {
 const van = { id: "VAN-1", active: true, status: "Disponible", responsibleStaffId: "driver-1" };
 const staffProfiles = [{ id: "driver-1", active: true, availability: "Disponible", canDriveVan: true }];
 
+test("schedule communications retain a saved Monday extra morning booking after moving the rest day to Saturday", () => {
+  const rules = [{ vanId: van.id, weekday: 1, versions: [{ effectiveFrom: "2026-12-07", weekday: 6, active: true }] }];
+  const order = { vanId: van.id, date: "2026-12-07", time: "11:30", status: "Confirmada", scheduledSlots: 1 };
+  assert.deepEqual(reservedSlotsForOrder(order, [], rules), ["11:30"]);
+});
+
 test("regular and half-day pending calendars reuse canonical Booking Authority start definitions", () => {
   assert.deepEqual(canonicalDaySlots("VAN-1", "2026-08-28", []), ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"]);
   assert.deepEqual(canonicalDaySlots("VAN-1", "2026-08-29", [
