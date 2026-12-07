@@ -6,7 +6,7 @@ on:
       - 'scripts/whatsapp-reconnect-*'
       - 'ops/digitalocean/install-erp-reconnect.sh'
       - 'ops/digitalocean/stage-erp-reconnect.sh'
-      - 'ops/digitalocean/test/*reconnect*'
+      - 'ops/digitalocean/test/**'
   workflow_dispatch:
     inputs:
       scope:
@@ -48,7 +48,7 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           bash -n ops/digitalocean/stage-erp-reconnect.sh
           bash -n ops/digitalocean/install-erp-reconnect.sh
-          node --test scripts/whatsapp-reconnect-*.test.cjs ops/digitalocean/test/*reconnect*.test.mjs
+          node --test scripts/whatsapp-reconnect-*.test.cjs ops/digitalocean/test/*.test.mjs
           npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
           bash ops/digitalocean/run/task.sh --verify-artifact "$RUNNER_TEMP/server-v2.mjs"
   release:

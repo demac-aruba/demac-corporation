@@ -140,11 +140,11 @@ JS
 }
 
 main() {
-    action="${1:-}"
-    account="${2:-}"
-    [[ $EUID -eq 0 ]] || { echo 'Run as root on the DEMAC bridge host.' >&2; exit 2; }
-    [[ "$action" == preflight || "$action" == enable || "$action" == preflight-staged || "$action" == activate-staged ]] && [[ "$account" =~ ^[0-9]{8,15}$ ]] || {
-      echo "Usage: $0 {preflight|enable|preflight-staged|activate-staged} CORPORATE_PHONE_DIGITS" >&2; exit 2;
+  action="${1:-}"
+  account="${2:-}"
+  [[ $EUID -eq 0 ]] || { echo 'Run as root on the DEMAC bridge host.' >&2; exit 2; }
+  [[ "$action" == preflight || "$action" == enable || "$action" == preflight-staged || "$action" == activate-staged ]] && [[ "$account" =~ ^[0-9]{8,15}$ ]] || {
+    echo "Usage: $0 {preflight|enable|preflight-staged|activate-staged} CORPORATE_PHONE_DIGITS" >&2; exit 2;
   }
   tmp="$(mktemp -d)"
   trap 'rm -rf -- "$tmp"' EXIT
@@ -255,7 +255,7 @@ CONF
     status="$(curl -fsS --max-time 3 "$health" 2>/dev/null |
       node -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{try{console.log(JSON.parse(s).operatorReconnect||"")}catch{}})' || true)"
     if [[ "$status" == ready ]]; then echo 'Enrolled. Corporate account and delivery gate verified.'; exit 0; fi
-      sleep 1
+    sleep 1
   done
   if [[ "$status" == paused ]] && systemctl is-active --quiet "$bridge" && ! systemctl is-active --quiet "$legacy"; then
     echo 'Enrolled. Delivery remains paused. Use the ERP Messaging Monitor to verify the live account or generate its QR.'
