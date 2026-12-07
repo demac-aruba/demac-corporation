@@ -18,6 +18,7 @@ const FIREBASE_FUNCTIONS_BASE = 'https://us-central1-demac-corporation.cloudfunc
 const ERP_WEBHOOK_URL = `${FIREBASE_FUNCTIONS_BASE}/wacliWebhook`;
 const MEDIA_INGEST_URL = `${FIREBASE_FUNCTIONS_BASE}/wacliMediaIngest`;
 const OUTBOUND_POLL_URL = `${FIREBASE_FUNCTIONS_BASE}/wacliOutboundPoll`;
+const RECONNECT_URL = `${FIREBASE_FUNCTIONS_BASE}/wacliReconnectBridge`;
 const OUTBOUND_ACK_URL = `${FIREBASE_FUNCTIONS_BASE}/wacliOutboundAck`;
 const STATE_DIR = process.env.BRIDGE_STATE_DIR || '/var/lib/demac-whatsapp-bridge';
 const OUTBOX_DIR = path.join(STATE_DIR, 'webhook-outbox');
@@ -49,6 +50,8 @@ let lastOutboundAckAt = null;
 let lastOutboundError = null;
 let forwarding = false;
 let outboundPolling = false;
+let session = null;
+let shuttingDown = false;
 const identityCache = new Map();
 
 function requireConfiguration() {
@@ -131,6 +134,7 @@ async function runWacliJson(args, options = {}) {
   if (options.readOnly) prefix.push('--read-only');
   const { stdout } = await execFileAsync(WACLI_BINARY, [...prefix, ...args], {
     timeout: options.timeout || SEND_TIMEOUT_MS,
+    signal: options.signal,
     maxBuffer: 8 * 1024 * 1024,
     env: process.env,
     windowsHide: true,
@@ -317,12 +321,12 @@ async function ensureVoiceOgg(filePath, mimeType) {
   return output;
 }
 
-async function sendItem({ to, text, media }) {
+async function sendItem({ to, text, media }, send) {
   if (!media) {
-    return normalizeWacliSendResult(await runWacliJson([
+    return send([
       '--timeout', `${Math.ceil(SEND_TIMEOUT_MS / 1000)}s`,
       'send', 'text', '--to', to, '--message', text, '--no-preview', '--post-send-wait', '2s',
-    ], { timeout: SEND_TIMEOUT_MS + 5000 }));
+    ], SEND_TIMEOUT_MS + 5000);
   }
 
   let source = await downloadOutboundMedia(media);
@@ -340,7 +344,7 @@ async function sendItem({ to, text, media }) {
       if (media.fileName) args.push('--filename', media.fileName);
       if (media.mimeType) args.push('--mime', media.mimeType);
     }
-    return normalizeWacliSendResult(await runWacliJson(args, { timeout: SEND_TIMEOUT_MS + 35000 }));
+    return await send(args, SEND_TIMEOUT_MS + 35000);
   } finally {
     await fs.unlink(source).catch(() => undefined);
     if (converted && converted !== source) await fs.unlink(converted).catch(() => undefined);
@@ -619,6 +623,7 @@ async function persistOutboundAck(payload) {
 async function postFirebaseJson(endpoint, payload, timeout = 30000) {
   const response = await fetch(endpoint, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${BRIDGE_TOKEN}`,
       'Content-Type': 'application/json',
@@ -650,17 +655,19 @@ async function flushOutboundAcks() {
 }
 
 async function pollOutboundCommand() {
-  const body = await postFirebaseJson(OUTBOUND_POLL_URL, { bridgeId: os.hostname() }, 30000);
+  const body = await postFirebaseJson(OUTBOUND_POLL_URL, { bridgeId: os.hostname(), ...(session && { dispatchProtocol: 1 }) }, 30000);
   lastOutboundPollAt = new Date().toISOString();
   lastOutboundError = null;
   return body?.command || null;
 }
 
 async function processOutboundCycle() {
-  if (outboundPolling) return;
+  if (outboundPolling || shuttingDown) return;
   outboundPolling = true;
   try {
     await flushOutboundAcks();
+    const permit = session?.permit();
+    if (shuttingDown || (session && !permit)) return;
     const command = await pollOutboundCommand();
     if (!command) return;
 
@@ -669,12 +676,25 @@ async function processOutboundCycle() {
     if (!queueId || !claimToken) throw new Error('Firebase returned an outbound command without queueId/claimToken.');
 
     let ack;
+    let handedOff = false;
     try {
       const to = validateRecipient(command.to);
       const textValue = String(command.text || '');
       const media = command.media && typeof command.media === 'object' ? command.media : null;
       if (!textValue.trim() && !media) throw new Error('Outbound command contains neither text nor media.');
-      const result = await sendItem({ to, text: textValue, media });
+      const result = await sendItem({ to, text: textValue, media }, async (args, timeout) => {
+        if (shuttingDown) return null;
+        const handOff = async (signal) => {
+          handedOff = true;
+          return normalizeWacliSendResult(await runWacliJson(args, { timeout, signal }));
+        };
+        if (!session) return handOff();
+        return session.dispatch(permit, command.dispatchGeneration, () => postFirebaseJson(OUTBOUND_POLL_URL, {
+          action: 'authorizeSend', dispatchProtocol: 1, bridgeId: os.hostname(),
+          queueId, claimToken, dispatchGeneration: command.dispatchGeneration,
+        }, 8000), handOff);
+      });
+      if (!result) return;
       lastSendSuccessAt = new Date().toISOString();
       lastSendError = null;
       ack = {
@@ -685,8 +705,8 @@ async function processOutboundCycle() {
         storeWarning: result.storeWarning || null,
       };
     } catch (error) {
-      lastSendError = error instanceof Error ? error.message : String(error);
-      ack = { queueId, claimToken, sent: false, error: lastSendError };
+      lastSendError = session ? 'WhatsApp send unsuccessful.' : (error instanceof Error ? error.message : String(error));
+      ack = { queueId, claimToken, sent: false, error: lastSendError, ...(session && handedOff && { outcomeUnknown: true }) };
     }
 
     await persistOutboundAck(ack);
@@ -728,6 +748,7 @@ async function handleHealth(response) {
     service: 'demac-whatsapp-wacli-bridge-v2',
     bridgeAuth: 'bearer-v1',
     connectorMode: 'outbound-only-v1',
+    operatorReconnect: session ? (session.permit() ? 'ready' : 'paused') : 'disabled',
     erpWebhookUrl: ERP_WEBHOOK_URL,
     mediaIngestUrl: MEDIA_INGEST_URL,
     outboundPollUrl: OUTBOUND_POLL_URL,
@@ -758,6 +779,29 @@ await fs.mkdir(DEAD_LETTER_DIR, { recursive: true, mode: 0o700 });
 await fs.mkdir(OUTBOUND_ACK_DIR, { recursive: true, mode: 0o700 });
 await fs.mkdir(TEMP_DIR, { recursive: true, mode: 0o700 });
 
+const enrollmentFile = path.join(STATE_DIR, 'operator-reconnect-enrolled-v1');
+if (process.env.WACLI_ERP_RECONNECT === '1') {
+  const { ReconnectSession, startWacli, hasSendSocket, createPairingStore } = await import('./reconnect-session.mjs');
+  const pairing = await createPairingStore(WACLI_STORE_DIR, process.env.WACLI_EXPECTED_ACCOUNT);
+  session = new ReconnectSession({
+    pairing,
+    expectedAccount: process.env.WACLI_EXPECTED_ACCOUNT,
+    post: (payload) => postFirebaseJson(RECONNECT_URL, payload, 6500),
+    readStatus: () => runWacliJson(['auth', 'status'], { readOnly: true, timeout: 4000 }),
+    checkSocket: () => hasSendSocket(WACLI_STORE_DIR),
+    launch: (mode, onEvent, onExit) => startWacli({
+      binary: WACLI_BINARY, store: mode === 'auth' ? pairing.path : WACLI_STORE_DIR, webhookSecret: WEBHOOK_SECRET, port: PORT, mode, onEvent, onExit,
+    }),
+  });
+  await fs.writeFile(enrollmentFile, '1\n', { mode: 0o600 });
+} else {
+  const enrolled = await fs.stat(enrollmentFile).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (enrolled) throw new Error('This bridge requires operator reconnection mode.');
+}
+
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -775,9 +819,15 @@ retryTimer.unref();
 const outboundTimer = setInterval(() => processOutboundCycle().catch(() => undefined), OUTBOUND_POLL_INTERVAL_MS);
 outboundTimer.unref();
 queueMicrotask(() => processOutboundCycle().catch(() => undefined));
+const sessionTimer = session && setInterval(() => session.tick(), 750);
+sessionTimer?.unref();
+if (session) void session.tick();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    shuttingDown = true;
+    if (sessionTimer) clearInterval(sessionTimer);
+    session?.close();
     clearInterval(retryTimer);
     clearInterval(outboundTimer);
     server.close(() => process.exit(0));

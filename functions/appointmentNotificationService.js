@@ -139,7 +139,7 @@ function createAppointmentNotificationService({ db } = {}) {
     ];
   }
 
-  async function queueAppointmentMessage({ order, client, recipient, eventId, templateName, notificationType, reason, requestedById, requestedByName, sourceVersionMs }) {
+  async function queueAppointmentMessage({ order, client, recipient, eventId, templateName, notificationType, reason, requestedById, requestedByName, sourceVersionMs, sourceOccurredAtMs }) {
     const to = recipient?.whatsapp || recipient?.phone;
     const languageCode = templateLanguageForRecipient(recipient, client);
     const bodyParameters = await buildTemplateParameters(order, client, recipient, languageCode);
@@ -160,6 +160,7 @@ function createAppointmentNotificationService({ db } = {}) {
         appointmentId: order.appointmentId || null,
         workOrderId: order.id,
         notificationType,
+        sourceOccurredAtMs,
         ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs, monitoringRecipientKey: String(recipientKey) } : {}),
         reason,
         recipientId: recipient?.id || null,
@@ -194,7 +195,7 @@ function createAppointmentNotificationService({ db } = {}) {
     };
   }
 
-  async function queueAppointmentMessages({ order, client, recipients, eventId, templateName, notificationType, reason, requestedById, requestedByName, sourceVersionMs }) {
+  async function queueAppointmentMessages({ order, client, recipients, eventId, templateName, notificationType, reason, requestedById, requestedByName, sourceVersionMs, sourceOccurredAtMs }) {
     const notifications = [];
     for (const recipient of recipients) {
       const notification = await queueAppointmentMessage({
@@ -203,6 +204,7 @@ function createAppointmentNotificationService({ db } = {}) {
         recipient,
         eventId,
         sourceVersionMs,
+        sourceOccurredAtMs,
         templateName,
         notificationType,
         reason,
@@ -214,7 +216,7 @@ function createAppointmentNotificationService({ db } = {}) {
     return notifications;
   }
 
-  async function queueConfirmationForOrder({ order, eventId, reason, changedFields = [], sourceVersionMs }) {
+  async function queueConfirmationForOrder({ order, eventId, reason, changedFields = [], sourceVersionMs, sourceOccurredAtMs = sourceVersionMs ?? Date.now() }) {
     if (!confirmationEligible(order)) return { queued: false, reason: "confirmation-not-eligible", notifications: [] };
     const client = await getClient(order.clientId);
     if (!client) return { queued: false, reason: "client-not-found", notifications: [] };
@@ -226,6 +228,7 @@ function createAppointmentNotificationService({ db } = {}) {
       recipients,
       eventId,
       sourceVersionMs,
+      sourceOccurredAtMs,
       templateName: "appointment_confirmation",
       notificationType: "appointment-confirmation",
       reason,
@@ -258,7 +261,7 @@ function createAppointmentNotificationService({ db } = {}) {
     return { queued: true, reason, notifications };
   }
 
-  async function queueReminderForOrder({ order, eventId, reason, targetDate = order?.date, requestedById = null, requestedByName = null, manual = false }) {
+  async function queueReminderForOrder({ order, eventId, reason, targetDate = order?.date, requestedById = null, requestedByName = null, manual = false, sourceOccurredAtMs = Date.now() }) {
     if (!reminderEligible(order)) return { queued: false, reason: "reminder-not-eligible", notifications: [] };
     const client = await getClient(order.clientId);
     if (!client) return { queued: false, reason: "client-not-found", notifications: [] };
@@ -269,6 +272,7 @@ function createAppointmentNotificationService({ db } = {}) {
       client,
       recipients,
       eventId,
+      sourceOccurredAtMs,
       templateName: "appointment_reminder_24_hours",
       notificationType: "appointment-reminder",
       reason,

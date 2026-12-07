@@ -24,8 +24,8 @@ exports.sendDailyTechnicianSchedules = onSchedule(
     maxBackoffSeconds: 300,
     maxRetrySeconds: 900,
   },
-  async () => {
-    const runDate = dateKeyInTimeZone();
+  async (event) => {
+    const runDate = dateKeyInTimeZone(new Date(event.scheduleTime));
     const isOpen = await operatingCalendar.isOpenDate(runDate);
     if (!isOpen) {
       logger.info("Van group daily schedules skipped because DEMAC is closed.", { runDate });

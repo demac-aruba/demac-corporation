@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'functions/whatsappWacliGateway.js'
+      - 'functions/whatsappReconnectDispatch.js'
+      - 'functions/whatsappReferenceBundle.js'
       - 'functions/whatsappWacliGateway.test.js'
       - 'functions/wacliOutboundMediaUpload.js'
       - 'functions/wacliOutboundMediaUpload.test.js'
@@ -15,6 +17,8 @@ on:
       - main
     paths:
       - 'functions/whatsappWacliGateway.js'
+      - 'functions/whatsappReconnectDispatch.js'
+      - 'functions/whatsappReferenceBundle.js'
       - 'functions/whatsappWacliGateway.test.js'
       - 'functions/wacliOutboundMediaUpload.js'
       - 'functions/wacliOutboundMediaUpload.test.js'
@@ -53,7 +57,7 @@ jobs:
           node --check functions/whatsappWacliGateway.js
           node --check functions/wacliOutboundMediaUpload.js
           node --check functions/bootstrap.js
-          node --test functions/whatsappWacliGateway.test.js functions/wacliOutboundMediaUpload.test.js
+          node --test functions/whatsappWacliGateway.test.js functions/wacliOutboundMediaUpload.test.js functions/whatsappReconnectDispatch.test.js
           if grep -Eqi 'ed25519|x-demac-bridge-signature|BRIDGE_PUBLIC_KEY|WACLI_BRIDGE_URL|bridgeEndpoint\(|sendQueuedWacliMessage' functions/whatsappWacliGateway.js; then
             echo '::error::Retired inbound-to-Droplet or custom-auth code remains in Firebase gateway.'
             exit 1
@@ -72,7 +76,7 @@ jobs:
           fi
           node - <<'NODE'
           const mod = require('./functions/bootstrap');
-          for (const name of ['wacliWebhook', 'wacliMediaIngest', 'wacliOutboundPoll', 'wacliOutboundAck', 'wacliOutboundMediaUpload']) {
+          for (const name of ['wacliWebhook', 'wacliMediaIngest', 'wacliOutboundPoll', 'wacliOutboundAck', 'wacliOutboundMediaUpload','whatsappReconnectOperator','wacliReconnectBridge']) {
             if (typeof mod[name] !== 'function') throw new Error(`${name} export missing`);
           }
           if (typeof mod.sendQueuedWacliMessage === 'function') throw new Error('Legacy sendQueuedWacliMessage export must be retired');
@@ -100,7 +104,7 @@ jobs:
             deploy='true'
           else
             git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" > /tmp/changed-files.txt
-            if grep -Eq '^functions/(whatsappWacliGateway\.js|whatsappWacliGateway\.test\.js|wacliOutboundMediaUpload\.js|bootstrap\.js|package\.json)$' /tmp/changed-files.txt; then
+            if grep -Eq '^functions/(whatsappReconnectDispatch\.js|whatsappReferenceBundle\.js|whatsappWacliGateway\.js|whatsappWacliGateway\.test\.js|wacliOutboundMediaUpload\.js|bootstrap\.js|package\.json)$' /tmp/changed-files.txt; then
               deploy='true'
             fi
           fi

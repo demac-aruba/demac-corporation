@@ -452,6 +452,7 @@ async function addComment(actor, payload) {
 }
 
 async function requestUpdate(actor, payload) {
+  const sourceOccurredAtMs = Date.now();
   requireManager(actor);
   await requireBackendEnabled();
   const task = await taskById(payload.taskId);
@@ -481,6 +482,7 @@ async function requestUpdate(actor, payload) {
       taskNumber: task.taskNumber,
       reason: "update_request",
       source: "task-tracker-api",
+      sourceOccurredAtMs,
       createdByUserId: actor.uid,
       createdByName: actor.name,
       createdAt: FieldValue.serverTimestamp(),

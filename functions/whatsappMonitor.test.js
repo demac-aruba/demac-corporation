@@ -25,6 +25,11 @@ test('dependency ordering reports the blocked root once and unknown dependencies
   assert.equal(C.evaluate({...base,queue:[parent,child]}).counts.affected,1);
   assert.equal(C.evaluate({...base,queue:[child]}).incidents[0].code,'dependency_unknown');
   assert.equal(C.evaluate({...base,queue:[{...parent,to:'other'},child]}).incidents.some(x=>x.code==='dependency_unknown'),true);
+  for (const reason of ['before-whatsapp-reconnection', 'whatsapp-delivery-unconfirmed']) {
+    const discarded = {...parent, status:'cancelled', cancellationReason:reason, cancelledAt:new Date(at)};
+    const result = C.evaluate({...base,queue:[discarded,child]});
+    assert.equal(result.counts.affected,0,'Dispatch can move on after a terminal reconnection discard');
+  }
   const freshChild={...child,createdAt:new Date(at-120000)};
   assert.equal(C.evaluate({...base,policy:{startedAtMs:at-180000},queue:[parent,freshChild]}).incidents[0].code,'dependency_unknown','old queued dependency cannot hide a new blockage');
 });

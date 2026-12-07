@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { discardedByDispatch } = require('./whatsappReconnectDispatch');
 const ROOT = 'businessSettings/whatsapp';
 const PATHS = Object.freeze({ control: `${ROOT}/monitorControl/active`, snapshot: `${ROOT}/monitorSnapshots/current`,
   incidents: `${ROOT}/monitorIncidents`, expectations: `${ROOT}/monitorExpectations`, days: `${ROOT}/monitorDays`, audit: `${ROOT}/monitorAudit` });
@@ -78,7 +79,7 @@ function evaluate({ at, queue = [], missing = [], transport = {}, coverage = [],
         add('dependency_unknown', 'warning', scope, [item], eligibleAt); continue;
       }
       if (['queued','processing'].includes(parent.status)) continue; // Root blockage is reported once, not as a storm of followers.
-      if (!['sent','failed'].includes(parent.status) && !(parent.status === 'cancelled' && parent.cancellationReason === DISCARD_REASON)) {
+      if (!['sent','failed'].includes(parent.status) && !discardedByDispatch(parent)) {
         add('dependency_unknown', 'warning', scope, [item], eligibleAt); continue;
       }
       eligibleAt = Math.max(eligibleAt, millis(parent.completedAt) || millis(parent.failedAt) || millis(parent.cancelledAt));

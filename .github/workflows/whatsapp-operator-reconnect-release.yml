@@ -1,0 +1,93 @@
+name: Release WhatsApp operator reconnect endpoints
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 'Full reviewed main commit SHA'
+        required: true
+        type: string
+      confirmation:
+        description: 'Enter RELEASE_WHATSAPP_RECONNECT to deploy the two control endpoints'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wacli-connector-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && inputs.confirmation == 'RELEASE_WHATSAPP_RECONNECT'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 40
+    env:
+      PROJECT: demac-corporation
+      REGION: us-central1
+      EXPECTED_ACCOUNT: ${{ vars.WACLI_EXPECTED_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Test controls and stage the isolated runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{8,15}$ ]] || { echo "::error::Set WACLI_EXPECTED_ACCOUNT to the corporate phone number in international digits."; exit 1; }
+          npm ci --prefix functions --no-audit --no-fund
+          node --test functions/whatsappReconnectControl.test.js functions/whatsappReconnectDispatch.test.js
+          src="$RUNNER_TEMP/reconnect-functions"
+          mkdir "$src"
+          cp functions/{package.json,package-lock.json,whatsappReconnectControl.js,whatsappReconnectControlService.js,whatsappReconnectDispatch.js,performanceTelemetryCore.js,performanceTelemetryService.js} "$src/"
+          cat > "$src/bootstrap.js" <<'JS'
+          require('firebase-admin/app').initializeApp();
+          module.exports = require('./whatsappReconnectControl');
+          JS
+          NODE_PATH="$GITHUB_WORKSPACE/functions/node_modules" node - "$src" <<'JS'
+          const assert = require('node:assert/strict');
+          const endpoints = require(process.argv[2]);
+          assert.deepEqual(Object.keys(endpoints).sort(), ['wacliReconnectBridge', 'whatsappReconnectOperator']);
+          for (const handler of Object.values(endpoints)) assert.equal(typeof handler, 'function');
+          JS
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Release only the operator and bridge controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=(--project="$PROJECT" --region="$REGION" --gen2)
+          runtime="$(gcloud functions describe wacliOutboundPoll "${target[@]}" --format='value(serviceConfig.serviceAccountEmail)')"
+          [[ "$runtime" == *@*.gserviceaccount.com ]] || { echo "::error::Could not resolve the outbound runtime identity."; exit 1; }
+          for name in whatsappReconnectOperator wacliReconnectBridge; do
+            bindings='WHATSAPP_RECONNECT_QR_KEY=WHATSAPP_RECONNECT_QR_KEY:latest'
+            if [[ "$name" == wacliReconnectBridge ]]; then bindings+=',WACLI_BRIDGE_TOKEN=WACLI_BRIDGE_TOKEN:latest'; fi
+            gcloud functions deploy "$name" "${target[@]}" --runtime=nodejs22 \
+              --source="$RUNNER_TEMP/reconnect-functions" --entry-point="$name" \
+              --memory=256Mi --timeout=20s --max-instances=3 --run-service-account="$runtime" \
+              --update-env-vars="WHATSAPP_RECONNECT_ENABLED=true,WACLI_EXPECTED_ACCOUNT=$EXPECTED_ACCOUNT" \
+              --set-secrets="$bindings" --trigger-http --allow-unauthenticated --quiet
+            gcloud functions describe "$name" "${target[@]}" --format=json | \
+              jq -e --arg name "$name" --arg runtime "$runtime" '
+                .state == "ACTIVE" and .buildConfig.entryPoint == $name and
+                .serviceConfig.serviceAccountEmail == $runtime and
+                ([.serviceConfig.secretEnvironmentVariables[].key] | sort) ==
+                  (if $name == "wacliReconnectBridge" then ["WACLI_BRIDGE_TOKEN","WHATSAPP_RECONNECT_QR_KEY"] else ["WHATSAPP_RECONNECT_QR_KEY"] end)
+              ' >/dev/null
+            url="https://$REGION-$PROJECT.cloudfunctions.net/$name"
+            http="$(curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' \
+              --request POST "$url" --header 'Content-Type: application/json' --data '{}')"
+            [[ "$http" == 401 ]] || { echo "::error::$name expected HTTP 401, observed $http."; exit 1; }
+          done
+          http="$(curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' \
+            --request OPTIONS "https://$REGION-$PROJECT.cloudfunctions.net/whatsappReconnectOperator" \
+            --header 'Origin: https://demac-aruba.com' --header 'Access-Control-Request-Method: POST')"
+          [[ "$http" == 204 ]]

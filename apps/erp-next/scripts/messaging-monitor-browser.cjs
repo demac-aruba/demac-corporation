@@ -15,6 +15,16 @@ async function main(){
   await context.addInitScript(value=>sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(value)),{uid:'synthetic-operator',email:'qa@example.test',idToken:'synthetic-token',refreshToken:'never-use',expiresAt:at+3600000});
   await context.route('**/*',async route=>{const request=route.request();const url=new URL(request.url());if(url.hostname==='127.0.0.1')return route.continue();const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','content-type':'application/json'};if(request.method()==='OPTIONS')return route.fulfill({status:204,headers,body:''});
     if(url.hostname==='firestore.googleapis.com'&&/\/users\/[^/]+$/.test(url.pathname))return route.fulfill({status:200,headers,body:JSON.stringify({fields:{role:{stringValue:'office'},active:{booleanValue:true},name:{stringValue:'Operaciones · DEMO'}}})});
+    if(url.hostname==='firestore.googleapis.com'){
+      const collections = /\/(communicationConversations|communicationOperatorPresence|clients|properties|equipmentSystems)$/;
+      if(request.method()==='GET' && collections.test(url.pathname))return route.fulfill({headers,json:{documents:[]}});
+      if(request.method()==='GET' && url.pathname.endsWith('/businessSettings/communications'))return route.fulfill({headers,json:{fields:{whatsappProvider:{stringValue:'wacli'}}}});
+      if(request.method()==='PATCH' && url.pathname.endsWith('/communicationOperatorPresence/synthetic-operator'))return route.fulfill({headers,json:request.postDataJSON()});
+    }
+    if(url.pathname==='/whatsappReconnectOperator'){
+      assert.equal(request.postDataJSON().action,'status');
+      return route.fulfill({status:200,headers,body:JSON.stringify({ok:true,status:'connected',paused:false,canReconnect:true,ownAttempt:false,attemptId:null,expiresAtMs:null,cutoffAtMs:null,serverAtMs:Date.now()})});
+    }
     if(url.pathname==='/whatsappMessagingMonitor'){
       const input=request.postDataJSON();requests++;let result;
       if(unavailable)return route.fulfill({status:503,headers,body:JSON.stringify({error:{message:'Comprobación no disponible — prueba aislada'}})});
@@ -38,7 +48,9 @@ async function main(){
     unavailable=false;snapshot.evaluatedAtMs=Date.now();await page.getByRole('button',{name:'Actualizar',exact:true}).click();await page.getByText('Hay envíos que requieren atención',{exact:true}).waitFor();
     await page.setViewportSize({width:390,height:844});await page.reload();await page.getByRole('heading',{name:'Monitor de mensajería',exact:true}).waitFor();await page.waitForFunction(()=>document.documentElement.scrollWidth<=window.innerWidth+2);
     await page.screenshot({path:path.join(ART,'DEMAC-monitor-movil-datos-simulados.png'),fullPage:true});assert.deepEqual(errors,[]);
-    fs.writeFileSync(path.join(ART,'summary.json'),JSON.stringify({productionRequests:0,fixture:'synthetic only',passed:['actual ERP route','single shared query','office role','five views','acknowledgement','dialog Escape','stale unknown','API outage','recovery','390px overflow'],requests},null,2));
+    await require('./messaging-monitor-reconnect-browser.cjs').verifyOperatorReconnect(page,context,{enterFromInbox:true});
+    assert.deepEqual(errors,[]);
+    fs.writeFileSync(path.join(ART,'summary.json'),JSON.stringify({productionRequests:0,fixture:'synthetic only',passed:['actual ERP route','single shared query','office role','five views','acknowledgement','dialog Escape','stale unknown','API outage','recovery','390px overflow','authorized operator QR recovery','server-selected cutoff','QR privacy','Communication Center entry'],requests},null,2));
     console.log('Messaging browser checks passed. Synthetic data; no production requests.');
   }catch(error){await page.screenshot({path:path.join(ART,'failure.png'),fullPage:true});console.error((await page.locator('body').innerText()).slice(0,3000),errors);throw error;}finally{await browser.close();}
 }

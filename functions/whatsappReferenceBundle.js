@@ -1,5 +1,7 @@
 'use strict';
 
+const { discardedByDispatch } = require('./whatsappReconnectDispatch');
+
 function currentBundlePart(record) {
   if (record.type !== 'booking-reference-bundle') return null;
   if (!Array.isArray(record.messages) || !record.messages.length || record.messages.length > 41) throw new Error('Invalid booking reference message bundle.');
@@ -34,9 +36,7 @@ async function dependencyReady({ transaction, db, record }) {
   // A terminal failure stays visible/retryable, but must not stop later jobs or
   // tomorrow's schedule. Transient failures retain queued status and ordering.
   const data = parent.data();
-  const discardedAtCutover = data?.status === 'cancelled'
-    && data?.cancellationReason === 'owner-requested-20261019-cutover';
-  return parent.exists && (['sent', 'failed'].includes(data.status) || discardedAtCutover) && data.to === record.to;
+  return parent.exists && (['sent', 'failed'].includes(data.status) || discardedByDispatch(data)) && data.to === record.to;
 }
 
 module.exports = { currentBundlePart, bundleAcknowledgement, bundleFailure, dependencyReady };

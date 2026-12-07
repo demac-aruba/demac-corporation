@@ -129,3 +129,17 @@ test("Communication Center validates queue contract without interpreting custome
   assert.equal(semanticHandoffQueue("invented-queue"), "manager");
   assert.equal(semanticHandoffQueue(""), "manager");
 });
+test('Maya ignores replayed history, including payloads without an identifiable original message time', () => {
+  const { inboundAllowedAfterReconnect, inboundOriginMs } = require('./demacCustomerAgentCommunication');
+  const effectiveFrom = Date.parse('2026-12-07T09:00:00-04:00');
+  const control = { effectiveFrom, paused: false, generation: 'relinked-09' };
+  const receivedAt = effectiveFrom + 1000;
+  for (const whatsappTimestamp of [effectiveFrom - 1000, (effectiveFrom / 1000) - 1,
+    String((effectiveFrom / 1000) - 1), '2026-12-07T08:59:59-04:00', null]) {
+    assert.equal(inboundAllowedAfterReconnect(control, inboundOriginMs({ whatsappTimestamp, receivedAt })), false);
+  }
+  assert.equal(inboundAllowedAfterReconnect(control, inboundOriginMs({ whatsappTimestamp: receivedAt })), true);
+  assert.equal(inboundAllowedAfterReconnect({ ...control, paused: true }, receivedAt), false);
+  assert.equal(inboundAllowedAfterReconnect({}, receivedAt), false);
+  assert.equal(inboundAllowedAfterReconnect(undefined, 0), true);
+});

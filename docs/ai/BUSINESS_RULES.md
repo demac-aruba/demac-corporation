@@ -505,3 +505,7 @@ Production activation remains separately owner-approved through the server-side 
 - A reasoned different-customer exception preserves the old incident and is scoped to the new customer and observed identifiers.
 - Office operators review before confirming or holding a booking. Continuing or declining remains an explicit decision, never an inferred ban.
 - Resolution and invalidation require a reason and keep history. No automatic financial, appointment or communication effect.
+
+### WhatsApp recovery
+
+- `WA-RECONNECT-001` — After a verified reconnection, wacli sends only eligible commands whose original action and queue creation occurred at or after the Firestore recovery timestamp. Automatic reprocessing preserves original event time. An ambiguous submission must not trigger another automatic send. See the [transport decision](adrs/20261207-whatsapp-operator-reconnect.md).

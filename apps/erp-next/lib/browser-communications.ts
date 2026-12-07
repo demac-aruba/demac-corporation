@@ -1,6 +1,6 @@
 import type { AuthPrincipal } from './security';
 import type { Conversation, ConversationMessage, ConversationStatus, Operator, OperatorPresence, Queue } from './communications';
-import { getFirestoreDocument, listFirestoreCollection, saveFirestoreDocument, updateFirestoreDocument } from './firebase/firestore-rest';
+import { getFirestoreDocument, getFirestoreDocumentReadTime, listFirestoreCollection, saveFirestoreDocument, updateFirestoreDocument } from './firebase/firestore-rest';
 import { requireFirebaseWebSession } from './firebase/session';
 
 export type WhatsAppProvider = 'wacli' | 'meta';
@@ -270,15 +270,27 @@ export async function saveInternalCommunicationNote(conversationId: string, text
   return saveFirestoreDocument('communicationInternalNotes', { id, conversationId, text: text.trim(), createdByUserId: principal.userId, createdByName: principal.displayName, createdAt: new Date().toISOString() });
 }
 
-export async function queueWhatsAppText(conversation: LiveConversation, text: string, principal: AuthPrincipal, provider: WhatsAppProvider) {
+export async function startWhatsAppSend(conversationId: string, startedAt: number) {
+  const readTime = await getFirestoreDocumentReadTime('communicationConversations', conversationId);
+  // The server observed the request somewhere between click and response. Use the
+  // earliest possible click on its clock, including tab and network delays.
+  const elapsed = performance.now() - startedAt;
+  const earliestIntent = readTime - Math.ceil(elapsed);
+  if (!Number.isFinite(elapsed) || elapsed < 0 || earliestIntent <= 0) {
+    throw new Error('Could not verify when the WhatsApp send was requested.');
+  }
+  return earliestIntent;
+}
+
+export async function queueWhatsAppText(conversation: LiveConversation, text: string, principal: AuthPrincipal, provider: WhatsAppProvider, sourceOccurredAtMs: number) {
   if (provider !== 'wacli') throw new Error('Free-form ERP replies are currently enabled through the wacli provider. Meta remains available for the existing approved-template flow.');
   const to = conversation.chatJid || conversation.phone;
   if (!to) throw new Error('This conversation has no WhatsApp phone number or JID.');
   const id = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-  return saveFirestoreDocument('whatsappOutboundQueue', { id, provider: 'wacli', status: 'queued', type: 'text', to, text: text.trim(), conversationId: conversation.id, createdByUserId: principal.userId, createdByName: principal.displayName, createdAt: new Date().toISOString() });
+  return saveFirestoreDocument('whatsappOutboundQueue', { id, provider: 'wacli', status: 'queued', type: 'text', to, text: text.trim(), conversationId: conversation.id, createdByUserId: principal.userId, createdByName: principal.displayName, sourceOccurredAtMs, createdAt: new Date(sourceOccurredAtMs).toISOString() });
 }
 
-export async function queueWhatsAppMedia(conversation: LiveConversation, file: File, text: string, principal: AuthPrincipal, provider: WhatsAppProvider, kindOverride?: WhatsAppMediaKind) {
+export async function queueWhatsAppMedia(conversation: LiveConversation, file: File, text: string, principal: AuthPrincipal, provider: WhatsAppProvider, sourceOccurredAtMs: number, kindOverride?: WhatsAppMediaKind) {
   if (provider !== 'wacli') throw new Error('Free-form ERP media replies are currently enabled through the wacli provider.');
   const to = conversation.chatJid || conversation.phone;
   if (!to) throw new Error('This conversation has no WhatsApp phone number or JID.');
@@ -295,7 +307,8 @@ export async function queueWhatsAppMedia(conversation: LiveConversation, file: F
     conversationId: conversation.id,
     createdByUserId: principal.userId,
     createdByName: principal.displayName,
-    createdAt: new Date().toISOString(),
+    sourceOccurredAtMs,
+    createdAt: new Date(sourceOccurredAtMs).toISOString(),
   });
 }
 

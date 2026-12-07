@@ -58,7 +58,7 @@ jobs:
           npm install --prefix functions --no-audit --no-fund
           node --test functions/bookingAuthorityCore.test.js functions/bookingAuthorityFirestore.test.js functions/bookingAuthorityWorkOrders.test.js functions/officeBookingAuthority.test.js functions/bookingCapacityAvailability.test.js functions/bookingAuthoritySchedulingEngine.test.js functions/officeBookingAuthorityMultiWork.test.js functions/officeBookingAuthorityCommunication.test.js
   isolated-budget-browsers:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

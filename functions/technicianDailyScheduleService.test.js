@@ -599,7 +599,7 @@ test("an operationally available empty regular day queues only the six sellable 
     staff: [{ id: "driver-1", name: "Driver One", active: true, availability: "Disponible", canDriveVan: true }],
   });
   const service = createTechnicianDailyScheduleService({ db });
-  const result = await service.queueDay("2026-08-21", { targetVanId: "VAN-2", deliveryKey: "pending-test" });
+  const result = await service.queueDay("2026-08-21", { targetVanId: "VAN-2", deliveryKey: "auto" });
 
   assert.equal(result.workOrderCount, 0);
   assert.equal(result.scheduleVisitCount, 0);
@@ -610,8 +610,9 @@ test("an operationally available empty regular day queues only the six sellable 
   assert.deepEqual(pendingStarts, ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"]);
   assert.equal(pendingStarts.includes("11:30"), false);
   assert.equal(pendingStarts.includes("12:30"), false);
-  const texts = [...db.collections.whatsappOutboundQueue.values()].map((item) => item.text);
-  assert.equal(texts.every((value) => value.startsWith("*PENDIENTE*")), true);
+  const pendingRows = [...db.collections.whatsappOutboundQueue.values()];
+  assert.ok(pendingRows.every(item => item.sourceOccurredAtMs === Date.parse("2026-08-21T08:00:00-04:00")));
+  assert.ok(pendingRows.every(item => item.text.startsWith("*PENDIENTE*")));
 });
 
 test("a van with zero work orders but no operational driver queues zero messages", async () => {

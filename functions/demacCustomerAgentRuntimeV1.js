@@ -421,7 +421,7 @@ function createCustomerAgentRuntime({
     }
   }
 
-  async function runTurn({ rawBody = {}, apiKey, company } = {}) {
+  async function runTurn({ rawBody = {}, apiKey, company, sourceOccurredAtMs } = {}) {
     if (!apiKey && modelClient === defaultModelClient) throw new Error("OpenAI API key is required.");
     const normalized = normalizeCustomerTurn(rawBody);
     if (!normalized.latestText) throw new Error("No customer message was found.");
@@ -433,6 +433,7 @@ function createCustomerAgentRuntime({
       const result = await executionGuard({
         db,
         context: normalized.context,
+        sourceOccurredAtMs,
         phase,
         toolName,
       });

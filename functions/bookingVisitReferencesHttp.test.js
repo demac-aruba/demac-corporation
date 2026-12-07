@@ -76,10 +76,12 @@ test('after 08:00 updates reach each currently assigned Van once with native fil
     'workOrders/WO-1': { appointmentId: 'APT-1', date: '2026-10-05', time: '13:00', status: 'Confirmada', vanId: 'VAN-1', appointmentAssignmentRole: 'primary' },
     'workOrders/WO-2': { appointmentId: 'APT-1', date: '2026-10-05', time: '13:00', status: 'Confirmada', vanId: 'VAN-2', appointmentAssignmentRole: 'support' },
   });
-  const call = () => notifyReferenceUpdate({ db, before, after, appointmentId: 'APT-1', now: new Date('2026-10-05T16:00:00Z') });
+  const sourceOccurredAtMs = Date.parse('2026-10-05T15:59:59Z');
+  const call = () => notifyReferenceUpdate({ db, before, after, appointmentId: 'APT-1', now: new Date('2026-10-05T16:00:01Z'), sourceOccurredAtMs });
   await call(); await call();
   const queued = [...db.records.entries()].filter(([key]) => key.startsWith('whatsappOutboundQueue/')).map(([, row]) => row);
   assert.equal(queued.length, 2);
+  assert.ok(queued.every(row => row.sourceOccurredAtMs === sourceOccurredAtMs));
   for (const row of queued) { assert.equal(row.type, 'booking-reference-bundle'); assert.match(row.messages[0].text, /REFERENCIAS ACTUALIZADAS/); assert.equal(row.messages[1].media.kind, 'image'); assert.match(row.messages[1].text, /Right connection/); }
   db.records.set('appointments/APT-1', { ...after, visitReferences: { ...after.visitReferences, version: 3 } });
   await call();

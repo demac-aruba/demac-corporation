@@ -134,3 +134,24 @@ test("ownership guard is checked again before a customer response is released", 
   assert.equal(result.metadata.ownershipCode, "human_takeover");
   assert.equal(checks, 2);
 });
+
+test("reconnection during a Maya turn preserves the source time at the last check before the business tool", async () => {
+  const oldInbound = Date.parse('2026-12-07T08:59:59-04:00');
+  const cutoff = oldInbound + 1000;
+  let activeCutoff = 0;
+  let toolCalls = 0;
+  const runtime = createCustomerAgentRuntime(dependencies({
+    registry: registry(async () => { toolCalls++; }),
+    modelClient: async () => {
+      activeCutoff = cutoff;
+      return { output: [functionCall("resolve_customer")] };
+    },
+    executionGuard: async ({ sourceOccurredAtMs }) => {
+      assert.equal(sourceOccurredAtMs, oldInbound);
+      if (sourceOccurredAtMs < activeCutoff) throw Object.assign(new Error('Turn expired'), { code: 'stale_whatsapp_turn' });
+      return { allowed: true };
+    },
+  }));
+  await assert.rejects(runtime.runTurn({ rawBody: rawBody(), apiKey: 'test', sourceOccurredAtMs: oldInbound }), { code: 'stale_whatsapp_turn' });
+  assert.equal(toolCalls, 0);
+});

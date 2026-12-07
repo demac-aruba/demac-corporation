@@ -287,6 +287,7 @@ function createAppointmentCommunicationAuthority({ db, notificationService = nul
   }
 
   async function sendManualCommunication(data = {}, identity = {}) {
+    const sourceOccurredAtMs = Date.now();
     const purpose = normalizePurpose(data.purpose);
     const recipientId = cleanText(data.recipientId, 180);
     const requestId = cleanText(data.requestId, 240);
@@ -321,9 +322,10 @@ function createAppointmentCommunicationAuthority({ db, notificationService = nul
     const reason = `manual-office-${purpose}`;
     const eventId = `manual-${requestId}`;
     const result = purpose === "confirmation"
-      ? await notifications.queueConfirmationForOrder({ order: manualOrder, eventId, reason, changedFields: [] })
+      ? await notifications.queueConfirmationForOrder({ order: manualOrder, eventId, reason, changedFields: [], sourceOccurredAtMs })
       : await notifications.queueReminderForOrder({
         order: manualOrder,
+        sourceOccurredAtMs,
         eventId,
         reason,
         targetDate: order.date,

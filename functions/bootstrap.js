@@ -47,6 +47,7 @@ module.exports = {
   ...fieldOperationsAuthority,
   ...workOrderApplicationService,
   ...wacliGateway,
+  ...require("./whatsappReconnectControl"),
   ...wacliOutboundMediaUpload,
   ...customerAgentCommunication,
   ...appointmentNotifications,
