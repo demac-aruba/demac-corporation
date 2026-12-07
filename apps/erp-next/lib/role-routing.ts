@@ -1,7 +1,5 @@
 import type { UserRole } from './domain';
-import { accountantReportRoles, navigationGroups } from './navigation';
-
-import { commercialWorkspaceEnabled } from './commercial-feature';
+import { accountantReportRoles, commercialWorkspaceEnabled, navigationGroups } from './navigation';
 
 function roleItems(role: UserRole) {
   return navigationGroups.flatMap((group) => group.items).filter((item) => item.roles.includes(role));
