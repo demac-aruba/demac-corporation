@@ -22,3 +22,9 @@ Independent review of runtime changes by the integration reviewer, who exercised
 - The actual compiled Next route and standalone Communication Center use synthetic Firebase responses. Browser checks cover operator navigation, locally drawn QR, expiration and dismissal, role denial and the server-confirmed Aruba cutoff. Production Next build and typecheck are part of CI.
 - DigitalOcean packaging verifies the complete single-file artifact before upload. Root installation and cloud secret deployment are separate production operations. The running host version and installation were not tested against the live business number. Preflight and a controlled first enrollment remain release checks.
 - Release owner: DEMAC administrator. Restore only a compatible bridge and keep the durable cutoff through any recovery. Verify the first newly originated operational message during the approved release.
+
+## DigitalOcean client compatibility correction
+
+Release run 4 passed validation and stopped before the Google Cloud authentication step because the installed client's pairing command lacked the bounded-history option. An independent reviewer checked the official Linux/amd64 archive and executable, isolated account status for valid and revoked fixtures, all required command options and the separation between the original client and the enrolled service.
+
+Review identified a local schema upgrade on the new client's first writable connection. The installer preserves the pre-upgrade history, credentials and any SQLite recovery files locally before that connection. The tests cover a logged-out store, WAL recovery, a busy writer, rejected or tampered files, insufficient space, retrying enrollment and retaining the original checkpoint. The production droplet and the operator's live session still require the guarded release and one-time host enrollment.

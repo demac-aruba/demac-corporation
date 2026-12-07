@@ -130,14 +130,15 @@ test('only a confirmed fence can replace the legacy executable and start one man
   writeFileSync(path.join(dir, 'opt/server-v2.mjs'), 'legacy');
   writeFileSync(path.join(dir, 'tmp/candidate.mjs'), 'reviewed');
   const flow = [
-    'action=activate-staged; account=12025550101; tmp="$2/tmp"; unit_dir="$2/units"; trace="$2/trace"',
+    'action=activate-staged; account="${TEST_ACCOUNT:-12025550101}"; tmp="$2/tmp"; unit_dir="$2/units"; trace="$2/trace"',
+    'approved_sha="$(sha256sum "$tmp/candidate.mjs" | cut -d" " -f1)"',
     'target="$2/opt/server-v2.mjs"; receipt="$2/receipt"; config="$2/enrolled"; binary="$2/opt/wacli-0.27.0/wacli"',
     'mkdir -p "$tmp/client"; printf reviewed-client > "$tmp/client/wacli"; printf license > "$tmp/client/LICENSE"',
     'chmod 0755 "$tmp/client" "$tmp/client/wacli"; chmod 0644 "$tmp/client/LICENSE"',
     'runuser() { shift 3; "$@"; }',
     // The GitHub runner executes the shell fixture as an unprivileged account.
     'stat() { if [[ "$2" == "%u:%g:%a" ]]; then echo "0:0:$(command stat -c %a "$3")"; else command stat "$@"; fi; }',
-    'install() { local directory=0; while [[ "$1" == -* ]]; do case "$1" in -d) directory=1; shift;; -m|-o|-g) shift 2;; *) return 2;; esac; done; if ((directory)); then mkdir -p "$@"; else cp -- "$1" "$2"; fi; }',
+    'install() { local directory=0; while [[ "$1" == -* ]]; do case "$1" in -d) directory=1; shift;; -m|-o|-g) shift 2;; *) return 2;; esac; done; if ((directory)); then mkdir -p "$@"; else if [[ "${POWER_CUT:-0}" == 1 && "$1" == "$tmp/env" ]]; then printf partial > "$2"; exit 45; fi; cp -- "$1" "$2"; fi; }',
     'cloud_check() { echo "$1" >> "$trace"; test "$REFUSE" = 0; }',
     'backup_store() { echo "$3" >> "$trace"; if [[ "$3" == backup ]]; then [[ "${FAIL_BACKUP:-0}" == 0 ]] || return 3; mkdir -p "$2"; touch "$2/manifest.json"; else [[ -f "$2/manifest.json" ]]; fi; }',
     'systemctl() {',
@@ -158,20 +159,43 @@ test('only a confirmed fence can replace the legacy executable and start one man
     '  esac',
     '}',
     "curl() { echo '{\"operatorReconnect\":\"ready\"}'; }",
-    'activate_services 99',
+    'if [[ "${STOPPED:-0}" == 1 ]]; then write_enrollment_env; can_resume_staged || exit 36; fi',
+    'activate_services "${PID:-99}"',
   ].join('\n');
   assert.notEqual(shell(flow, dir, { REFUSE: '1' }).status, 0);
   assert.equal(readFileSync(path.join(dir,'trace'),'utf8'), 'fence\n');
   assert.equal(readFileSync(path.join(dir,'opt/server-v2.mjs'),'utf8'), 'legacy');
+  assert.equal(existsSync(path.join(dir, 'receipt.intent')), false, 'an open cloud gate cannot authorize later recovery');
+  const unrelatedStop = shell(flow, dir, { REFUSE: '0', STOPPED: '1', PID: '0' });
+  assert.equal(unrelatedStop.status, 36, 'a stopped service alone cannot authorize enrollment');
   writeFileSync(path.join(dir,'trace'),'');
-  const blocked = shell(flow, dir, { REFUSE: '0', FAIL_BACKUP: '1' });
+  const interrupted = shell(flow, dir, { REFUSE: '0', POWER_CUT: '1' });
+  assert.equal(interrupted.status, 45);
+  assert.equal(existsSync(path.join(dir,'receipt.intent')), true);
+  assert.equal(statSync(path.join(dir,'receipt.intent')).mode & 0o777, 0o600);
+  assert.equal(existsSync(path.join(dir,'enrolled')), false);
+  assert.equal(existsSync(path.join(dir,'receipt.store-ready')), false);
+  assert.equal(readFileSync(path.join(dir,'opt/server-v2.mjs'),'utf8'), 'legacy');
+  assert.match(readFileSync(path.join(dir, 'units/demac-whatsapp-bridge-v8-test.service.d/90-erp-reconnect.conf'), 'utf8'), /ConditionPathExists=.*store-ready/);
+  const wrongAccount = shell(flow, dir, { REFUSE: '0', STOPPED: '1', TEST_ACCOUNT: '12025550102' });
+  assert.equal(wrongAccount.status, 36, 'the recorded intent is bound to the corporate account');
+  writeFileSync(path.join(dir, 'enrolled'), 'WACLI_EXPECTED_ACCOUNT=12025550102\n', {mode: 0o600});
+  assert.equal(shell(flow, dir, { REFUSE: '0', STOPPED: '1' }).status, 36, 'a conflicting on-disk account blocks recovery');
+  rmSync(path.join(dir,'enrolled'));
+  writeFileSync(path.join(dir,'trace'),'');
+  const reopened = shell(flow, dir, { REFUSE: '1', STOPPED: '1', PID: '0' });
+  assert.notEqual(reopened.status, 0, 'recovery must re-confirm the cloud gate');
+  assert.equal(readFileSync(path.join(dir,'trace'),'utf8'), 'fence\n');
+  assert.equal(existsSync(path.join(dir,'enrolled')), false);
+  writeFileSync(path.join(dir,'trace'),'');
+  const blocked = shell(flow, dir, { REFUSE: '0', FAIL_BACKUP: '1', STOPPED:'1', PID: '0' });
   assert.notEqual(blocked.status, 0);
   assert.deepEqual(readFileSync(path.join(dir,'trace'),'utf8').trim().split('\n'), [
     'fence','reload','stop demac-whatsapp-bridge-v8-test.service demac-wacli-sync-v8-test.service', 'backup',
   ]);
   assert.equal(existsSync(path.join(dir,'receipt.store-ready')), false, 'restarting the host cannot start the new writer yet');
   writeFileSync(path.join(dir,'trace'),'');
-  const ok = shell(flow, dir, { REFUSE: '0' });
+  const ok = shell(flow, dir, { REFUSE: '0', STOPPED: '1', PID: '0' });
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(readFileSync(path.join(dir,'trace'),'utf8').trim().split('\n'), [
     'fence','reload','stop demac-whatsapp-bridge-v8-test.service demac-wacli-sync-v8-test.service',
@@ -179,6 +203,15 @@ test('only a confirmed fence can replace the legacy executable and start one man
   ]);
   assert.equal(readFileSync(path.join(dir,'opt/backups/server-v2.mjs.before-operator-enrollment'),'utf8'), 'legacy');
   assert.equal(readFileSync(path.join(dir,'opt/wacli-0.27.0/LICENSE'),'utf8'), 'license');
+  rmSync(path.join(dir,'receipt.store-ready'));
+  const markerOnly = shell([
+    'receipt="$2/receipt"; target="$2/opt/server-v2.mjs"; account=12025550101',
+    'approved_sha="$(sha256sum "$2/tmp/candidate.mjs" | cut -d" " -f1)"',
+    'backup_store() { [[ "$3" == verify && -f "$2/manifest.json" ]]; }',
+    'staged_backup space; [[ ! -e "$receipt.store-ready" ]]',
+    'staged_backup verify; grep -qxF "$approved_sha $account $client_sha" "$receipt.store-ready"',
+  ].join('\n'), dir);
+  assert.equal(markerOnly.status, 0, 'a verified authorized activation repairs a missing marker without resnapshotting');
   rmSync(path.join(dir,'receipt.store-ready'));
   rmSync(path.join(dir,'opt/backups/before-erp-wacli-0.27.0/manifest.json'));
   writeFileSync(path.join(dir,'trace'),'');

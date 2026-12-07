@@ -86,6 +86,44 @@ test('retry preserves the original checkpoint and rejects replaced or incomplete
   assert.notEqual(run('space').status, 0);
 });
 
+test('a logged-out store retains its history and records absent credentials without creating a session', t => {
+  const { source, dest, run } = fixture(t);
+  rmSync(path.join(source, 'session.db'));
+  writeFileSync(path.join(source, 'SESSION_REVOKED'), '');
+  assert.equal(run('space').status, 0);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const manifestFile = path.join(dest, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  assert.equal(manifest.sessionPresent, false);
+  assert.deepEqual(readdirSync(dest).sort(), ['SESSION_REVOKED', 'manifest.json', 'wacli.db']);
+  assert.equal(existsSync(path.join(source, 'session.db')), false);
+  assert.equal(run('verify').status, 0);
+  writeFileSync(manifestFile, JSON.stringify({ ...manifest, sessionPresent: true }));
+  assert.notEqual(run('verify').status, 0, 'the recorded absence cannot be changed to a present session');
+});
+
+test('orphaned credential sidecars fail both fresh and existing checkpoint validation', t => {
+  const { source, dest, run } = fixture(t);
+  rmSync(path.join(source, 'session.db'));
+  for (const suffix of ['-wal', '-journal', '-shm']) {
+    const sidecar = path.join(source, 'session.db' + suffix);
+    writeFileSync(sidecar, 'orphan');
+    assert.match(run('space').stderr, /orphaned session database sidecar/);
+    assert.match(run().stderr, /orphaned session database sidecar/);
+    assert.equal(existsSync(dest), false);
+    rmSync(sidecar);
+  }
+  assert.equal(run().status, 0);
+  // A forged inventory must not sanction a credential sidecar without its database.
+  const manifestFile = path.join(dest, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  manifest.files['session.db-wal'] = manifest.files['wacli.db'];
+  writeFileSync(manifestFile, JSON.stringify(manifest));
+  assert.match(run('verify').stderr, /orphaned session database sidecar/);
+  assert.match(run().stderr, /orphaned session database sidecar/);
+});
+
 test('busy or missing store lock cannot create a checkpoint', t => {
   const { source, dest, run, args } = fixture(t);
   const lock = path.join(source, 'LOCK');

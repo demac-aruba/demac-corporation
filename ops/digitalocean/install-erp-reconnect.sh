@@ -201,6 +201,13 @@ def inventory():
             raise ValueError("empty corporate database " + name)
         files[name] = stamp(st)
     check_inventory(files)
+    if "session.db" not in files:
+        try:
+            os.stat("session.db-shm", dir_fd=store_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("orphaned session database sidecar")
     return files
 
 def check_space(files, location):
@@ -314,10 +321,124 @@ staged_backup() {
   local next
   next="$(mktemp "${receipt}.XXXXXXXX")"
   printf '%s\n%s\n' "$approved_sha $account" "store-backup $client_sha" > "$next"
-  mv -fT -- "$next" "$receipt"
+  durable_replace "$next" "$receipt"
   next="$(mktemp "${receipt}.XXXXXXXX")"
   printf '%s\n' "$proof" > "$next"
-  mv -fT -- "$next" "$marker"
+  durable_replace "$next" "$marker"
+}
+
+# Publish a complete file on the destination filesystem and persist its name
+# before subsequent handoff steps can depend on it after power loss.
+durable_replace() {
+  python3 -I - "$1" "$2" <<'PYREPLACE'
+import os, sys
+source, destination = sys.argv[1:]
+def flush(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+flush(source)
+os.replace(source, destination)
+flush(os.path.dirname(destination))
+PYREPLACE
+}
+
+publish_service_file() {
+  local mode="$1" source="$2" dest="$3" next
+  if [[ "$action" != activate-staged ]]; then
+    install -m "$mode" "$source" "$dest"
+    return
+  fi
+  next="$(mktemp "${dest}.XXXXXXXX")"
+  install -m "$mode" "$source" "$next"
+  durable_replace "$next" "$dest"
+}
+
+write_enrollment_env() {
+  cat > "$tmp/env" <<CONF
+WACLI_ERP_RECONNECT=1
+WACLI_EXPECTED_ACCOUNT=$account
+WACLI_BINARY=$binary
+WACLI_STORE_DIR=$store
+BRIDGE_STATE_DIR=$state
+HOST=127.0.0.1
+PORT=8787
+CONF
+}
+
+# A receipt issued only after Firebase confirmed its durable pause can authorize
+# a stopped-host recovery from a crash between individual systemd/file changes.
+handoff_intent() {
+  python3 -I - "$1" "$receipt.intent" "$target" "$config" "$tmp/env" "$account" "$approved_sha" "$client_sha" <<'PYINTENT'
+import hashlib, json, os, pathlib, re, stat, sys, tempfile
+
+mode, name, target, config, planned, account, bridge_sha, client_sha = sys.argv[1:]
+intent = pathlib.Path(name)
+def read(path, limit, private=False):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        s = os.fstat(f.fileno())
+        if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_nlink != 1 or
+                s.st_mode & 0o022 or (private and stat.S_IMODE(s.st_mode) != 0o600) or
+                not 0 < s.st_size <= limit):
+            raise ValueError("untrusted handoff file")
+        data = f.read(limit + 1)
+        if s.st_size != len(data):
+            raise ValueError("handoff file changed")
+        return data
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+try:
+    present_target = digest(read(target, 1024 * 1024))
+    desired_config = digest(read(planned, 8192, True))
+    try:
+        contents = read(config, 8192, True)
+        if [line for line in contents.splitlines() if line.startswith(b"WACLI_EXPECTED_ACCOUNT=")] != [
+                ("WACLI_EXPECTED_ACCOUNT=" + account).encode()]:
+            raise ValueError("unexpected configured account")
+        present_config = digest(contents)
+    except FileNotFoundError:
+        present_config = None
+    identity = {"account": account, "release": bridge_sha, "client": client_sha, "plannedConfig": desired_config}
+    if os.path.lexists(intent):
+        record = json.loads(read(intent, 2048, True))
+        if (not isinstance(record, dict) or record.get("identity") != identity or
+                not re.fullmatch(r"[0-9a-f]{64}", record.get("originalProgram", "")) or
+                present_target not in (record["originalProgram"], bridge_sha) or
+                present_config not in (record["originalConfig"], desired_config)):
+            raise ValueError("recorded handoff does not match")
+    else:
+        if mode != "record":
+            raise ValueError("no confirmed handoff")
+        record = {"identity": identity, "originalProgram": present_target, "originalConfig": present_config}
+        with tempfile.NamedTemporaryFile(mode="w", dir=intent.parent, delete=False) as f:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name, intent)
+        directory = os.open(intent.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit("The protected enrollment intent, bridge program or account configuration does not match.")
+PYINTENT
+}
+
+can_resume_staged() {
+  [[ "$action" == activate-staged ]] || return 1
+  if [[ -e "$receipt.intent" || -L "$receipt.intent" ]]; then
+    handoff_intent resume
+  else
+    # The original fully-installed recovery case, for an earlier installer.
+    [[ -f "$receipt" ]] && grep -qxF "$approved_sha $account" "$receipt" &&
+      [[ -f "$config" ]] && grep -qxF 'WACLI_ERP_RECONNECT=1' "$config" &&
+      grep -qxF "WACLI_BINARY=$binary" "$config" && installed_client_matches &&
+      cmp -s "$tmp/candidate.mjs" "$target"
+  fi
 }
 
 verify_host() {
@@ -372,7 +493,7 @@ try {
       if (!argv.slice(1).some(arg => /\.mjs$/.test(arg) && path.resolve(cwd, arg) === target)) throw Error();
     }
   } else {
-    // Used only to resume a previously fenced, fully installed handoff.
+    // Used only to resume a previously fenced, authenticated host handoff.
     // Never execute the systemd EnvironmentFile as shell. Abort on unknown formats.
     const contents = await fs.readFile('/etc/demac-whatsapp-bridge.env', 'utf8');
     env = {};
@@ -456,10 +577,8 @@ main() {
     done
   fi
   if [[ "$pid" == 0 ]]; then
-    [[ "$action" == activate-staged && -f "$receipt" ]] && grep -qxF "$approved_sha $account" "$receipt" &&
-       [[ -f "$config" ]] && grep -qxF 'WACLI_ERP_RECONNECT=1' "$config" &&
-       grep -qxF "WACLI_BINARY=$binary" "$config" && installed_client_matches &&
-       cmp -s "$tmp/candidate.mjs" "$target" || { echo 'A running legacy bridge or a fully staged fenced handoff is required.' >&2; exit 3; }
+    write_enrollment_env
+    can_resume_staged || { echo 'A running bridge or a matching previously fenced handoff is required.' >&2; exit 3; }
   fi
   cloud_check preflight "$pid"
   echo 'Compatible binary, existing store and control endpoint verified.'
@@ -508,17 +627,14 @@ ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=$state $store
 CONF
-  cat > "$tmp/env" <<CONF
-WACLI_ERP_RECONNECT=1
-WACLI_EXPECTED_ACCOUNT=$account
-WACLI_BINARY=$binary
-WACLI_STORE_DIR=$store
-BRIDGE_STATE_DIR=$state
-HOST=127.0.0.1
-PORT=8787
-CONF
-  # Complete all feasibility checks and prepare the immutable candidate before fencing.
+  write_enrollment_env
+  if [[ "$action" == activate-staged && ( -e "${binary%/*}" || -L "${binary%/*}" ) ]]; then
+    installed_client_matches || { echo 'An unexpected installation already exists at the approved WhatsApp client path.' >&2; exit 3; }
+  fi
+  cloud_check fence "$pid"
+  echo 'Firebase confirmed the dispatch gate is paused.'
   if [[ "$action" == activate-staged ]]; then
+    handoff_intent record
     install_client
     backups="$(dirname "$target")/backups"
     [[ ! -L "$backups" ]] || { echo 'Invalid bridge backup directory.' >&2; exit 3; }
@@ -529,21 +645,19 @@ CONF
       install -m 0600 "$tmp/previous.mjs" "$backup"
     fi
   fi
-  cloud_check fence "$pid"
-  echo 'Firebase confirmed the dispatch gate is paused.'
   install -d -m 0755 "$unit_dir/$legacy.d" "$unit_dir/$bridge.d"
-  install -m 0644 "$tmp/sync.conf" "$unit_dir/$legacy.d/90-erp-reconnect.conf"
-  install -m 0644 "$tmp/bridge.conf" "$unit_dir/$bridge.d/90-erp-reconnect.conf"
-  install -m 0600 "$tmp/env" "$config"
+  publish_service_file 0644 "$tmp/sync.conf" "$unit_dir/$legacy.d/90-erp-reconnect.conf"
+  publish_service_file 0644 "$tmp/bridge.conf" "$unit_dir/$bridge.d/90-erp-reconnect.conf"
+  publish_service_file 0600 "$tmp/env" "$config"
   if [[ "$action" == activate-staged ]]; then
     # No systemctl restart is issued by the legacy bridge deploy helper.
     # Atomic rename puts the approved candidate in place before stopping the current daemon.
     new="$(mktemp "$(dirname "$target")/.erp-reconnect-XXXXXXXX")"
     install -m 0644 -o root -g root "$tmp/candidate.mjs" "$new"
-    mv -fT -- "$new" "$target"
+    durable_replace "$new" "$target"
     if [[ ! -f "$receipt" ]] || ! grep -qxF "$approved_sha $account" "$receipt"; then
       printf '%s %s\n' "$approved_sha" "$account" > "$tmp/receipt"
-      install -m 0600 "$tmp/receipt" "$receipt"
+      publish_service_file 0600 "$tmp/receipt" "$receipt"
     fi
   fi
   systemctl daemon-reload
