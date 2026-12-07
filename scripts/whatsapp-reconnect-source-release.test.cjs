@@ -43,3 +43,35 @@ test('reports actionable cloud error category without command arguments, raw cre
   const err = Object.assign(Error('secret-example'), { cmd: 'private-command', stderr: 'secret-example PERMISSION_DENIED', status: 1 });
   assert.equal(safeProblem(err), 'Command failed (PERMISSION_DENIED)');
 });
+
+test('gcloud exec errors without cmd cannot expose command lines or source bytes', () => {
+  for (const [stderr, category] of [['ResponseError: status=[404]', 'NOT_FOUND'], ['HTTPError 403', 'PERMISSION_DENIED'],
+    ['private-text', 'exit 1'], ['UNAUTHENTICATED private-text', 'UNAUTHENTICATED']]) {
+    const err = Object.assign(Error('Command failed: secret-arg'), { stderr: Buffer.from(stderr), status: 1 });
+    assert.equal(safeProblem(err), 'Command failed (' + category + ')');
+  }
+});
+
+test('fingerprints match Git for known source only and reject symlinks', t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const { execFileSync } = require('node:child_process');
+  const { sourceFingerprints } = require('./whatsapp-reconnect-source-release.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-fingerprint-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = 'whatsappWacliGateway.js', bytes = Buffer.from('known-code\n');
+  fs.writeFileSync(path.join(dir, file), bytes);
+  fs.writeFileSync(path.join(dir, 'other.js'), 'unrelated');
+  const result = sourceFingerprints('wacliOutboundAck', dir);
+  assert.deepEqual(Object.keys(result), [file]);
+  assert.equal(result[file].gitBlob, execFileSync('git', ['hash-object', '--stdin'], { input: bytes }).toString().trim());
+  assert.equal(result[file].sha256, require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
+  fs.symlinkSync('other.js', path.join(dir, 'whatsappReferenceBundle.js'));
+  assert.throws(() => sourceFingerprints('wacliOutboundAck', dir), /Unsafe/);
+});
+
+test('malformed source metadata and filesystem paths are never disclosed', () => {
+  let parserError;
+  try { JSON.parse('private-value raw'); } catch (err) { parserError = err; }
+  assert.equal(safeProblem(parserError), 'Malformed JSON or source syntax');
+  assert.equal(safeProblem(Object.assign(Error('private-path'), { syscall: 'open' })), 'Filesystem or runtime operation failed');
+});
