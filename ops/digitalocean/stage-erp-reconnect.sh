@@ -6,10 +6,21 @@ umask 077
 mode=${1:?inspect or stage}
 case "$mode" in inspect|stage) ;; *) exit 2 ;; esac
 : "${RUNNER_TEMP:?}" "${DO_SSH_KEY_B64:?DigitalOcean deploy credential is missing}"
+archive_name=wacli_0.27.0_linux_amd64.tar.gz
+archive_url="https://github.com/openclaw/wacli/releases/download/v0.27.0/$archive_name"
+archive_sha=5ef2b0553c590454acc233fb0cfcd58fb712ece4ed33186ae341d69db877302c
+binary_sha=8f1c5fdee821fad9b9c030888a288370fd45356f9c31698a2f05f16ae511df70
 remote_host='159.223.160.239'
 remote="demac-deploy@$remote_host"
 work="$(mktemp -d "$RUNNER_TEMP/reconnect-host-XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
+remote_tmp=''
+cleanup() {
+  if [[ "$remote_tmp" =~ ^/home/demac-deploy/stage/whatsapp-probe\.[A-Za-z0-9]{10}$ ]]; then
+    ssh "${ssh_opts[@]}" "$remote" "rm -rf -- '$remote_tmp'" </dev/null || true
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$work/deploy-key"
 unset DO_SSH_KEY_B64
 chmod 0600 "$work/deploy-key"
@@ -22,23 +33,49 @@ else
 fi
 ssh_opts=(-i "$work/deploy-key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10
   -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts")
-ssh "${ssh_opts[@]}" "$remote" 'bash -s' <<'REMOTE'
+# Fetch the licensed release archive on the runner. HTTPS redirects are limited to
+# HTTPS for GitHub's release-asset CDN. The reviewed hashes are pinned above.
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+  --tlsv1.2 --retry 2 --max-time 120 --output "$work/$archive_name" "$archive_url"
+printf '%s  %s\n' "$archive_sha" "$work/$archive_name" | sha256sum --check --status || {
+  echo 'Downloaded wacli archive differs from the reviewed release.' >&2; exit 2;
+}
+remote_tmp="$(ssh "${ssh_opts[@]}" "$remote" 'umask 077; mktemp -d /home/demac-deploy/stage/whatsapp-probe.XXXXXXXXXX')"
+[[ "$remote_tmp" =~ ^/home/demac-deploy/stage/whatsapp-probe\.[A-Za-z0-9]{10}$ ]]
+scp -q "${ssh_opts[@]}" "$work/$archive_name" "$remote:$remote_tmp/$archive_name"
+ssh "${ssh_opts[@]}" "$remote" "bash -s -- $remote_tmp $archive_name $archive_sha $binary_sha" <<'CHECK_CLIENT'
 set -euo pipefail
-[[ "$(id -un)" == demac-deploy ]]
-test -x /usr/local/bin/wacli
+umask 077
+[[ "$(id -un)" == demac-deploy && "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || {
+  echo 'The approved wacli release requires the Linux/amd64 deployment host.' >&2; exit 2;
+}
 /usr/bin/python3 -I -c 'import fcntl, sqlite3; assert hasattr(sqlite3.Connection, "backup")'
+cd -- "$1"
+printf '%s  %s\n' "$3" "$2" | sha256sum --check --status || { echo 'Staged wacli archive checksum failed.' >&2; exit 2; }
+tar -xzOf "$2" ./wacli > wacli
+printf '%s  %s\n' "$4" wacli | sha256sum --check --status || { echo 'Staged wacli binary checksum failed.' >&2; exit 2; }
+chmod 0700 wacli
+mkdir -m 0700 home store
+
+# Help commands only; no service account, live store or host environment.
+client_help() {
+  timeout 15s env -i HOME="$PWD/home" PATH=/usr/bin:/bin "$PWD/wacli" --store "$PWD/store" "$@" --help </dev/null
+}
 check_help() {
   local output="$1"
   shift
   for flag in "$@"; do
-    [[ "$output" == *"$flag"* ]] || { echo "Installed wacli lacks $flag" >&2; exit 2; }
+    [[ "$output" == *"$flag"* ]] || { echo "Staged wacli lacks $flag" >&2; exit 2; }
   done
 }
-check_help "$(/usr/local/bin/wacli --help)" --read-only --store --events --json
-check_help "$(/usr/local/bin/wacli auth --help)" --idle-exit --history-days --history-max-per-chat
-check_help "$(/usr/local/bin/wacli sync --help)" --follow --download-media --max-reconnect --stale-threshold --presence-mode --send-spacing --max-db-size --webhook-allow-private --webhook-secret --webhook-events
-echo 'DigitalOcean deploy identity and installed capabilities verified.'
-REMOTE
+root_help="$(client_help)"
+auth_help="$(client_help auth)"
+sync_help="$(client_help sync)"
+check_help "$root_help" --read-only --store --events --json
+check_help "$auth_help" --idle-exit --history-days --history-max-per-chat
+check_help "$sync_help" --follow --download-media --max-reconnect --stale-threshold --presence-mode --send-spacing --max-db-size --webhook-allow-private --webhook-secret --webhook-events
+echo 'Approved client verified on DigitalOcean in an isolated store.'
+CHECK_CLIENT
 [[ "$mode" == stage ]] || exit 0
 : "${GITHUB_SHA:?}"
 [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
@@ -46,17 +83,20 @@ candidate=${2:?verified bundle path}
 bash ops/digitalocean/run/task.sh --verify-artifact "$candidate"
 checksum="$(sha256sum "$candidate" | cut -d' ' -f1)"
 printf '{"releaseCommit":"%s","sha256":"%s"}\n' "$GITHUB_SHA" "$checksum" > "$work/manifest.json"
-dir=/home/demac-deploy/stage/whatsapp-reconnect
-ssh "${ssh_opts[@]}" "$remote" "install -d -m 0700 $dir"
-scp -q "${ssh_opts[@]}" "$candidate" "$remote:$dir/server-$GITHUB_SHA.tmp"
-scp -q "${ssh_opts[@]}" "$work/manifest.json" "$remote:$dir/manifest-$GITHUB_SHA.tmp"
-ssh "${ssh_opts[@]}" "$remote" "bash -s -- $GITHUB_SHA $checksum" <<'REMOTE'
+scp -q "${ssh_opts[@]}" "$candidate" "$remote:$remote_tmp/server-v2.mjs"
+scp -q "${ssh_opts[@]}" "$work/manifest.json" "$remote:$remote_tmp/manifest.json"
+ssh "${ssh_opts[@]}" "$remote" "bash -s -- $remote_tmp $GITHUB_SHA $checksum $archive_name $archive_sha" <<'PUBLISH_STAGE'
 set -euo pipefail
-cd /home/demac-deploy/stage/whatsapp-reconnect
-[[ "$1" =~ ^[0-9a-f]{40}$ && "$2" =~ ^[0-9a-f]{64}$ ]]
-printf '%s  %s\n' "$2" "server-$1.tmp" | sha256sum --check --status
-chmod 0600 "server-$1.tmp" "manifest-$1.tmp"
-mv -f "server-$1.tmp" server-v2.mjs
-mv -f "manifest-$1.tmp" manifest.json
-echo 'Bundle staged. First enrollment requires the root installer.'
-REMOTE
+umask 077
+cd -- "$1"
+[[ "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[0-9a-f]{64}$ ]]
+printf '%s  %s\n' "$3" server-v2.mjs "$5" "$4" | sha256sum --check --status
+printf '{"releaseCommit":"%s","sha256":"%s"}\n' "$2" "$3" | cmp -s - manifest.json
+dir=/home/demac-deploy/stage/whatsapp-reconnect
+install -d -m 0700 "$dir"
+chmod 0600 "$4" server-v2.mjs manifest.json
+mv -f -- "$4" "$dir/$4"
+mv -f -- server-v2.mjs "$dir/server-v2.mjs"
+mv -f -- manifest.json "$dir/manifest.json"
+echo 'Bridge and licensed client archive staged. First enrollment requires the root installer.'
+PUBLISH_STAGE
