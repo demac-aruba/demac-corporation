@@ -23,4 +23,12 @@ Review mode: cross-review by contributors working on distinct components, plus a
 
 ## Release disposition
 
-Candidate for operational review. Before first live issuance, agree series and start date, invoice presentation, tax treatment and the workflow for corrections or credits after issue. Publish the booking and native commercial backends coherently, validate inventory reservation policy and compare the accountant's first report. Individual serial registration, partial receipt/delivery of one line and reversal after physical receipt require additional work. Distribution of cash to treasury accounts and general-ledger posting are outside this increment.
+Candidate for operational review. Before first live issuance, agree series and start date, invoice presentation, tax treatment and the workflow for corrections or credits after issue. Publish the booking and native commercial backends coherently, validate inventory reservation policy and compare the accountant's first report. Individual serial registration, partial receipt/delivery of one line and reversal after physical receipt require additional work. The new period report calculates allocation to treasury accounts. Bank transfers and general-ledger posting remain external.
+
+## Accrual and receipts across two closes
+
+An independent Firestore emulator test exercised a 10,000-florin native sale and two 5,000-florin payments in separate weeks. Each payment allocates 350 to tax, 850 to profit reserve, 425 to marketing, 2,000 to equipment replacement, 500 to materials and 875 to operations at the example rates. The later close shows zero new accrual and zero remaining balance. Tests cover a simultaneous duplicate payment, frozen historical cost bases, missing-policy confirmation, access revocation between pages and consistent read time during a backdated insertion.
+
+A separate Chromium review opened both periods with the real report component and verified the on-screen and printable tables. On mobile it opened the historical classification editor for an unclassified amount. Review identified a need to show the exact reason for each reconciliation warning and to flag rules supplied after a historical close. Both were addressed. Receipt and invoice permissions remain independent of access to internal cost data.
+
+Report totals reflect effective receipt dates at the time of consultation. Corrections to prior receipts require reconciliation with bank transfers already executed. Older open invoices are included through paginated reads. Live bank activity and production-volume latency were not verified in the isolated tests.

@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { inputLines, paymentInput, catalogCapacity } = require('./appointmentCharges');
 const { resolveServicePriceSnapshot } = require('./servicePricingAuthority');
 const { defaultAccounts, snapshotAccount } = require('./commercialAccounting');
+const { captureOnIssue } = require('./commercialAllocationSettings');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 const MAX_LINE_CENTS = 100_000_000;
@@ -143,7 +144,9 @@ async function issue({ read, type, fields, actorId, now }) {
   if (await read(path)) fail('number_conflict', 'El número de documento ya está asignado.', 409);
   const paymentState = type === 'invoice' && !fields.sourceAppointmentId ? { receivedCents: 0, balanceCents: fields.totalCents } : {};
   const document = { ...fields, ...paymentState, id: number, number, type, status: 'issued', version: 1, createdBy: actorId, createdAt: now };
-  return { writes: [{ path: counterPath, value: { last: next } }, { path, value: document }], result: { document } };
+  const writes = [{ path: counterPath, value: { last: next } }, { path, value: document }];
+  if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now }));
+  return { writes, result: { document } };
 }
 
 async function estimateTransition({ action, data, actorId, now, today, read }) {

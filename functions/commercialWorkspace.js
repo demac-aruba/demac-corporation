@@ -11,6 +11,8 @@ const {
 } = require('./commercialOperations');
 const { validateState, receiptBlocker, paymentRecords } = require('./appointmentCharges');
 const { readAccountantReport } = require('./commercialAccountantReport');
+const { readCashDistributionReport } = require('./commercialCashReport');
+const { allocationPolicyRead, planAllocationSetting } = require('./commercialAllocationSettings');
 
 const PRIVILEGED = ['admin', 'owner', 'super_admin', 'superadmin'];
 const FINANCE = [...PRIVILEGED, 'finance', 'accounting', 'accountant'];
@@ -37,6 +39,11 @@ const ACCESS = {
   save_expense: OFFICE,
   void_expense: FINANCE,
   get_report: [...FINANCE, 'auditor'],
+  get_cash_distribution: [...FINANCE, 'auditor'],
+  get_invoice_allocation: [...FINANCE, 'auditor'],
+  get_allocation_policy: [...FINANCE, 'auditor'],
+  freeze_invoice_allocation: FINANCE,
+  save_allocation_policy: FINANCE,
   get_item_accounts: READERS,
   save_item_account: FINANCE,
   record_invoice_payment: OFFICE,
@@ -52,6 +59,9 @@ const READ_ONLY = new Set([
   'list_expenses',
   'get_expense',
   'get_report',
+  'get_cash_distribution',
+  'get_invoice_allocation',
+  'get_allocation_policy',
   'get_item_accounts',
   'list_invoice_payments',
 ]);
@@ -237,6 +247,7 @@ async function invoicePayments(db, tx, invoice, input) {
       method: r.method,
       reference: r.reference || '',
       status: r.status,
+      ...(input.includeAuditDates ? { createdAt: r.createdAt || null, updatedAt: r.updatedAt || null, voidedAt: r.voidedAt || null } : {}),
     };
   });
   return {
@@ -373,7 +384,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         fail('module-disabled', 'El módulo comercial de DEMAC aún no está habilitado.');
       // Report pages read their own fixed historical snapshot; authorisation above
       // is intentionally based on the current staff profile even for later pages.
-      if (action === 'get_report') return null;
+      if (action === 'get_report' || action === 'get_cash_distribution') return null;
       const requestRef = write ? root.collection('commands').doc(key) : null;
       if (requestRef) {
         const applied = (await tx.get(requestRef)).data();
@@ -394,6 +405,8 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
             canSell: OFFICE.includes(actor.role),
           },
         };
+      else if (action === 'get_invoice_allocation' || action === 'get_allocation_policy')
+        output = await allocationPolicyRead({ action, data, read });
       else if (action === 'get_item_accounts' || action === 'save_item_account')
         output = await catalogMapping({ action, data, tx, root, db, uid, at });
       else if (action === 'get_appointment_source') {
@@ -471,11 +484,21 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           tx.set(refAt(db, item.path), item.value);
         }
         output = plan.result;
+      } else if (action === 'freeze_invoice_allocation' || action === 'save_allocation_policy') {
+        const plan = await planAllocationSetting({ action, data, actorId: uid, now: at, read });
+        for (const item of plan.writes) {
+          if (!item.path.startsWith(root.path + '/allocationPolicies/') && !item.path.startsWith(root.path + '/allocationSnapshots/'))
+            throw new Error('Unexpected allocation write scope.');
+          tx.set(refAt(db, item.path), item.value);
+        }
+        output = plan.result;
       } else output = await ledgerMutation({ action, data, tx, root, actor, at, key });
       if (requestRef) tx.set(requestRef, { action, actorId: uid, at, signature, result: output });
       return output;
     });
-    return action === 'get_report' ? readAccountantReport({ db, root, data }) : result;
+    if (action === 'get_report') return readAccountantReport({ db, root, data });
+    if (action === 'get_cash_distribution') return readCashDistributionReport({ db, root, data, invoicePayments });
+    return result;
   }
   return { execute };
 }

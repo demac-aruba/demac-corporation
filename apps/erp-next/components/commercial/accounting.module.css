@@ -234,3 +234,21 @@
 .accountStatus[data-active='true']::before {
   background: var(--success);
 }
+.distributionBody {
+  display: grid;
+  gap: 0.9rem;
+  min-width: 0;
+}
+.distributionInvoice {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.7rem;
+}
+.distributionInvoice summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.distributionInvoice[open] summary {
+  margin-bottom: 0.8rem;
+}

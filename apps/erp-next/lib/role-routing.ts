@@ -11,7 +11,7 @@ export function defaultAuthenticatedRoute(role: UserRole) {
 
 export function isAuthenticatedRouteAllowed(pathname: string, role: UserRole) {
   const normalized = pathname || '/';
-  if (normalized === '/expenses/accountant-report' || normalized.startsWith('/expenses/accountant-report/')) {
+  if (['/expenses/accountant-report', '/expenses/cash-distribution'].some((path) => normalized === path || normalized.startsWith(path + '/'))) {
     return commercialWorkspaceEnabled && accountantReportRoles.includes(role);
   }
   return roleItems(role).some((item) => normalized === item.href || normalized.startsWith(`${item.href}/`));

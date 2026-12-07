@@ -8,8 +8,9 @@ import { commercialRequest, CommercialRequestError } from '@/lib/commercial-work
 import type { Account } from './accounting-model';
 import styles from './accounting.module.css';
 
-export type View = 'expenses' | 'accounts' | 'report';
+export type View = 'expenses' | 'accounts' | 'report' | 'distribution';
 const titles = {
+  distribution: ['Distribución de cobros', 'Compara lo facturado con el efectivo recibido y revisa cuánto corresponde a cada destino.'],
   expenses: [
     'Gastos y compras',
     'Registra el comprobante y distribuye su importe entre las cuentas correspondientes.',
@@ -42,6 +43,11 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
         {canReport && (
           <Link href="/expenses/accountant-report/" aria-current={view === 'report' ? 'page' : undefined}>
             Reporte contable
+          </Link>
+        )}
+        {canReport && (
+          <Link href="/expenses/cash-distribution/" aria-current={view === 'distribution' ? 'page' : undefined}>
+            Distribución de cobros
           </Link>
         )}
         <Link href="/estimates/">Estimates</Link>
@@ -111,7 +117,9 @@ export function useAccountingMutation(view: View, userId: string, onSaved: () =>
       const allowed =
         view === 'expenses'
           ? ['save_expense', 'void_expense', 'receive_expense_stock']
-          : ['save_account', 'archive_account'];
+          : view === 'distribution'
+            ? ['freeze_invoice_allocation', 'save_allocation_policy']
+            : ['save_account', 'archive_account'];
       if (
         saved &&
         (!allowed.includes(saved.action) ||

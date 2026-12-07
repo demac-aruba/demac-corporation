@@ -67,3 +67,28 @@ test('CSV records cutoff and line identity, escapes spreadsheet cells, and keeps
   assert.equal(parseAmount('90071992547409.90'), 9007199254740990);
   assert.equal(decimalCents(9007199254740990), '90071992547409.90');
 });
+
+test('cash distribution sums period receipts once across invoices, isolates missing policy and includes advances', async () => {
+  const { summarizeDistribution, destinationKeys } = await import('../components/commercial/cash-distribution-model.ts');
+  const allocations = { tax: 35000, profit: 85000, marketing: 42500, equipment: 200000, materials: 50000, consumables: 0, operations: 87500 };
+  const buckets = Object.fromEntries(destinationKeys.map(k => [k, {
+    plannedCents: allocations[k] * 2, beforeCents: allocations[k], periodCents: allocations[k], throughCents: allocations[k] * 2, pendingCents: 0,
+  }]));
+  const row = { id: 'INV-A', receipts: [{ id: 'P2' }], accrualInPeriodCents: 0, cashInPeriodCents: 500000,
+    outstandingCents: 0, allocatedCashInPeriodCents: 500000, status:'complete', buckets };
+  const missing = { id:'INV-B', receipts: [{id:'P3'}], accrualInPeriodCents: 30000, cashInPeriodCents: 20000,
+    outstandingCents: 10000, allocatedCashInPeriodCents: 0, status:'missing_policy', buckets: null };
+  const advances = [{ id: 'P4', amountCents: 5000 }];
+  const total = summarizeDistribution([row, missing], advances);
+  assert.equal(total.cash, 525000);
+  assert.equal(total.allocated, 500000);
+  assert.equal(total.unallocated, 25000);
+  assert.equal(total.reserved, 412500);
+  assert.equal(total.invoiced, 30000);
+  assert.equal(total.outstanding, 10000);
+  assert.equal(total.buckets.tax.periodCents, 35000);
+  assert.equal(total.missing, 1);
+  assert.throws(() => summarizeDistribution([row, row], []));
+  assert.throws(() => summarizeDistribution([row], [{ id: 'P2', amountCents: 1 }]));
+  assert.throws(() => summarizeDistribution([{ ...row, allocatedCashInPeriodCents: 490000 }], []));
+});

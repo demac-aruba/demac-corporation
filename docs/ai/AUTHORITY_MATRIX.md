@@ -185,3 +185,5 @@ protects drafts. Direct client access remains denied by the existing fallback ru
 Frontend and backend must be released/recovered together; see
 [the decision](adrs/appointment-finance-governance-20261012.md). No production activation
 is implied by this document. Catalog governance uses the same facade and canonical services, with private coordination/audit subcollections; production activation requires the documented ERP/Legacy/rules and consumer cutover.
+
+Native commercial cash distribution reads issued documents and the canonical linked receipts at one consistent report snapshot. Finance and authorized auditors may read it. Only Finance and privileged administrators may approve catalog policies or confirm missing invoice data with documented reasons. No payment or bank transfer is authored by this report.
