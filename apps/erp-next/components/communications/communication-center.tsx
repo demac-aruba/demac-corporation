@@ -519,6 +519,7 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
   }, []);
 
   const send = async () => {
+    const startedAt = performance.now();
     const text = draft.trim();
     if (!selected || !principal) return;
     if (internal && !text) return;
@@ -583,7 +584,7 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
         await saveInternalCommunicationNote(conversationSnapshot.id, text, principal);
         setDraft('');
       } else {
-        const sourceOccurredAtMs = await startWhatsAppSend(conversationSnapshot.id);
+        const sourceOccurredAtMs = await startWhatsAppSend(conversationSnapshot.id, startedAt);
         if (!selectedOwnedByMe) await claimConversation(conversationSnapshot.id, principal);
         if (attachmentSnapshot) await queueWhatsAppMedia(conversationSnapshot, attachmentSnapshot.file, text, principal, provider, sourceOccurredAtMs, attachmentSnapshot.kind);
         else await queueWhatsAppText(conversationSnapshot, text, principal, provider, sourceOccurredAtMs);

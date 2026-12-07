@@ -11,7 +11,7 @@ Ejemplo: si el servicio cayó a las 08:00 y el ERP confirma la conexión a las 0
 
 ## Preparación del administrador para la primera activación
 
-- Usar un despliegue aprobado de la misma revisión para el ERP, las funciones y el conector. La publicación del código y la habilitación del host son pasos separados.
+- Usar un despliegue aprobado de la misma revisión para el ERP, las funciones y el conector. Conservar el marcador `[merge-only]` en el mensaje del commit de integración en main. Así los workflows heredados de mensajería y tareas omiten sus migraciones y activaciones automáticas. La publicación acotada de las funciones y la habilitación del host se realizan por separado.
 - Verificar que el proveedor configurado para este canal sea wacli. En el gestor de secretos de Google Cloud, preparar **WHATSAPP_RECONNECT_QR_KEY**, 32 bytes criptográficamente aleatorios codificados en base64. Mantener separado el secreto existente **WACLI_BRIDGE_TOKEN**. Confirmar con DEMAC el número corporativo, en dígitos internacionales, para **WACLI_EXPECTED_ACCOUNT** en ambos sistemas. Los valores sensibles nunca se copian al ERP, al repositorio o a incidencias.
 - Publicar las fechas de origen en los productores, las comprobaciones de generación en **wacliOutboundPoll** y **wacliOutboundAck**, y el ERP con el nuevo botón. Incluir en la publicación de los productores **processCustomerAgentInbound**, **processCustomerAgentReactivation**, **queueAppointmentConfirmation**, **sendDailyAppointmentReminders**, **sendDailyTechnicianSchedules**, **notifyBookingReferenceUpdate**, **notifyTaskAssigneeOnCreate**, **processTaskDeadlineReminders**, **sendDailyTaskSummaries**, **taskTrackerApi** y **officeBookingAuthority**. Verificar revisiones activas, configuración, disparadores, colas y permisos antes del traspaso. Publicar la actualización del monitor para que reconozca las exclusiones. Recargar las pestañas de los operadores para que registren la hora de origen antes de subir archivos o tomar conversaciones.
 - Ejecutar el workflow manual de las dos funciones de reconexión para la revisión aprobada. El navegador usa la función autenticada **whatsappReconnectOperator** y el host usa **wacliReconnectBridge**. El servidor acepta el dominio de producción de DEMAC. Verificar que la identidad de ejecución ya usada por el conector puede acceder al secreto correspondiente, a los documentos de control y a la comprobación de sesiones revocadas de Firebase Auth. El flujo no requiere abrir el puerto del droplet a internet.
@@ -23,3 +23,33 @@ Ejemplo: si el servicio cayó a las 08:00 y el ERP confirma la conexión a las 0
 ## Recuperación técnica
 
 Ante una falla posterior a la inscripción, mantener el control y la cola en su estado registrado. Restaurar una revisión compatible con la comprobación de generación, confirmar el número corporativo y la conexión viva del host, y dejar que el servidor determine el siguiente corte. Un rollback que vuelva al modo anterior de entrega puede perder la protección frente a mensajes viejos. El historial de auditoría se consulta sin incluir material de vinculación. La expiración de un QR se aplica aunque el limpiador de Firestore tarde en retirar el documento cifrado.
+
+## Inventario de publicación y comprobación previa del corte
+
+La activación requiere el mismo cambio revisado en las once funciones que originan mensajes y en el cliente web servido por `demac-aruba.com`. Registrar el SHA, la ejecución que publicó cada componente y su revisión desplegada. La operación de publicación de los dos controles de reconexión tiene un alcance distinto.
+
+| Funciones de Firebase | Ruta de publicación existente |
+|---|---|
+| `processCustomerAgentInbound`, `processCustomerAgentReactivation` | `customer-agent-production-deploy.yml` publica los dos disparadores activos de Maya. |
+| `queueAppointmentConfirmation`, `sendDailyAppointmentReminders`, `sendDailyTechnicianSchedules` | El paso de despliegue de funciones en `whatsapp-transactional-production-deploy.yml` selecciona estas tres. El flujo completo también ejecuta una migración de la cola histórica y un ajuste de grupos. Para esta entrega usar exclusivamente la publicación acotada de las funciones. |
+| `notifyBookingReferenceUpdate` | `booking-references-approved-release.yml` corresponde a una rama y una intervención históricas. Hace falta publicar la revisión nueva de esta función individualmente como parte de la entrega aprobada. |
+| `notifyTaskAssigneeOnCreate`, `processTaskDeadlineReminders`, `sendDailyTaskSummaries`, `taskTrackerApi` | `task-tracker-production-activation.yml` enumera los cuatro. El flujo completo también activa la autoridad de tareas y despliega otras funciones. Limitar esta entrega a las cuatro revisiones de mensajería. |
+| `officeBookingAuthority` | `office-booking-authority-deploy.yml` publica la fachada activa que recibe solicitudes manuales de citas y agendas de vans. |
+| Cliente `apps/erp-next` | Vercel compila el ERP con la configuración del proyecto. En el despliegue de producción que atiende `demac-aruba.com`, verificar estado Ready, el SHA y la asignación de ese dominio. Recargar las pestañas de los operadores después de la publicación. |
+
+El siguiente inventario de solo lectura consulta las revisiones en `demac-corporation`. Comparar la revisión, el origen del build y su fecha con el registro de publicación de cada función para el SHA aprobado. Una función activa por sí sola puede seguir sirviendo código anterior.
+
+```bash
+for fn in processCustomerAgentInbound processCustomerAgentReactivation \
+  queueAppointmentConfirmation sendDailyAppointmentReminders sendDailyTechnicianSchedules \
+  notifyBookingReferenceUpdate notifyTaskAssigneeOnCreate processTaskDeadlineReminders \
+  sendDailyTaskSummaries taskTrackerApi officeBookingAuthority
+do
+  gcloud functions describe "$fn" --gen2 --region=us-central1 --project=demac-corporation \
+    --format='table(name.basename(),state,buildConfig.entryPoint,serviceConfig.revision,buildConfig.build,updateTime)' || exit 1
+done
+```
+
+Si falta una revisión, su procedencia verificable o el cliente actualizado en el dominio, dejar pendiente la activación del host hasta completar esa publicación. Si el control ya está inscrito, mantener el envío en pausa durante la recuperación y restaurar una revisión compatible con el corte. Un navegador anterior puede generar una orden sin fecha de origen comprobable y el conector la descartará.
+
+Para un envío manual, el navegador mide el intervalo desde el clic hasta la lectura de Firestore con un reloj monotónico. Al restar ese intervalo de la hora del servidor, el ERP usa el inicio más temprano posible. Con una respuesta lenta, un clic nuevo muy cercano al corte puede descartarse de forma conservadora.

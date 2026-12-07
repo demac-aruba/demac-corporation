@@ -4,6 +4,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { initializeApp, deleteApp } = require('firebase-admin/app');
+const { getAuth } = require('firebase-admin/auth');
+const { whatsappReconnectOperator } = require('./whatsappReconnectControl');
+const { response } = require('./test-support/referenceDb.cjs');
 const firestore = require('firebase-admin/firestore');
 const { createReconnectControl } = require('./whatsappReconnectControlService');
 const { gateway } = require('./test-support/wacliGateway.cjs');
@@ -15,11 +18,17 @@ test('operator pairing and dispatch share a real Firestore boundary, with one se
   for (const key of ['FIRESTORE_EMULATOR_HOST', 'FIREBASE_AUTH_EMULATOR_HOST']) {
     assert.match(process.env[key] || '', /^(localhost|127\.0\.0\.1):\d+$/, key);
   }
-  const app = initializeApp({ projectId }, 'operator-reconnect');
+  const app = initializeApp({ projectId });
   t.after(() => deleteApp(app));
   const db = firestore.getFirestore(app);
   const account = '12025550112';
   const key = randomBytes(32).toString('base64');
+  const environment = { WHATSAPP_RECONNECT_ENABLED: 'true', WHATSAPP_RECONNECT_QR_KEY: key, WACLI_EXPECTED_ACCOUNT: account };
+  for (const [name, value] of Object.entries(environment)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
   const timestamp = () => firestore.FieldValue.serverTimestamp();
   const ctrl = createReconnectControl({ db, serverTimestamp: timestamp, expectedAccount: account, qrKey: () => key });
   const { call } = gateway(db, { firestore });
@@ -38,10 +47,21 @@ test('operator pairing and dispatch share a real Firestore boundary, with one se
   await assertPreflightReadOnly();
 
   const registered = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      email: 'operator-' + randomUUID() + '@example.test', password: randomUUID(), returnSecureToken: true,
+    }),
   });
   assert.equal(registered.status, 200);
   const { localId: uid, idToken } = await registered.json();
+  async function operatorHttp(body, token = idToken) {
+    const res = response();
+    await whatsappReconnectOperator({
+      method: 'POST', headers: { origin: 'https://demac-aruba.com', authorization: 'Bearer ' + token },
+      body, is: type => type === 'application/json',
+    }, res);
+    assert.match(res.headers['Cache-Control'], /no-store/);
+    return res;
+  }
   const profile = db.collection('users').doc(uid);
   await profile.set({ active: true, role: 'office', canReconnectWhatsapp: false });
   const proof = { action: 'poll', account, connectionId: randomUUID(), live: true, revision: null };
@@ -49,7 +69,9 @@ test('operator pairing and dispatch share a real Firestore boundary, with one se
   const offline = await ctrl.bridge({ action: 'poll', live: false, revision: initial.revision });
   assert.equal(offline.paused, true);
   const request = { uid, action: 'start', requestId: randomUUID() };
-  await assert.rejects(ctrl.operator(request), err => err.status === 403);
+  assert.equal((await operatorHttp({ action: 'status' })).body.canReconnect, false);
+  assert.equal((await operatorHttp({ action: 'start', requestId: request.requestId })).statusCode, 403);
+  assert.equal((await operatorHttp({ action: 'status' }, 'synthetic-invalid')).statusCode, 401);
   await profile.update({ canReconnectWhatsapp: true });
   const starts = await Promise.all([request, request, { ...request, requestId: randomUUID() }].map(r => ctrl.operator(r)));
   const { attemptId } = starts[0];
@@ -60,7 +82,14 @@ test('operator pairing and dispatch share a real Firestore boundary, with one se
   assert.equal(job.attemptId, attemptId);
   const secret = 'synthetic-pairing-material';
   await ctrl.bridge({ action: 'qr', attemptId, revision: job.revision, seq: 1, qr: secret });
-  assert.equal((await ctrl.operator({ uid, action: 'qr', attemptId })).qr, secret);
+  const privateResponse = await operatorHttp({ action: 'qr', attemptId });
+  assert.equal(privateResponse.statusCode, 200);
+  assert.equal(privateResponse.body.qr, secret);
+  assert.equal(privateResponse.body.ownAttempt, true);
+  assert.equal(Object.hasOwn((await operatorHttp({ action: 'status' })).body, 'qr'), false);
+  await profile.update({ canReconnectWhatsapp: false });
+  assert.equal((await operatorHttp({ action: 'qr', attemptId })).statusCode, 403);
+  await profile.update({ canReconnectWhatsapp: true });
   const qr = await db.doc('whatsappReconnectEphemeral/current').get();
   assert.ok(qr.exists);
   assert.equal(JSON.stringify(qr.data()).includes(secret), false);
@@ -108,4 +137,6 @@ test('operator pairing and dispatch share a real Firestore boundary, with one se
     assert.equal((await queue.doc(id).get()).get('cancellationReason'), BEFORE_RECONNECTION);
   }
   assert.equal((await queue.doc('new-record').get()).get('status'), 'sent');
+  await getAuth(app).updateUser(uid, { disabled: true });
+  assert.equal((await operatorHttp({ action: 'status' })).statusCode, 401, 'a disabled account loses access even with the previously valid token');
 });

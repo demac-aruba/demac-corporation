@@ -270,8 +270,16 @@ export async function saveInternalCommunicationNote(conversationId: string, text
   return saveFirestoreDocument('communicationInternalNotes', { id, conversationId, text: text.trim(), createdByUserId: principal.userId, createdByName: principal.displayName, createdAt: new Date().toISOString() });
 }
 
-export function startWhatsAppSend(conversationId: string) {
-  return getFirestoreDocumentReadTime('communicationConversations', conversationId);
+export async function startWhatsAppSend(conversationId: string, startedAt: number) {
+  const readTime = await getFirestoreDocumentReadTime('communicationConversations', conversationId);
+  // The server observed the request somewhere between click and response. Use the
+  // earliest possible click on its clock, including tab and network delays.
+  const elapsed = performance.now() - startedAt;
+  const earliestIntent = readTime - Math.ceil(elapsed);
+  if (!Number.isFinite(elapsed) || elapsed < 0 || earliestIntent <= 0) {
+    throw new Error('Could not verify when the WhatsApp send was requested.');
+  }
+  return earliestIntent;
 }
 
 export async function queueWhatsAppText(conversation: LiveConversation, text: string, principal: AuthPrincipal, provider: WhatsAppProvider, sourceOccurredAtMs: number) {

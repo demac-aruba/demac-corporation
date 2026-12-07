@@ -56,8 +56,8 @@ export async function requestReconnect(uid: string, request: Request, signal: Ab
   };
   const lifetimeMs = Math.min(status.expiresAtMs ?? 0, body.qrExpiresAtMs ?? 0) - status.serverAtMs;
   const qr = request.action === 'qr' && status.ownAttempt && status.canReconnect && status.status === 'qr_ready'
-    && status.attemptId === request.attemptId && typeof body.qr === 'string' && body.qr.length > 0
-    && body.qr.length <= 2048 && Number.isFinite(lifetimeMs) && lifetimeMs > 0
+    && status.attemptId === request.attemptId && typeof body.qr === 'string' && /^[!-~]{8,2048}$/.test(body.qr)
+    && Number.isFinite(lifetimeMs) && lifetimeMs > 0
     ? { value: body.qr, lifetimeMs } : null;
   return { status, qr };
 }

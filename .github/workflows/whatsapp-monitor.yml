@@ -67,6 +67,10 @@ jobs:
           bash -n ops/digitalocean/install-erp-reconnect.sh
           "$RUNNER_TEMP/monitor-tools/node_modules/.bin/esbuild" ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --format=esm --target=node22 --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
           bash ops/digitalocean/run/task.sh --verify-artifact "$RUNNER_TEMP/server-v2.mjs"
+      - name: Verify the server time of operator sends
+        run: |
+          "$RUNNER_TEMP/monitor-tools/node_modules/.bin/esbuild" apps/erp-next/scripts/whatsapp-reconnect-send-origin.test.ts --bundle --platform=node --target=node22 --format=cjs --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/whatsapp-send-origin.test.cjs"
+          node --test "$RUNNER_TEMP/whatsapp-send-origin.test.cjs"
       - name: Real Auth and Firestore concurrency and authorization
         run: >-
           "$RUNNER_TEMP/monitor-tools/node_modules/.bin/firebase" emulators:exec
