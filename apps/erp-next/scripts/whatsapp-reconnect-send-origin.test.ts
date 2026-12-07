@@ -16,7 +16,7 @@ test('operator intent survives a delayed Firestore read, a claim and a media upl
 
   const { startWhatsAppSend, claimConversation, queueWhatsAppMedia, queueWhatsAppText } = await import('../lib/browser-communications');
   const conversation = { id: 'demo-chat', chatJid: 'demo@s.whatsapp.net' } as LiveConversation;
-  const operator: AuthPrincipal = { userId: 'office', displayName: 'Fixture', role: 'office', active: true, capabilities: new Set() };
+  const operator: AuthPrincipal = { userId: 'office', displayName: 'Fixture', role: 'office_operator', active: true, capabilities: new Set() };
   const cutoff = Date.parse('2026-12-07T09:00:00-04:00');
   let now = 100;
   let latency = 2000;
