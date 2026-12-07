@@ -68,16 +68,20 @@ test('legacy preflight is read-only and the current revision must confirm the du
   const stub = path.join(dir, 'cloud.mjs');
   const events = path.join(dir, 'requests');
   writeFileSync(stub, 'globalThis.fetch = ' + syntheticFetch.toString());
-  function run(phase, scenario) {
+  function run(phase, scenario, liveState = '') {
     writeFileSync(events, '');
     const p = shell('account=12025550101; action=activate-staged; target="$3"; cloud_check "$PHASE" "$$"; true', dir, {
       BRIDGE_TOKEN: secret, WACLI_WEBHOOK_SECRET: secret, NODE_OPTIONS: '--import=' + stub,
-      EVENTS: events, CASE: scenario, PHASE: phase, REVISION: revision,
+      EVENTS: events, CASE: scenario, PHASE: phase, REVISION: revision, BRIDGE_STATE_DIR: liveState,
     });
     assert.equal((p.stdout + p.stderr).includes(secret), false);
     return { status: p.status, calls: readFileSync(events, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
   }
   assert.deepEqual(run('preflight', 'open'), { status: 0, calls: [{ action: 'preflight', account: '12025550101' }] });
+  assert.equal(run('preflight', 'open', '/var/lib/demac-whatsapp-bridge/').status, 0);
+  const wrongVolume = run('preflight', 'open', '/var/lib/other-demac-bridge');
+  assert.notEqual(wrongVolume.status, 0, 'do not redirect existing acknowledgments and outbox to a new directory');
+  assert.deepEqual(wrongVolume.calls, [], 'different existing state aborts before touching Firebase');
   const calls = [{ action: 'poll', revision: null }, { action: 'poll', revision }];
   assert.deepEqual(run('fence', 'closed'), { status: 0, calls });
   for (const mode of ['open','racing','busy']) {

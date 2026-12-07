@@ -81,10 +81,10 @@ verify_host() {
 
 cloud_check() {
   local phase="$1" pid="$2"
-  node --input-type=module - "$phase" "$pid" "$health" "$store" "$account" "$action" "$target" <<'JS'
+  node --input-type=module - "$phase" "$pid" "$health" "$store" "$account" "$action" "$target" "$state" <<'JS'
 import fs from 'node:fs/promises';
 import path from 'node:path';
-const [phase, pid, healthUrl, store, account, action, target] = process.argv.slice(2);
+const [phase, pid, healthUrl, store, account, action, target, expectedState] = process.argv.slice(2);
 try {
   let env;
   if (pid !== '0') {
@@ -95,8 +95,12 @@ try {
     if (!['disabled','ready','paused'].includes(health.operatorReconnect) &&
         !(action.endsWith('-staged') && health.operatorReconnect === undefined)) throw Error();
     if (action.endsWith('-staged')) {
-      const argv = (await fs.readFile('/proc/' + pid + '/cmdline','utf8')).split('\0');
+      // The reviewed legacy executable uses this default when BRIDGE_STATE_DIR is unset.
+      // Changing it would abandon the durable acknowledgments and incoming event outbox.
+      const liveState = env.BRIDGE_STATE_DIR || '/var/lib/demac-whatsapp-bridge';
       const cwd = await fs.readlink('/proc/' + pid + '/cwd');
+      if (path.resolve(cwd, liveState) !== expectedState) throw Error();
+      const argv = (await fs.readFile('/proc/' + pid + '/cmdline','utf8')).split('\0');
       if (!argv.slice(1).some(arg => /\.mjs$/.test(arg) && path.resolve(cwd, arg) === target)) throw Error();
     }
   } else {
