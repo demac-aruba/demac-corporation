@@ -33,4 +33,14 @@ function reconcileAckGateway({ current, original, approved }) {
   return result;
 }
 
-module.exports = { reconcileAckGateway };
+function reconcileAckBundle({ current, original, approved }) {
+  // The live and reviewed ACKs call currentBundlePart, bundleAcknowledgement and
+  // bundleFailure. Only the Poll handler calls the changed dependencyReady.
+  assert.ok(hash(current) === '830d3532ae42d71ae3b2dbce1ef21cc3abe3326c0ad555bfca58d74b5cb2ef16' &&
+    hash(original) === '609ef31edfb323cd19bce882cd162d407a76d5183d2ccecba4db46ef2b7e77bf' &&
+    hash(approved) === '728c6ec715fb9e9ebb78861f26666dccc78cafa0a807376c825cd29380987826',
+  'Unresolved deployed source drift in whatsappReferenceBundle.js for wacliOutboundAck');
+  return current;
+}
+
+module.exports = { reconcileAckGateway, reconcileAckBundle };
