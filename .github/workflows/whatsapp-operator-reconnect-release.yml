@@ -1,5 +1,10 @@
 name: Release WhatsApp operator reconnection
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/whatsapp-operator-reconnect-release.yml'
+      - 'scripts/whatsapp-reconnect-*'
   pull_request:
     paths:
       - '.github/workflows/whatsapp-operator-reconnect-release.yml'
@@ -28,11 +33,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('reconnect-pr-{0}', github.event.number) || 'wacli-connector-production' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'wacli-connector-production' || github.event_name == 'push' && format('reconnect-preflight-{0}', github.run_id) || format('reconnect-pr-{0}', github.event.number) }}
   cancel-in-progress: false
 
 jobs:
   validation:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[whatsapp-reconnect-preflight]')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -51,6 +57,30 @@ jobs:
           node --test scripts/whatsapp-reconnect-*.test.cjs ops/digitalocean/test/*.test.mjs
           npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
           bash ops/digitalocean/run/task.sh --verify-artifact "$RUNNER_TEMP/server-v2.mjs"
+  cloud-preflight:
+    needs: validation
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[whatsapp-reconnect-preflight]')
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Inspect the live Firebase configuration and source
+        run: |
+          node scripts/whatsapp-reconnect-secrets.cjs preflight
+          node scripts/whatsapp-reconnect-source-release.cjs preflight
   release:
     needs: validation
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && inputs.confirmation == 'RELEASE_WHATSAPP_RECONNECT'

@@ -5,6 +5,8 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { reconcileAckGateway } = require('./whatsapp-reconnect-ack-compat.cjs');
+const { notificationCompatibility } = require('./whatsapp-reconnect-notification-compat.cjs');
 
 const js = names => names.map(name => name + '.js');
 const maya = js(['demacCustomerAgentCommunication', 'demacCustomerAgentRuntimeV1', 'whatsappReconnectDispatch']);
@@ -20,7 +22,7 @@ const targets = Object.freeze({
   processCustomerAgentInbound: target('demacCustomerAgentAllowlistCommunication', maya),
   processCustomerAgentReactivation: target('demacCustomerAgentAllowlistCommunication', maya),
   queueAppointmentConfirmation: target('appointmentNotifications', appointments),
-  sendDailyAppointmentReminders: target('appointmentNotifications', appointments, true),
+  sendDailyAppointmentReminders: target('appointmentNotifications', js(['appointmentNotifications', 'appointmentNotificationService']), true),
   sendDailyTechnicianSchedules: target('technicianDailySchedules', js(['technicianDailySchedules', 'technicianDailyScheduleService']), true),
   notifyBookingReferenceUpdate: target('bookingVisitReferencesHttp', js(['bookingVisitReferencesHttp', 'technicianDailyScheduleService'])),
   notifyTaskAssigneeOnCreate: target('taskAssignmentNotifications', js(['taskAssignmentNotifications'])),
@@ -68,7 +70,7 @@ function verifyDependencies(directory, target, name) {
   assert.ok(visited.has(target.root), name + ': entry point is not connected to ' + target.root);
 }
 
-function applyModule({ file, candidate, root, base, reviewed }) {
+function applyModule({ name, file, candidate, root, base, reviewed }) {
   const git = args => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   const tracked = 'functions/' + file;
   const approved = git(['show', reviewed + ':' + tracked]);
@@ -90,6 +92,12 @@ function applyModule({ file, candidate, root, base, reviewed }) {
     fs.writeFileSync(output, approved);
     return true;
   }
+  const compatible = notificationCompatibility({ name, file, current, approved });
+  if (compatible) {
+    if (compatible.equals(current)) return false;
+    fs.writeFileSync(output, compatible);
+    return true;
+  }
   // A three-way content merge accepts already-applied or nonoverlapping hunks.
   // A conflict exits before writing any merged bytes into the candidate.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnect-module-'));
@@ -100,9 +108,14 @@ function applyModule({ file, candidate, root, base, reviewed }) {
     const merged = spawnSync('git', ['merge-file', '-p', '--', output, ancestor, next], {
       cwd: candidate, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
-    assert.equal(merged.status, 0, 'Unresolved deployed source drift in ' + file);
-    if (current.equals(merged.stdout)) return false;
-    fs.writeFileSync(output, merged.stdout);
+    let result = merged.stdout;
+    if (merged.status === 1 && name === 'wacliOutboundAck' && file === 'whatsappWacliGateway.js') {
+      result = reconcileAckGateway({ current, original, approved });
+    } else {
+      assert.equal(merged.status, 0, 'Unresolved deployed source drift in ' + file);
+    }
+    if (current.equals(result)) return false;
+    fs.writeFileSync(output, result);
     return true;
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -119,7 +132,7 @@ function prepareSource({ name, source, candidate, root, base, reviewed }) {
   const result = { changed: [], alreadyApplied: [] };
   fs.cpSync(source, candidate, { recursive: true, verbatimSymlinks: true });
   for (const file of spec.files) {
-    const changed = applyModule({ file, candidate, root, base, reviewed });
+    const changed = applyModule({ name, file, candidate, root, base, reviewed });
     (changed ? result.changed : result.alreadyApplied).push(file);
   }
   verifyDependencies(candidate, spec, name);
