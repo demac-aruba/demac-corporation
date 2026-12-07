@@ -237,11 +237,14 @@ function createCommercialSalesAuthority({
   clock = () => new Date(),
   serverTimestamp = defaultServerTimestamp,
   collections = COMMERCIAL_SALES_COLLECTIONS,
+  transaction: callerTransaction,
 } = {}) {
   if (!db || typeof db.collection !== "function" || typeof db.runTransaction !== "function") {
     throw new Error("A Firestore-compatible db with transactions is required.");
   }
 
+  // Compose with a caller that binds the physical movement to an invoice in the same commit.
+  const transact = work => callerTransaction ? work(callerTransaction) : db.runTransaction(work);
   async function getReservation(reservationId) {
     const id = cleanText(reservationId, 180);
     if (!id) {
@@ -251,7 +254,8 @@ function createCommercialSalesAuthority({
         { field: "reservationId" },
       );
     }
-    const snapshot = await db.collection(collections.reservations).doc(id).get();
+    const ref = db.collection(collections.reservations).doc(id);
+    const snapshot = callerTransaction ? await callerTransaction.get(ref) : await ref.get();
     if (!snapshot.exists) {
       throw new CommercialSalesAuthorityError(
         COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
@@ -278,8 +282,8 @@ function createCommercialSalesAuthority({
     const reservationRef = db.collection(collections.reservations).doc(identity.reservationId);
     const idempotencyRef = db.collection(collections.idempotency).doc(identity.idempotencyKeyHash);
 
-    const existingIdempotency = await idempotencyRef.get();
-    if (existingIdempotency.exists) {
+    const existingIdempotency = callerTransaction ? null : await idempotencyRef.get();
+    if (existingIdempotency?.exists) {
       const record = existingIdempotency.data() || {};
       if (record.requestFingerprint !== fingerprint || record.reservationId !== identity.reservationId) {
         throw new CommercialSalesAuthorityError(
@@ -297,7 +301,7 @@ function createCommercialSalesAuthority({
       };
     }
 
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const policyRef = db.collection(collections.settings).doc(RESERVATION_POLICY_ID);
       const productRef = db.collection(collections.products).doc(request.productId);
       const customerRef = db.collection(collections.customers).doc(request.customerId);
@@ -449,7 +453,7 @@ function createCommercialSalesAuthority({
       );
     }
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {
@@ -564,7 +568,7 @@ function createCommercialSalesAuthority({
     }
 
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {

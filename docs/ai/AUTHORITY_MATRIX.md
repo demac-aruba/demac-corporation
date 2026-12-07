@@ -151,6 +151,8 @@ approved architecture decision and human approval for the new source-of-truth bo
 
 ## Accounting boundary
 
+**Decision of 2026-12-07.** DEMAC chose native estimates, invoices, inventory control and expenses with an accountant export. The prior rules below apply to historical QuickBooks records and until the native cutover. After activation DEMAC exclusively numbers new documents in its own series. The accountant controls entries in the external books. See [native commercial documents and accountant handoff](adrs/demac-native-commerce-20261207.md).
+
 DEMAC ERP owns operational workflows. QuickBooks Online is the planned/official system of
 record for accounting workflows. ERP may reference, synchronize, present, and initiate
 governed workflows through the QuickBooks integration, but it must not become a competing

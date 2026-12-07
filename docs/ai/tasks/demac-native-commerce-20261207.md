@@ -1,0 +1,19 @@
+# DEMAC estimates, invoices, inventory and expenses
+
+## Owner request
+
+On 2026-12-07 Christian requested that office staff operate sales and inventory in DEMAC ERP. The accountant receives a categorized report for manual posting in QuickBooks. The four operational modules are estimates, invoices, inventory and expenses, including purchases for stock, consumables, fleet fuel and overhead. DEMAC can maintain its own nested chart of accounts.
+
+## Acceptance
+
+- Issue a versioned estimate for a canonical customer and catalog items. When approved, convert it once to an invoice with the accepted prices and classifications. Allow direct invoices and invoicing from the confirmed work on a booking.
+- Distinguish physical products from services and labor. A receipt, an invoice, a stock reservation and physical delivery are separate events.
+- Classify each line by a customizable account. Preserve the account name, code and ancestry on existing documents after changes to the chart. Keep residential splits, commercial cassettes, floor ceilings, air handlers, packages, VRF and service/labor categories independently reportable.
+- Record an expense using a supplier reference and a date in Aruba. Separate spending on inventory from operating expense and support corrected, traceable records.
+- Provide a period report for manual accounting. Show invoiced sales, products and services, purchases for stock, operating expenses and money received separately. CSV exports must use a single coherent snapshot, including every page, and resist spreadsheet formula interpretation.
+- Exercise duplicate submission, stale edits, role changes, exposure of documents from the wrong customer, same-appointment conversion, repeat physical movements and ambiguous outcomes.
+- Keep the rollout confined to an opt-in candidate until the company is ready to issue new official document numbers. Existing production accounting and historic documents continue through their present paths before the cutover.
+
+## Dependencies and verification
+
+The [decision](../adrs/demac-native-commerce-20261207.md) describes the cutover and data sources. The [review](../reviews/demac-native-commerce-20261207.md) records test results and outstanding verification. No migration, stock opening balance or external posting is part of the candidate.

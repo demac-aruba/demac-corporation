@@ -261,29 +261,8 @@ function buildReplenishment(items, locations) {
   return result.sort((a, b) => b.needed - a.needed || a.itemName.localeCompare(b.itemName));
 }
 
-function createInventoryApi({ db, verifyIdToken } = {}) {
-  if (!db || typeof db.collection !== "function") throw new Error("A Firestore-compatible db is required.");
-  if (typeof verifyIdToken !== "function") throw new Error("verifyIdToken is required.");
-
-  async function authenticate(request) {
-    const match = String(request?.headers?.authorization || "").match(/^Bearer\s+(.+)$/i);
-    if (!match) { const error = new Error("Firebase authentication is required."); error.code = "unauthenticated"; throw error; }
-    let decoded;
-    try { decoded = await verifyIdToken(match[1]); }
-    catch (cause) { const error = new Error("The Firebase session is invalid or expired."); error.code = "unauthenticated"; error.cause = cause; throw error; }
-    const uid = cleanText(decoded?.uid || decoded?.sub, 160);
-    const profileSnapshot = await db.collection("users").doc(uid).get();
-    const profile = profileSnapshot.exists ? profileSnapshot.data() || {} : {};
-    const role = cleanText(profile.role || decoded?.role, 80).toLowerCase();
-    if (!INVENTORY_ROLES.includes(role) || profile.active === false) { const error = new Error("This user is not allowed to manage inventory."); error.code = "permission_denied"; throw error; }
-    return { uid, role, name: cleanText(profile.name || decoded?.name || decoded?.email, 180) || uid, email: cleanText(decoded?.email || profile.email, 180) };
-  }
-  async function assertLocation(locationId, locations, field) {
-    const id = requiredText(locationId, field, "Inventory location", 160);
-    const location = locations.find((candidate) => candidate.id === id);
-    if (!location) throw new InventoryAuthorityError("invalid_location", "The selected inventory location does not exist or is inactive.", { field, locationId: id });
-    return location;
-  }
+// The commercial receipt workflow and Inventory Authority share the same location records.
+function stockRecordAccess(db) {
   async function readStockRecords(transaction, lines) {
     const records = [];
     for (const line of lines) {
@@ -322,6 +301,33 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       quantity: warehouse.onHand, minimum: warehouse.minimum, updatedAt: now,
     }, { merge: true });
   }
+  return { readStockRecords, writeStockRecord };
+}
+
+function createInventoryApi({ db, verifyIdToken } = {}) {
+  if (!db || typeof db.collection !== "function") throw new Error("A Firestore-compatible db is required.");
+  if (typeof verifyIdToken !== "function") throw new Error("verifyIdToken is required.");
+
+  async function authenticate(request) {
+    const match = String(request?.headers?.authorization || "").match(/^Bearer\s+(.+)$/i);
+    if (!match) { const error = new Error("Firebase authentication is required."); error.code = "unauthenticated"; throw error; }
+    let decoded;
+    try { decoded = await verifyIdToken(match[1]); }
+    catch (cause) { const error = new Error("The Firebase session is invalid or expired."); error.code = "unauthenticated"; error.cause = cause; throw error; }
+    const uid = cleanText(decoded?.uid || decoded?.sub, 160);
+    const profileSnapshot = await db.collection("users").doc(uid).get();
+    const profile = profileSnapshot.exists ? profileSnapshot.data() || {} : {};
+    const role = cleanText(profile.role || decoded?.role, 80).toLowerCase();
+    if (!INVENTORY_ROLES.includes(role) || profile.active === false) { const error = new Error("This user is not allowed to manage inventory."); error.code = "permission_denied"; throw error; }
+    return { uid, role, name: cleanText(profile.name || decoded?.name || decoded?.email, 180) || uid, email: cleanText(decoded?.email || profile.email, 180) };
+  }
+  async function assertLocation(locationId, locations, field) {
+    const id = requiredText(locationId, field, "Inventory location", 160);
+    const location = locations.find((candidate) => candidate.id === id);
+    if (!location) throw new InventoryAuthorityError("invalid_location", "The selected inventory location does not exist or is inactive.", { field, locationId: id });
+    return location;
+  }
+  const { readStockRecords, writeStockRecord } = stockRecordAccess(db);
   function movement(args) {
     return {
       id: args.id, version: 1, itemKind: args.itemKind, itemId: args.itemId,
@@ -1117,3 +1123,5 @@ module.exports.materialBalanceMap = materialBalanceMap;
 module.exports.normalizeBalance = normalizeBalance;
 module.exports.normalizedTransferLines = normalizedTransferLines;
 module.exports.productBalanceMap = productBalanceMap;
+
+module.exports.stockRecordAccess = stockRecordAccess;

@@ -183,6 +183,9 @@ function validateState(state) {
     || !Number.isSafeInteger(state.paymentCount) || state.paymentCount < 0)) fail('charge_state', 'El historial requiere revisión de contabilidad.', 409);
   return state || emptyState();
 }
+function nativeInvoiceClaim(db, appointmentId) {
+  return db.collection('commercialWorkspaces/DEMAC/appointmentInvoices').doc(appointmentId);
+}
 function paymentDocument(payment, appointment, appointmentId, actor, paymentId, now) {
   return { id: paymentId, source: SOURCE, appointmentId, customerId: appointment.customerId,
     propertyId: appointment.propertyId, workOrderIds: appointment.workOrderIds || [], currency: 'AWG',
@@ -331,8 +334,8 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
       const payments = await paymentRecords(db, get, appointmentId);
       const candidates = await candidateEvidence({ db, get, appointment, appointmentId });
       const blocker = receiptBlocker(payments, state) || candidates.blocker || await legacyBlocker({ db, get, appointment, appointmentId });
-      const events = await get(ref.collection('chargeEvents').orderBy('at','desc').limit(100));
-      return { success: true, state: appointment.jobCharges || null, payments: blocker ? [] : payments, blocker, candidateEvidence: candidates, paymentCorrections: true,
+      const [events, nativeClaim] = await Promise.all([get(ref.collection('chargeEvents').orderBy('at','desc').limit(100)), get(nativeInvoiceClaim(db, appointmentId))]);
+      return { success: true, nativeInvoiceId: nativeClaim.data()?.invoiceId || '', state: appointment.jobCharges || null, payments: blocker ? [] : payments, blocker, candidateEvidence: candidates, paymentCorrections: true,
         workItems: bookingProjectionLines(appointment),
         history: events.docs.map(doc => ({ ...doc.data(), id: doc.id })), appointmentStatus: appointment.status };
       });
@@ -364,6 +367,11 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
       const audit = { action, fingerprint, at: now.toISOString(), actor, version: next.version, requestId };
       let receipt = null, receiptRef = null, voidRef = null, voidPatch = null, correctionRef = null, correctionPatch = null;
       if (action === 'save_appointment_estimate' || action === 'finalize_appointment_charges') {
+        // The invoice reads the same charge version and claims this appointment in
+        // its issuance transaction. Receipts remain independently governed below.
+        if ((await get(nativeInvoiceClaim(db, appointmentId))).exists) {
+          fail('appointment_already_invoiced', 'Los trabajos ya se facturaron. Consulta la factura emitida para revisar cambios de alcance.', 409);
+        }
         if (['cancelled','canceled'].includes(appointment.status)) fail('charge_cancelled', 'La cita está cancelada; conserva sus importes e historial.', 409);
         if (action === 'save_appointment_estimate' && current.final) fail('charge_final_exists', 'El monto final ya está confirmado; usa una corrección de cierre con motivo.', 409);
         const quote = await quoteLines({ db, get, lines: inputLines(data.lines), now, previous: current.final || current.estimate,
@@ -455,4 +463,5 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
   }
   return { execute };
 }
-module.exports = { ACTIONS, SOURCE, inputLines, paymentInput, chargeFingerprint, prepareInitialCharges, authorizeInitialCharges, createAppointmentCharges, quoteLines };
+module.exports = { ACTIONS, SOURCE, catalogCapacity, inputLines, paymentInput, chargeFingerprint, prepareInitialCharges, authorizeInitialCharges, createAppointmentCharges, quoteLines,
+  validateState, paymentRecords, receiptBlocker, candidateEvidence, legacyBlocker };

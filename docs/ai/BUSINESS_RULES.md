@@ -509,3 +509,9 @@ Production activation remains separately owner-approved through the server-side 
 ### WhatsApp recovery
 
 - `WA-RECONNECT-001` — After a verified reconnection, wacli sends only eligible commands whose original action and queue creation occurred at or after the Firestore recovery timestamp. Automatic reprocessing preserves original event time. An ambiguous submission must not trigger another automatic send. See the [transport decision](adrs/20261207-whatsapp-operator-reconnect.md).
+
+## DEMAC native commerce (2026-12-07)
+
+- `COMM-NATIVE-001` — Only the gated commercial endpoint issues DEMAC estimates/invoices. Approval, conversion, physical delivery and collection are individually evidenced. A converted estimate cannot generate a second invoice. Preserve previous agreements and original customer/booking identities.
+- `COMM-CHART-001` — Classify revenue, operating expenses and stock purchases in editable account hierarchies. Source records preserve the account and its parents as they stood when issued. A service line can be sold, but it cannot consume stock.
+- `COMM-REPORT-001` — The accountant's report groups issued sales, collections and expenses by Aruba business date and historical classification. Estimates are excluded. Inventory acquisition is identified independently of an operating expense; an internal transfer is not a new supplier purchase.

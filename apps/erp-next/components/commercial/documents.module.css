@@ -1,0 +1,132 @@
+.workspace,
+.panel,
+.fields,
+.entry,
+.summary {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.workspace {
+  max-width: 100%;
+  align-content: start;
+}
+.workspace h1,
+.workspace h2,
+.workspace h3,
+.workspace p {
+  margin: 0;
+}
+.workspace h3 {
+  font-size: 1rem;
+}
+.head,
+.panelHead,
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.actions {
+  justify-content: flex-start;
+}
+.panel {
+  border: 1px solid var(--border, #d5dfe7);
+  border-radius: 16px;
+  background: var(--surface, #fff);
+  padding: clamp(1rem, 2vw, 1.5rem);
+}
+.panelHead p {
+  color: var(--muted, #5e7083);
+  margin-top: 0.3rem;
+}
+.fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fields > button,
+.entry > button {
+  justify-self: start;
+}
+.workspace label,
+.meta span {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  min-width: 0;
+}
+.workspace input,
+.workspace select,
+.workspace textarea {
+  width: 100%;
+  max-width: 100%;
+  min-height: 2.5rem;
+  color: inherit;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #c3cfda);
+  border-radius: 7px;
+  padding: 0.45rem 0.55rem;
+  font: inherit;
+  box-sizing: border-box;
+}
+.grid,
+.meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 0.8rem;
+}
+.entry {
+  border: 1px solid var(--border, #d5dfe7);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.summary,
+.notice,
+.error {
+  border-radius: 8px;
+  background: var(--surface-2, #edf4f9);
+  padding: 0.85rem 1rem;
+}
+.error {
+  color: var(--text);
+  background: var(--danger-soft, #ffeced);
+  border-left: 3px solid var(--danger, #8f232a);
+}
+.scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.workspace table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.workspace th,
+.workspace td {
+  padding: 0.7rem 0.6rem;
+  border-bottom: 1px solid var(--border, #d5dfe7);
+  vertical-align: top;
+}
+.workspace td small {
+  display: block;
+  color: var(--muted, #5e7083);
+  margin-top: 0.25rem;
+}
+.link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--brand, #1362a5);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.meta strong {
+  font-size: 1rem;
+}
+.workspace :disabled {
+  cursor: default;
+}

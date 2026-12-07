@@ -1,0 +1,269 @@
+'use strict';
+
+// Real React, HTTP client and workspace service. Only the CRM directory, session
+// and storage adapter are synthetic. This script accepts no external database.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const http = require('node:http');
+const { build } = require(path.join(process.env.BOOKING_MODAL_TEST_TOOLS, 'node_modules/esbuild'));
+const { chromium } = require(
+  process.env.PLAYWRIGHT_MODULE || path.join(process.env.BOOKING_MODAL_TEST_TOOLS, 'node_modules/playwright'),
+);
+const { TransactionalFirestore } = require('../../../functions/test-support/transactionalFirestore');
+const { createCommercialWorkspace } = require('../../../functions/commercialWorkspace');
+const { RESERVATION_POLICY_ID } = require('../../../functions/commercialSalesAuthority');
+const app = path.resolve(__dirname, '..');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demac-document-ui-'));
+const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Aruba' }).format(new Date());
+const customers = [{ id: 'demo-client', name: 'Cliente de prueba' }];
+const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueba' }];
+const catalog = [
+  { id: 'service', name: 'Instalación de prueba', active: true, itemType: 'Servicio', basePrice: 250 },
+  { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
+];
+const directory = { clients: customers, properties, services: catalog };
+const db = new TransactionalFirestore({
+  ...Object.fromEntries(
+    Object.entries(directory).flatMap(([kind, rows]) => rows.map((row) => [kind + '/' + row.id, row])),
+  ),
+  'users/demo-office': { role: 'admin', active: true },
+  'commercialProductStock/split': {
+    productId: 'split',
+    active: true,
+    verifiedAt: day + 'T12:00:00Z',
+    balances: { 'WH-MAIN': { onHand: 2, reserved: 0 } },
+  },
+  ['businessSettings/' + RESERVATION_POLICY_ID]: { active: true, mode: 'manual_release' },
+});
+const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: day }) });
+const entry =
+  "import './app/globals.css';import React from 'react';import {createRoot} from 'react-dom/client';import {CommercialDocuments} from './components/commercial/documents';createRoot(document.getElementById('app')).render(<CommercialDocuments type={location.pathname.startsWith('/invoice')?'invoice':'estimate'}/>);";
+let dropPaymentResponse = true;
+async function run() {
+  await build({
+    absWorkingDir: app,
+    stdin: { contents: entry, resolveDir: app, loader: 'tsx' },
+    outfile: path.join(dir, 'app.js'),
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    jsx: 'automatic',
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      'process.env.NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED': '"true"',
+    },
+    plugins: [
+      {
+        name: 'synthetic-boundaries',
+        setup(b) {
+          const source = {
+            'auth-provider':
+              "export const useAuth=()=>({principal:{userId:'demo-office',role:'super_admin'}});",
+            session:
+              "export const loadFirebaseWebSession=()=>({uid:'demo-office',idToken:'fake-office'});export const requireFirebaseWebSession=async()=>loadFirebaseWebSession();",
+            'isolated-preview': "export const firebaseTransportUrl=()=>'/api';",
+            'client-config': "export const firebaseClientConfig={projectId:'synthetic'};",
+            'firestore-rest':
+              'const records=' +
+              JSON.stringify(directory) +
+              ';export const listFirestoreCollection=async c=>records[c];export const getFirestoreDocument=async(c,id)=>records[c].find(v=>v.id===id);',
+            'inventory-authority':
+              "export const getInventorySnapshot=async()=>({locations:[{id:'WH-MAIN',type:'warehouse',name:'Depósito',active:true}],items:[{id:'split',itemKind:'product',active:true,balances:{'WH-MAIN':{onHand:2,reserved:0}}}]});",
+          };
+          b.onResolve(
+            {
+              filter:
+                /(auth-provider|firebase\/(session|isolated-preview|client-config|firestore-rest)|inventory-authority)$/,
+            },
+            (a) => ({ path: path.basename(a.path), namespace: 'fixture' }),
+          );
+          b.onLoad({ filter: /.*/, namespace: 'fixture' }, (a) => ({
+            contents: source[a.path],
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/api') {
+      try {
+        let body = '';
+        for await (const part of req) body += part;
+        assert.equal(req.headers.authorization, 'Bearer fake-office');
+        const envelope = JSON.parse(body);
+        const result = await api.execute('demo-office', envelope);
+        if (envelope.action === 'record_invoice_payment' && dropPaymentResponse) {
+          dropPaymentResponse = false;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ ok: true, data: result }));
+        return;
+      } catch (e) {
+        res.writeHead(409);
+        res.end(JSON.stringify({ error: { code: e.code || 'failed-precondition', message: e.message } }));
+        return;
+      }
+    }
+    if (req.url === '/app.js' || req.url === '/app.css') {
+      res.setHeader('Content-Type', req.url.endsWith('js') ? 'application/javascript' : 'text/css');
+      res.end(fs.readFileSync(path.join(dir, req.url.slice(1))));
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html');
+    res.end(
+      '<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/app.css"></head><body><div id="app"></div><script src="/app.js"></script></body></html>',
+    );
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  let browser, testPage;
+  try {
+    browser = await chromium.launch({
+      headless: true,
+      ...(process.env.BOOKING_MODAL_CHROMIUM ? { executablePath: process.env.BOOKING_MODAL_CHROMIUM } : {}),
+    });
+    const context = await browser.newContext({
+      serviceWorkers: 'block',
+      timezoneId: 'America/Aruba',
+      viewport: { width: 1280, height: 900 },
+    });
+    await context.route('**/*', (r) =>
+      new URL(r.request().url()).origin === origin ? r.continue() : r.abort(),
+    );
+    const page = await context.newPage();
+    testPage = page;
+    page.setDefaultTimeout(9000);
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await page.goto(origin + '/estimates/');
+    await button('Nueva cotización').click();
+    await page.getByLabel('Cliente', { exact: true }).selectOption('demo-client');
+    await page.getByLabel('Propiedad', { exact: true }).selectOption('site');
+    await page.getByLabel('Artículo 1', { exact: true }).selectOption('split');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).first().selectOption('residential-split');
+    await button('Usar esta cuenta en futuras ventas de este artículo').click();
+    await page.getByText('Cuenta predeterminada guardada.', { exact: true }).waitFor();
+    await button('Añadir línea').click();
+    await page.getByLabel('Artículo 2', { exact: true }).selectOption('service');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).nth(1).selectOption('labor-installation');
+    await button('Revisar importes').click();
+    await button('Emitir cotización').click();
+    await button('Editar cotización').click();
+    await page.getByLabel('Condiciones', { exact: true }).fill('Instalación en planta baja');
+    await button('Revisar importes').click();
+    await button('Guardar revisión').click();
+    await button('Registrar aprobación').click();
+    await page.getByLabel('Referencia de la aprobación del cliente').fill('FIRMA-001');
+    await button('Confirmar aprobación').click();
+    await button('Convertir en factura').click();
+    await button('Emitir factura').click();
+    await page.waitForURL('**/invoices/?id=*');
+    await button('Registrar pago').click();
+    await page.getByLabel('Importe en Afl').fill('500');
+    await page.getByLabel('Método', { exact: true }).selectOption('transfer');
+    await page.getByLabel('Referencia', { exact: true }).fill('BANCO-001');
+    await button('Confirmar pago').click();
+    await button('Recuperar resultado').waitFor();
+    await page.reload();
+    await button('Recuperar resultado').click();
+    await page.getByText('Saldo Afl 750,00', { exact: true }).waitFor();
+    assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 1);
+    await button('Reservar stock').click();
+    await page.getByLabel('Ubicación con 1 uds. disponibles').selectOption('WH-MAIN');
+    await button('Confirmar reserva').click();
+    await button('Entregar mercancía').click();
+    await page.getByLabel('Recibido por').fill('Test Receptor');
+    await button('Confirmar entrega').click();
+    await page.getByText(/Entregado · WH-MAIN · Test Receptor/).waitFor();
+    assert.equal(db.read('commercialProductStock/split').balances['WH-MAIN'].onHand, 1);
+    const popupWait = page.waitForEvent('popup');
+    await button('Imprimir / guardar PDF').click();
+    const popup = await popupWait;
+    await popup.getByText('DEMAC Professional Cooling Solutions V.B.A.', { exact: true }).waitFor();
+    const printed = await popup.locator('body').innerText();
+    assert.match(printed, /Split de prueba/);
+    assert.match(printed, /750,00/);
+    assert.doesNotMatch(printed, /4211|4160|labor-installation|residential-split/);
+    assert.ok((await popup.pdf()).length > 5000);
+    await popup.close();
+    // Booking captures a price and a receipt independently from the current catalog.
+    db.write('appointments/visit', {
+      customerId: 'demo-client',
+      propertyId: 'site',
+      status: 'confirmed',
+      workOrderIds: [],
+      jobCharges: {
+        version: 3,
+        schemaVersion: 1,
+        paymentCount: 1,
+        receivedCents: 5000,
+        final: {
+          currency: 'AWG',
+          totalCents: 12500,
+          lines: [
+            {
+              id: 'visit-line',
+              serviceId: 'service',
+              quantityMillis: 1000,
+              unitCents: 12500,
+              totalCents: 12500,
+              label: 'Instalación acordada',
+            },
+          ],
+        },
+      },
+    });
+    db.write('payments/deposit', {
+      appointmentId: 'visit',
+      customerId: 'demo-client',
+      propertyId: 'site',
+      method: 'cash',
+      status: 'recorded',
+      source: 'appointment-operational',
+      verificationStatus: 'office_recorded',
+      currency: 'AWG',
+      amount: { amount: 50, currency: 'AWG' },
+      amountCents: 5000,
+      receivedAt: day + 'T12:00:00Z',
+      receivedDate: day,
+    });
+    await page.goto(origin + '/invoices/?appointmentId=visit');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).selectOption('labor-installation');
+    await button('Emitir factura').click();
+    await page.getByText('Saldo Afl 75,00', { exact: true }).waitFor();
+    assert.equal(await button('Registrar pago').count(), 0);
+    assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 2);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await page.evaluate(() => (document.documentElement.dataset.theme = 'dark'));
+    assert.equal(
+      await page
+        .locator('section')
+        .first()
+        .evaluate((el) => getComputedStyle(el).backgroundColor),
+      'rgb(16, 28, 45)',
+    );
+    assert.deepEqual(errors, []);
+    console.log(
+      'PASS: Chromium desktop/mobile; estimate edit+approve, invoice conversion, single receipt after response loss + reload, stock reserve+deliver customer PDF, and appointment invoice preserving the recorded price and deposit.',
+    );
+  } catch (error) {
+    if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));
+    throw error;
+  } finally {
+    await browser?.close();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+run().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

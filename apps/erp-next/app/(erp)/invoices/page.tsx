@@ -1,6 +1,9 @@
+import { commercialWorkspaceEnabled } from '@/lib/commercial-feature';
+import { CommercialDocuments } from '@/components/commercial/documents';
 import { invoices } from '@/lib/revenue-cycle';
 
 export default function InvoicesPage() {
+  if (commercialWorkspaceEnabled) return <CommercialDocuments type="invoice" />;
   return <div className="rc-stack">
     <section className="page-head"><div><div className="eyebrow">Finance · Accounts Receivable</div><h1>Invoices & Receivables</h1><p>Invoice-level and customer-level balances with partial payments, aging, payment evidence and collection workflow.</p></div><div className="page-actions"><button className="btn" type="button">Aging</button><button className="btn primary" type="button">+ Invoice</button></div></section>
     <section className="rc-metrics"><article><span>Total Receivable</span><strong>Afl. 37.6K</strong><small>Open customer balances</small></article><article><span>Overdue</span><strong>Afl. 12.1K</strong><small className="rc-warn">Requires collection action</small></article><article><span>Detected Payments</span><strong>6</strong><small>Awaiting allocation/review</small></article><article><span>Collection Rate</span><strong>83%</strong><small className="rc-good">Current month</small></article></section>

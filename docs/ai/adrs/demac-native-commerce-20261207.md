@@ -1,0 +1,19 @@
+# Native commercial documents and accountant handoff
+
+**Status**: accepted product direction, gated implementation. **Owners**: DEMAC Operations, Finance and Accounting. **Date**: 2026-12-07.
+
+Christian chose DEMAC ERP to author estimates, invoices, sales, expenses and inventory operations. The accountant can use the ERP export to post in QuickBooks. The integration is outside this transaction path. No new general ledger, bank synchronization, tax filing or rebuild of historical QuickBooks transactions is authorized.
+
+## Authority and continuity
+
+At the agreed cutover, new native commercial documents receive a separate DEMAC series. Existing QuickBooks documents retain their IDs, balances and numbers. Only the approved native writer may allocate the DEMAC sequence. Until activation the earlier accounting boundary continues to govern live operations. The deployment of new code alone does not transfer authority. A customer must be represented once in CRM, a catalog item once in Services & Products. Booking remains the source for work actually confirmed and payments from a visit. Stock remains owned by existing inventory balances and movement records.
+
+The commercial workspace stores versioned documents, account definitions, classification defaults and expenditures. Accounts have a code, type, parent and lifecycle. The type distinguishes income, expenditure and inventory acquisition. The frozen hierarchy on a line supports historical reporting after an account is renamed, archived or reorganized. Quoting or invoicing never implies that an item was physically delivered. Services and labor carry no quantity on hand.
+
+The accountant report takes invoice lines from the issued native documents, classifies purchase and expense lines by their stored account, and reads receipts from canonical payments using the actual Aruba business date. An estimate is excluded from sales even if approved. A receipt is a separate amount, even when its invoice falls in a different period. Historical receivables and opening balances need a reconciled cutover if introduced in future.
+
+## Rollout
+
+The feature uses the frontend switch `NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED`, the independent backend switch `DEMAC_COMMERCIAL_ENABLED` and an explicit `DEMAC_COMMERCIAL_START_DATE` for new numbering. These are off or absent by default. Before enabling with real data, confirm the cutover and document series with the owner and accountant, validate the customer PDF and first manual export, and agree how credits and post-issuance corrections will be handled. Review a sample purchase, physical stock receipt, sale, delivery and receipt together to prevent duplicate expense recognition. Do not transmit past documents or money to a provider as part of activation.
+
+If authority must be suspended, turn off the writer, keep all IDs, numbers, movements and receipts, and reconcile before resuming. Never reset the sequence, delete issued documents or repeat physical deliveries during recovery.

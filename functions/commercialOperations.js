@@ -1,0 +1,267 @@
+'use strict';
+
+const {
+  candidateEvidence, legacyBlocker, paymentRecords, receiptBlocker, validateState,
+} = require('./appointmentCharges');
+const { createCommercialSalesAuthority } = require('./commercialSalesAuthority');
+const { createHash } = require('node:crypto');
+
+const governedServicePresets = new Set(['standard_service', 'deep_cleaning', 'standard_installation']);
+const conflict = (code, message) => { throw Object.assign(new Error(message), { code, status: 409 }); };
+function identifier(value, field) {
+  if (typeof value !== 'string' || value.length > 180 || !value.trim() || value.trim() !== value ||
+      value === '.' || value === '..' || /^__.*__$/.test(value) || /[/\\\u0000-\u001f]/.test(value)) {
+    throw Object.assign(new Error('Identidad inválida: ' + field), { code: 'invalid_argument', status: 400 });
+  }
+  return value;
+}
+
+function confirmedLine(line) {
+  const catalogItemId = line.serviceId ? identifier(line.serviceId, 'artículo') : '';
+  if (!catalogItemId && !governedServicePresets.has(line.presetId)) {
+    conflict('unidentified_line', 'El cierre incluye una línea sin identidad comercial verificable.');
+  }
+  if (line.projectionOnly || !Number.isSafeInteger(line.quantityMillis) || line.quantityMillis <= 0 ||
+      !Number.isSafeInteger(line.unitCents) || line.unitCents < 0 ||
+      !Number.isSafeInteger(line.unitCents * line.quantityMillis) ||
+      Math.round(line.unitCents * line.quantityMillis / 1000) !== line.totalCents) {
+    conflict('unreconciled_charge', 'El importe confirmado no coincide con las cantidades y precios.');
+  }
+  return {
+    id: identifier(line.id, 'línea'), catalogItemId,
+    ...(!catalogItemId ? { presetId: line.presetId, kind: 'service' } : {}),
+    description: line.description || line.label, label: line.label || line.description, pricingVersion: line.pricingVersion || '',
+    quantity: line.quantityMillis / 1000, unitCents: line.unitCents, totalCents: line.totalCents,
+  };
+}
+
+function operationalReceipt(payment, appointmentId, appointment) {
+  if (payment.appointmentId !== appointmentId || payment.customerId !== appointment.customerId ||
+      payment.propertyId !== appointment.propertyId || payment.currency !== 'AWG' ||
+      payment.amount?.currency !== 'AWG' || Math.round(Number(payment.amount.amount) * 100) !== payment.amountCents ||
+      payment.verificationStatus !== 'office_recorded') {
+    conflict('receipt_mismatch', 'El recibo no coincide con la identidad, moneda o importe de la cita.');
+  }
+  const date = new Date(Date.parse(payment.receivedAt) - 4 * 3600000).toISOString().slice(0, 10);
+  if (payment.receivedDate && payment.receivedDate !== date) conflict('receipt_date', 'La fecha local del pago requiere revisión.');
+  return { id: payment.id, date, method: payment.method, reference: payment.reference || '', amountCents: payment.amountCents };
+}
+
+// This is a read of the existing appointment, receipts and approved Field evidence in
+// the caller's transaction. Never create a payment or derive prices from current catalog rates.
+async function readAppointmentForInvoice({ db, tx, appointmentId, expectedChargeVersion }) {
+  identifier(appointmentId, 'cita');
+  const get = ref => tx.get(ref);
+  const appointmentSnap = await get(db.collection('appointments').doc(appointmentId));
+  if (!appointmentSnap.exists) conflict('appointment_not_found', 'La cita seleccionada no existe.');
+  const appointment = appointmentSnap.data();
+  if (['cancelled', 'canceled', 'temporary_hold'].includes(appointment.status)) {
+    conflict('appointment_unavailable', 'Selecciona una cita confirmada con trabajos cerrados.');
+  }
+  const state = validateState(appointment.jobCharges);
+  if (expectedChargeVersion !== undefined && state.version !== expectedChargeVersion) {
+    conflict('charge_conflict', 'Los cargos o recibos cambiaron. Revisa el cierre actualizado.');
+  }
+  const final = state.final;
+  if (!final || final.currency !== 'AWG' || !Number.isSafeInteger(final.totalCents) || final.totalCents < 0 ||
+      !Array.isArray(final.lines) || !final.lines.length || final.lines.length > 60) {
+    conflict('final_charge_required', 'Confirma los trabajos y el monto final de la cita antes de facturar.');
+  }
+  const [payments, candidates, legacy] = await Promise.all([
+    paymentRecords(db, get, appointmentId),
+    candidateEvidence({ db, get, appointment, appointmentId }),
+    legacyBlocker({ db, get, appointment, appointmentId }),
+  ]);
+  const blocker = legacy || candidates.blocker || receiptBlocker(payments, state);
+  if (blocker) conflict('appointment_review_required', blocker);
+  if ((candidates.records.length || final.candidateEvidence?.records?.length) &&
+      candidates.fingerprint !== final.candidateEvidence?.fingerprint) {
+    conflict('field_revision_changed', 'La revisión técnica cambió después del cierre.');
+  }
+  const lines = final.lines.map(confirmedLine);
+  const totalCents = lines.reduce((total, line) => total + line.totalCents, 0);
+  if (!Number.isSafeInteger(totalCents) || final.totalCents !== totalCents || new Set(lines.map(line => line.id)).size !== lines.length) {
+    conflict('unreconciled_total', 'El cierre no coincide con sus líneas confirmadas.');
+  }
+  const activePayments = payments.filter(payment => payment.status === 'recorded');
+  const receipts = activePayments.map(payment => operationalReceipt(payment, appointmentId, appointment));
+  const explicitLinks = ['invoiceId', 'qboInvoiceId', 'qboPaymentId', 'externalId', 'externalAccountingId', 'allocationId'];
+  if (state.paymentCount !== payments.length || activePayments.some(payment => explicitLinks.some(key => payment[key]) ||
+      ['invoiceIds', 'allocationIds'].some(key => payment[key] && (!Array.isArray(payment[key]) || payment[key].length > 0)))) {
+    conflict('receipt_already_linked', 'La relación de recibos requiere conciliación antes de emitir.');
+  }
+  const allocations = await Promise.all(receipts.map(payment => get(db.collection('payment_allocations').where('paymentId', '==', payment.id).limit(1))));
+  if (allocations.some(result => !result.empty)) conflict('receipt_already_linked', 'Un abono ya fue aplicado a otro documento.');
+  return {
+    appointmentId, customerId: identifier(appointment.customerId, 'cliente'), propertyId: identifier(appointment.propertyId, 'propiedad'),
+    chargeVersion: state.version, lines, totalCents, receivedCents: state.receivedCents, receipts: receipts.sort((a, b) => a.id.localeCompare(b.id)),
+  };
+}
+
+function fulfillmentCollection(db, invoiceId) {
+  return db.collection('commercialWorkspaces').doc('DEMAC').collection('documents')
+    .doc(identifier(invoiceId, 'factura')).collection('fulfillments');
+}
+
+async function readInvoiceStock({ db, tx, invoice }) {
+  if (invoice.type !== 'invoice') return [];
+  const result = await tx.get(fulfillmentCollection(db, invoice.id).limit(101));
+  if (result.docs.length > 100) conflict('stock_review_required', 'La entrega requiere revisión de inventario.');
+  return result.docs.map(doc => doc.data());
+}
+
+function requiredText(value, max, message) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    throw Object.assign(new Error(message), { code: 'invalid_argument', status: 400 });
+  }
+  return value.trim();
+}
+
+async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
+  if (invoice.type !== 'invoice' || invoice.status !== 'issued') conflict('issued_invoice_required', 'La entrega requiere una factura emitida.');
+  if (invoice.sourceAppointmentId || invoice.appointmentId || invoice.source?.appointmentId || invoice.source?.type === 'appointment') {
+    // Field may already have issued the product to its work order. Billing that
+    // approved work cannot imply a second physical issue from the warehouse.
+    conflict('work_order_stock', 'Revisa la salida física en la orden de trabajo vinculada.');
+  }
+  const lineId = identifier(input.lineId, 'línea');
+  const line = invoice.lines?.find(item => item.id === lineId);
+  if (!line || line.kind !== 'product' || !Number.isSafeInteger(line.quantity) || line.quantity < 1) {
+    conflict('product_line_required', 'Selecciona una línea de producto físico con cantidad entera.');
+  }
+  const productId = identifier(line.catalogItemId, 'producto');
+  const operation = input.operation;
+  if (!['reserve', 'release', 'deliver'].includes(operation)) conflict('unknown_operation', 'Movimiento de inventario inválido.');
+  const ref = fulfillmentCollection(db, invoice.id).doc(lineId);
+  const saved = await tx.get(ref);
+  const previous = saved.exists ? saved.data() : null;
+  if (previous && (previous.invoiceId !== invoice.id || previous.lineId !== lineId ||
+      previous.productId !== productId || previous.quantity !== line.quantity || previous.customerId !== invoice.customerId)) {
+    conflict('fulfillment_mismatch', 'La entrega existente no corresponde a esta línea de factura.');
+  }
+  const version = previous?.version || 0;
+  if (input.expectedStockVersion !== version) conflict('stock_version', 'El movimiento cambió. Actualiza la línea y confirma de nuevo.');
+  const sales = createCommercialSalesAuthority({
+    db, transaction: tx, clock: () => new Date(now), serverTimestamp: () => new Date(now),
+  });
+  const performer = { id: actor.uid, name: actor.name || actor.uid, source: 'native-commercial-invoice' };
+  let result;
+  let locationId;
+  let recipient = '';
+  let reason = '';
+  if (operation === 'reserve') {
+    if (previous && previous.status !== 'released') conflict('stock_already_reserved', 'La línea ya tiene una reserva o entrega.');
+    locationId = identifier(input.locationId, 'ubicación');
+    const identity = createHash('sha256').update(JSON.stringify([invoice.id, lineId, version])).digest('hex');
+    result = await sales.createReservation({
+      productId, quantity: line.quantity, sourceLocationId: locationId, customerId: invoice.customerId,
+      idempotencyKey: 'invoice-stock-' + identity, actor: performer,
+    });
+  } else {
+    if (previous?.status !== 'reserved') conflict('stock_not_reserved', 'Primero reserva las unidades de esta línea.');
+    const reservation = await sales.getReservation(previous.reservationId);
+    if (reservation.customerId !== invoice.customerId || reservation.productId !== productId ||
+        reservation.quantity !== line.quantity || reservation.sourceLocationId !== previous.locationId || reservation.status !== 'active') {
+      conflict('stock_reservation_changed', 'La reserva original cambió. Revisa los movimientos físicos.');
+    }
+    locationId = previous.locationId;
+    if (operation === 'release') {
+      reason = requiredText(input.reason, 500, 'Indica el motivo de la liberación.');
+      result = await sales.releaseReservation({ reservationId: previous.reservationId, reason, actor: performer });
+    } else {
+      recipient = requiredText(input.recipient, 180, 'Indica quién recibió la mercancía.');
+      result = await sales.commitReservation({ reservationId: previous.reservationId, saleId: invoice.id, actor: performer });
+    }
+  }
+  if (!result.movement?.id) conflict('movement_reconciliation', 'La reserva requiere conciliación con sus movimientos de inventario.');
+  const stock = {
+    invoiceId: invoice.id, lineId, customerId: invoice.customerId, productId, quantity: line.quantity,
+    locationId, version: version + 1, recipient, reason,
+    status: { reserve: 'reserved', release: 'released', deliver: 'delivered' }[operation],
+    reservationId: result.reservationId, movementId: result.movement.id, updatedAt: now, updatedBy: performer.id,
+  };
+  tx.set(ref, stock);
+  return { stock };
+}
+
+function verifiedQuantity(value, kind, allowZero = false) {
+  if ((typeof value !== 'number' || !Number.isFinite(value)) || value < 0 || (!allowZero && value === 0) ||
+      !Number.isSafeInteger(Math.round(value * 1000)) || Math.round(value * 1000) / 1000 !== value ||
+      (kind === 'product' && !Number.isSafeInteger(value))) {
+    conflict('invalid_stock_quantity', 'Usa unidades enteras de producto o hasta tres decimales para un insumo.');
+  }
+  return value;
+}
+
+function validatePurchaseBalances(record) {
+  // Counts can be normalized for display elsewhere. A receipt must never repair a
+  // negative, fractional Product or unallocated legacy balance as a side effect.
+  if (record.stock.active === false || record.catalog.active === false ||
+      (record.kind === 'product' && record.stock.productId && record.stock.productId !== record.itemId)) {
+    conflict('inactive_inventory_item', 'El artículo de inventario requiere revisión.');
+  }
+  const raw = record.kind === 'product' ? record.stock.balances || record.stock.stockByLocation : record.stock.stockByLocation || record.stock.balances;
+  if (record.kind === 'product' && (record.balances['LEGACY-UNASSIGNED'] ||
+      (raw && Object.keys(raw).length && !record.stock.verifiedAt))) {
+    conflict('unverified_inventory', 'Confirma las existencias por ubicación antes de recibir esta compra.');
+  }
+  const balances = raw || (record.kind === 'material' ? { 'WH-MAIN': {
+    onHand: record.stock.quantity ?? 0, minimum: record.stock.minimum, target: record.stock.target,
+  } } : {});
+  for (const value of Object.values(balances)) {
+    if (!value || typeof value !== 'object') conflict('unverified_inventory', 'El saldo de inventario requiere revisión.');
+    const count = verifiedQuantity(value.onHand, record.kind, true);
+    const reserved = verifiedQuantity(value.reserved ?? 0, record.kind, true);
+    const minimum = verifiedQuantity(value.minimum ?? 0, record.kind, true);
+    const target = verifiedQuantity(value.target ?? minimum, record.kind, true);
+    if (reserved > count || target < minimum) conflict('unverified_inventory', 'El saldo de inventario requiere revisión.');
+  }
+}
+
+// A supplier receipt confirms physical units. Monetary amounts remain exclusively
+// on the existing expense, including its original account classification and version.
+async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
+  const { stockRecordAccess } = require('./inventoryAuthority');
+  const { resolveInventorySourceLocation } = require('./inventoryProductStockAuthority');
+  const expenseId = identifier(input.expenseId, 'compra');
+  if (expense.id !== expenseId || expense.status !== 'active' || expense.currency !== 'AWG') {
+    conflict('expense_required', 'Selecciona una compra vigente en florines.');
+  }
+  if (input.expectedExpenseVersion !== expense.version) conflict('expense_version', 'Actualiza la compra antes de recibir.');
+  const lineId = identifier(input.lineId, 'línea');
+  const line = expense.lines.find(item => item.lineId === lineId);
+  if (line?.account?.type !== 'inventory_asset') conflict('inventory_asset_required', 'Esta línea no es una compra para inventario.');
+  const receipts = expense.stockReceipts || [];
+  if (!Array.isArray(receipts) || receipts.some(item => item.lineId === lineId)) {
+    conflict('expense_already_received', 'Esta línea ya tiene una recepción registrada.');
+  }
+  const itemId = identifier(input.itemId, 'artículo');
+  const itemKind = input.itemKind;
+  if (itemKind !== 'product' && itemKind !== 'material') conflict('stock_item_required', 'Elige un producto físico o un insumo.');
+  const quantity = verifiedQuantity(input.quantity, itemKind);
+  const locationId = identifier(input.locationId, 'ubicación');
+  const location = await resolveInventorySourceLocation({ db, reader: tx, sourceLocationId: locationId });
+  const inventory = stockRecordAccess(db);
+  const [record] = await inventory.readStockRecords(tx, [{ itemId, itemKind }]);
+  validatePurchaseBalances(record);
+  const movementId = 'IM-' + createHash('sha256').update(JSON.stringify(['expense-receipt', expenseId, lineId])).digest('hex').slice(0, 32);
+  const movementRef = db.collection('inventoryMovements').doc(movementId);
+  if ((await tx.get(movementRef)).exists) conflict('movement_reconciliation', 'Ya hay un movimiento para esta línea. Revisa la recepción.');
+  const before = record.balances[locationId] || { onHand: 0, reserved: 0, minimum: 0, target: 0 };
+  const millis = Math.round(before.onHand * 1000) + Math.round(quantity * 1000);
+  const after = verifiedQuantity(millis / 1000, itemKind);
+  const balances = { ...record.balances, [locationId]: { ...before, onHand: after } };
+  const stockReceipt = { lineId, itemId, itemKind, quantity, locationId, movementId, receivedAt: now, receivedBy: actor.uid };
+  const next = { ...expense, version: expense.version + 1, updatedAt: now, updatedBy: actor.uid, stockReceipts: [...receipts, stockReceipt] };
+  const expenseRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('expenses').doc(expenseId);
+  inventory.writeStockRecord(tx, record, balances, actor, now);
+  tx.set(movementRef, { id: movementId, version: 1, itemId, itemKind, itemName: record.catalog.name || itemId,
+    type: 'supplier_purchase_receipt', quantity, destinationLocationId: locationId, destinationLocationName: location.name,
+    previousOnHand: before.onHand, resultingOnHand: after, expenseId, expenseLineId: lineId,
+    occurredAt: now, performedById: actor.uid, performedByName: actor.name || actor.uid, reason: 'Recepción confirmada de compra' });
+  tx.set(expenseRef, next);
+  tx.set(expenseRef.collection('revisions').doc(String(next.version)), next);
+  return { expense: next, stockReceipt };
+}
+
+module.exports = { readAppointmentForInvoice, readInvoiceStock, processInvoiceStock, receiveExpenseStock };

@@ -1,4 +1,5 @@
 import type { UserRole } from './domain';
+import { commercialWorkspaceEnabled } from './commercial-feature';
 
 export type NavigationItem = {
   label: string;
@@ -15,6 +16,9 @@ export type NavigationGroup = {
 const allManagementRoles: UserRole[] = ['super_admin', 'operations', 'office_operator', 'finance', 'warehouse', 'sales', 'project_manager', 'auditor'];
 const schedulingRoles: UserRole[] = ['super_admin', 'operations', 'office_operator', 'project_manager'];
 const taskTrackerRoles: UserRole[] = ['super_admin', 'operations', 'office_operator', 'project_manager'];
+
+const commercialRoles: UserRole[] = ['super_admin', 'operations', 'office_operator', 'finance', 'auditor'];
+export const accountantReportRoles: UserRole[] = ['super_admin', 'finance', 'auditor'];
 
 export const navigationGroups: NavigationGroup[] = [
   {
@@ -39,7 +43,7 @@ export const navigationGroups: NavigationGroup[] = [
       { label: 'CRM', href: '/crm', short: 'CR', roles: ['super_admin', 'operations', 'office_operator', 'finance', 'sales', 'project_manager'] },
       { label: 'Leads', href: '/leads', short: 'LE', roles: ['super_admin', 'operations', 'office_operator', 'sales'] },
       { label: 'Opportunities', href: '/opportunities', short: 'OP', roles: ['super_admin', 'operations', 'office_operator', 'sales', 'project_manager'] },
-      { label: 'Estimates', href: '/estimates', short: 'ES', roles: ['super_admin', 'operations', 'office_operator', 'sales', 'project_manager'] },
+      { label: 'Estimates', href: '/estimates', short: 'ES', roles: commercialWorkspaceEnabled ? commercialRoles : ['super_admin', 'operations', 'office_operator', 'sales', 'project_manager'] },
       { label: 'Maintenance', href: '/maintenance', short: 'MA', roles: ['super_admin', 'operations', 'office_operator', 'sales'] },
     ],
   },
@@ -74,10 +78,10 @@ export const navigationGroups: NavigationGroup[] = [
     items: [
       { label: 'Finance Center', href: '/finance', short: 'FI', roles: ['super_admin', 'finance'] },
       { label: 'Payroll Review', href: '/finance/payroll', short: 'PR', roles: ['super_admin', 'finance'] },
-      { label: 'Invoices', href: '/invoices', short: 'IN', roles: ['super_admin', 'finance', 'office_operator'] },
+      { label: 'Invoices', href: '/invoices', short: 'IN', roles: commercialWorkspaceEnabled ? commercialRoles : ['super_admin', 'finance', 'office_operator'] },
       { label: 'Payments', href: '/payments', short: 'PA', roles: ['super_admin', 'finance', 'office_operator'] },
       { label: 'Banking Monitor', href: '/banking', short: 'BK', roles: ['super_admin', 'finance'] },
-      { label: 'Expenses & Budgets', href: '/expenses', short: 'EX', roles: ['super_admin', 'finance'] },
+      { label: commercialWorkspaceEnabled ? 'Gastos y cuentas' : 'Expenses & Budgets', href: '/expenses', short: 'EX', roles: commercialWorkspaceEnabled ? commercialRoles : ['super_admin', 'finance'] },
     ],
   },
   {
