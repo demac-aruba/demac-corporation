@@ -15,3 +15,7 @@ Active staff identity and delegation are checked server-side every time. Only th
 A manual cutoff or clearing the queue once would miss delayed producers. Retrying every expired lease could duplicate a message accepted by WhatsApp just before an interruption. This design can withhold one genuinely unsent message when the provider's response is lost. It favors the owner's requested delivery policy and retains the original record for review.
 
 A stop or loss of verification revokes the local permit. During first enrollment, the verified handoff establishes the first cutoff. The facility is dormant before enrollment. After enrollment, missing connection proof or an incompatible bridge blocks dispatch. Preserve the gate and its generation through rollback. Recover using a compatible build and a fresh server-confirmed cutoff.
+
+## Compatibility at first enrollment
+
+The production capability check in release run 4 found that the installed client lacks bounded pairing history. Pin the operator bridge to an official, versioned wacli executable and verify the archive and executable on both sides of the handoff. The current service uses its existing executable until the handoff. The verified new client can upgrade the local SQLite schema on its first writable connection. After fencing dispatch and stopping both owners, preserve the original databases and their recovery files in a private snapshot on the same host. Keep Firebase as the authority for the delivery cutoff during recovery.
