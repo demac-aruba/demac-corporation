@@ -552,7 +552,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     };
   }
 
-  async function queueWorkOrder({ dateKey, van, order, day, sequence, deliveryKey, reason, dependsOnQueueId = null }) {
+  async function queueWorkOrder({ dateKey, van, order, day, sequence, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
     const config = groupConfigForVan(van);
     if (!config.enabled) return { queued: false, created: false, reason: "van-group-delivery-disabled", vanId: van.id, groupName: config.groupName, workOrderId: order.id };
     if (!config.valid) return { queued: false, created: false, reason: "van-whatsapp-group-not-configured", vanId: van.id, groupName: config.groupName, workOrderId: order.id };
@@ -570,6 +570,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       languageCode: VAN_DAILY_LANGUAGE,
       metadata: {
         notificationType: "van-daily-work-order",
+        sourceOccurredAtMs,
         dependsOnQueueId,
         referencesVersion: appointment?.visitReferences?.version || 0,
         recipientType: "whatsapp-group",
@@ -588,7 +589,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     return { ...result, vanId: van.id, groupName: config.groupName, groupJid: config.groupJid, workOrderId: order.id, appointmentId: order.appointmentId || null, sequence };
   }
 
-  async function queueLunchBreak({ dateKey, van, orders, day, lunch, deliveryKey, reason, dependsOnQueueId = null }) {
+  async function queueLunchBreak({ dateKey, van, orders, day, lunch, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
     const config = groupConfigForVan(van);
     if (!config.enabled) return { queued: false, created: false, reason: "van-group-delivery-disabled", vanId: van.id, groupName: config.groupName, lunchBreak: true };
     if (!config.valid) return { queued: false, created: false, reason: "van-whatsapp-group-not-configured", vanId: van.id, groupName: config.groupName, lunchBreak: true };
@@ -601,6 +602,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       languageCode: VAN_DAILY_LANGUAGE,
       metadata: {
         notificationType: "van-daily-lunch-break",
+        sourceOccurredAtMs,
         dependsOnQueueId,
         recipientType: "whatsapp-group",
         vanId: van.id,
@@ -619,7 +621,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     return { ...result, vanId: van.id, groupName: config.groupName, groupJid: config.groupJid, lunchBreak: true, lunch };
   }
 
-  async function queuePendingSlot({ dateKey, van, slot, deliveryKey, reason, dependsOnQueueId = null }) {
+  async function queuePendingSlot({ dateKey, van, slot, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
     const config = groupConfigForVan(van);
     if (!config.enabled) return { queued: false, created: false, reason: "van-group-delivery-disabled", vanId: van.id, groupName: config.groupName, pendingSlot: slot };
     if (!config.valid) return { queued: false, created: false, reason: "van-whatsapp-group-not-configured", vanId: van.id, groupName: config.groupName, pendingSlot: slot };
@@ -632,6 +634,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       languageCode: VAN_DAILY_LANGUAGE,
       metadata: {
         notificationType: "van-daily-pending-period",
+        sourceOccurredAtMs,
         dependsOnQueueId,
         recipientType: "whatsapp-group",
         vanId: van.id,
@@ -647,7 +650,13 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     return { ...result, vanId: van.id, groupName: config.groupName, groupJid: config.groupJid, pendingSlot: slot, pendingPeriod: period };
   }
 
-  async function queueDay(dateKey, { targetVanId = "", deliveryKey = "auto", reason = "daily-van-schedule" } = {}) {
+  async function queueDay(dateKey, {
+    targetVanId = "",
+    deliveryKey = "auto",
+    reason = "daily-van-schedule",
+    // The 08:05 and 08:10 recovery runs belong to the original 08:00 Aruba batch.
+    sourceOccurredAtMs = deliveryKey === "auto" ? Date.parse(`${dateKey}T08:00:00-04:00`) : Date.now(),
+  } = {}) {
     const day = await loadDay(dateKey);
     const canonicalTarget = targetVanId ? resolveCanonicalVanId(targetVanId) : "";
     const vans = day.vans.filter((van) => !canonicalTarget || van.id === canonicalTarget);
@@ -673,13 +682,14 @@ function createTechnicianDailyScheduleService({ db } = {}) {
             day,
             sequence: workSequence.get(item.order.id) || 1,
             dependsOnQueueId: previousQueueId,
+            sourceOccurredAtMs,
             deliveryKey,
             reason,
           }));
         } else if (item.type === "pending") {
-          results.push(await queuePendingSlot({ dateKey, van, slot: item.slot, deliveryKey, reason, dependsOnQueueId: previousQueueId }));
+          results.push(await queuePendingSlot({ dateKey, van, slot: item.slot, deliveryKey, reason, sourceOccurredAtMs, dependsOnQueueId: previousQueueId }));
         } else if (item.type === "lunch") {
-          results.push(await queueLunchBreak({ dateKey, van, orders, day, lunch: item.lunch, deliveryKey, reason, dependsOnQueueId: previousQueueId }));
+          results.push(await queueLunchBreak({ dateKey, van, orders, day, lunch: item.lunch, deliveryKey, reason, sourceOccurredAtMs, dependsOnQueueId: previousQueueId }));
         }
         const latest = results[results.length - 1];
         if (latest?.queued && latest.queueId) previousQueueId = latest.queueId;

@@ -16,6 +16,7 @@ import {
   queueWhatsAppText,
   returnConversationToAi,
   saveInternalCommunicationNote,
+  startWhatsAppSend,
   touchCommunicationPresence,
   updateConversationStatus,
   validateWhatsAppAttachment,
@@ -32,6 +33,8 @@ import { loadFirebasePrincipal } from '../../lib/firebase/principal';
 import type { AuthPrincipal } from '../../lib/security';
 import { CommunicationAvatar, WhatsAppMessageContent, conversationMessagePreview, messageReceiptLabel } from './whatsapp-message-content';
 import { useVoiceNoteRecorder } from './use-voice-note-recorder';
+import { WhatsAppReconnectPanel } from './whatsapp-reconnect';
+import { monitoringRoles } from '../../lib/messaging-monitor-types';
 import styles from './communication-center.module.css';
 import mediaStyles from './communication-media.module.css';
 import workspaceStyles from './communication-center-workspace.module.css';
@@ -213,6 +216,7 @@ function Metric({ label, value, tone, hint }: { label: string; value: number; to
 
 export function CommunicationCenter({ mode = 'communications', standalone = false }: { mode?: Mode; standalone?: boolean }) {
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
+  const [managedViewerUid, setManagedViewerUid] = useState('');
   const [conversations, setConversations] = useState<LiveConversation[]>([]);
   const [operators, setOperators] = useState<LiveOperator[]>([]);
   const [provider, setProvider] = useState<WhatsAppProvider>('wacli');
@@ -313,6 +317,8 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
   }, [refresh]);
 
   const manager = isManager(principal);
+  const connectionViewer = mode === 'communications' && provider === 'wacli' && principal?.active && monitoringRoles.includes(principal.role) ? principal : null;
+  const managedConnection = !!connectionViewer && managedViewerUid === connectionViewer.userId;
   const normalizedSearch = search.trim().toLowerCase();
   const activeCount = conversations.filter((conversation) => !['resolved', 'closed'].includes(conversation.status)).length;
   const pendingCount = conversations.filter(needsDemacReply).length;
@@ -577,9 +583,10 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
         await saveInternalCommunicationNote(conversationSnapshot.id, text, principal);
         setDraft('');
       } else {
+        const sourceOccurredAtMs = await startWhatsAppSend(conversationSnapshot.id);
         if (!selectedOwnedByMe) await claimConversation(conversationSnapshot.id, principal);
-        if (attachmentSnapshot) await queueWhatsAppMedia(conversationSnapshot, attachmentSnapshot.file, text, principal, provider, attachmentSnapshot.kind);
-        else await queueWhatsAppText(conversationSnapshot, text, principal, provider);
+        if (attachmentSnapshot) await queueWhatsAppMedia(conversationSnapshot, attachmentSnapshot.file, text, principal, provider, sourceOccurredAtMs, attachmentSnapshot.kind);
+        else await queueWhatsAppText(conversationSnapshot, text, principal, provider, sourceOccurredAtMs);
         if (!operatorWorkspace) setScope('mine');
         await refresh();
       }
@@ -615,7 +622,7 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
   return <section className={`${styles.page} ${standalone ? styles.standalone : ''}`}>
     <div className={styles.topLine}>
       <div className={styles.titleBlock}>
-        <div className={styles.titleRow}>{standalone ? <span className={styles.brandIcon}>WA</span> : null}<div><h1>{standalone ? 'DEMAC Communication Center' : heading}</h1><p>{subtitle}</p></div><span className={`${styles.liveBadge} ${provider === 'wacli' ? styles.testBadge : ''}`}>{provider === 'wacli' ? 'TEST · WACLI' : 'LIVE · META'}</span></div>
+        <div className={styles.titleRow}>{standalone ? <span className={styles.brandIcon}>WA</span> : null}<div><h1>{standalone ? 'DEMAC Communication Center' : heading}</h1><p>{subtitle}</p></div><span className={`${styles.liveBadge} ${provider === 'wacli' && !managedConnection ? styles.testBadge : ''}`}>{provider === 'wacli' ? (managedConnection ? 'ERP · WACLI' : 'TEST · WACLI') : 'LIVE · META'}</span></div>
       </div>
       <div className={styles.headerActions}>
         <span className={styles.syncState}><i /> Auto-sync</span>
@@ -633,7 +640,8 @@ export function CommunicationCenter({ mode = 'communications', standalone = fals
       <Metric label="Escalated" value={escalatedCount} tone={escalatedCount ? 'danger' : undefined} hint="Exception queue" />
     </div> : null}
 
-    {provider === 'wacli' && mode === 'communications' ? <div className={styles.testNotice}><strong>TEST CONNECTION</strong><span>Personal linked WhatsApp device. Production customer traffic remains on the official channel until cutover.</span></div> : null}
+    {connectionViewer ? <WhatsAppReconnectPanel uid={connectionViewer.userId} compact onManagedConnection={setManagedViewerUid} /> : null}
+    {provider === 'wacli' && mode === 'communications' && !managedConnection ? <div className={styles.testNotice}><strong>TEST CONNECTION</strong><span>Personal linked WhatsApp device. Production customer traffic remains on the official channel until cutover.</span></div> : null}
     {error ? <div className={styles.notice}><strong>Communication Center</strong><span>{error}</span></div> : null}
 
     <div className={`${styles.workspace} ${detailsVisible ? styles.withDetails : ''} ${operatorWorkspace ? workspaceStyles.operatorWorkspace : ''}`}>

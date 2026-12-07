@@ -103,6 +103,7 @@ async function queueTextOnce({ queueId, to, text, task = null, kind, scheduledFo
       taskNumber: task?.taskNumber || null,
       taskIds: Array.isArray(taskIds) ? taskIds : null,
       scheduledFor: scheduledFor || null,
+      sourceOccurredAtMs: Date.parse(scheduledFor) || 0,
       batchKey: batchKey || null,
       sequence: Number.isInteger(sequence) ? sequence : null,
       createdByUserId: "task-reminder-automation",

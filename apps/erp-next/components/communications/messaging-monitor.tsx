@@ -4,9 +4,10 @@ import Link from 'next/link';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {useAuth} from '@/components/auth/auth-provider';
 import {getMessagingHistory,monitorRequest} from '@/lib/messaging-monitor-client';
-import {elapsed,flowLabels,incidentCopy,MONITOR_PATH,type MonitorIncident,type MonitorStatus} from '@/lib/messaging-monitor-types';
+import {elapsed,flowLabels,incidentCopy,MONITOR_PATH,monitoringRoles,type MonitorIncident,type MonitorStatus} from '@/lib/messaging-monitor-types';
 import {useMessagingMonitor} from './messaging-monitor-provider';
 import {MonitorIcon} from './monitor-icon';
+import {WhatsAppReconnectPanel} from './whatsapp-reconnect';
 import s from './messaging-monitor.module.css';
 
 const cx=(...names:string[])=>names.map(x=>s[x]).filter(Boolean).join(' ');
@@ -23,7 +24,7 @@ export function MessagingMonitorChip(){const m=useMessagingMonitor();return m.av
 export function MessagingScheduleAlert(){const m=useMessagingMonitor();return m.available&&m.health!=='healthy'?<div className={s['schedule-alert']} role="status"><MonitorIcon name="alert"/><strong>{m.health==='unknown'?'Mensajería sin verificar':'Hay envíos que requieren atención'}</strong><span>Revisa el estado de las confirmaciones y las agendas.</span><Link href={MONITOR_PATH}>Ver monitor →</Link></div>:null;}
 
 export function MessagingMonitor(){
-  const m=useMessagingMonitor();const {principal}=useAuth();const snapshot=m.data?.snapshot;const [tab,setTab]=useState('Resumen');
+  const m=useMessagingMonitor();const {principal,status}=useAuth();const snapshot=m.data?.snapshot;const [tab,setTab]=useState('Resumen');
   const [selected,setSelected]=useState<MonitorIncident|null>(null);const [config,setConfig]=useState(false);const [saving,setSaving]=useState(false);const [actionError,setActionError]=useState('');
   const [history,setHistory]=useState<MonitorIncident[]>([]);const [historyState,setHistoryState]=useState('');const [historyTruncated,setHistoryTruncated]=useState(false);
   useEffect(()=>{if(tab!=='Historial'||!m.available)return;const control=new AbortController();setHistoryState('Cargando historial…');
@@ -41,6 +42,7 @@ export function MessagingMonitor(){
     <div className={s.breadcrumb}><span>Settings</span><span>›</span><span>System</span><span>›</span><span>Performance & Health Center</span><span>›</span><strong>Mensajería</strong></div>
     <div className={s['page-heading']}><div className={s['title-line']}><div className={s['title-icon']}><MonitorIcon name="pulse" size={27}/></div><div><h1>Monitor de mensajería</h1><p className={s.subtitle}>Confirmaciones de clientes y agendas de técnicos, bajo supervisión.</p></div></div><div className={s.toolbar}><button className={cx('btn','quiet')} onClick={()=>setConfig(true)}><MonitorIcon name="gear"/>Avisos externos</button><button className={s.btn} disabled={m.busy||!m.available} onClick={()=>void m.refresh()}><MonitorIcon name="refresh"/>{m.busy?'Comprobando…':'Actualizar'}</button></div></div>
     <div className={cx('status-banner',m.health)} role="status"><div className={s['alert-icon']}><MonitorIcon name={m.health==='healthy'?'check':'alert'} size={21}/></div><div><strong>{heading}</strong><p>{description}</p></div>{incidents.some(x=>!x.acknowledgement)&&fresh?<button className={s.btn} onClick={()=>open(incidents.find(x=>!x.acknowledgement)!)}><MonitorIcon name="shield"/>Estoy atendiendo</button>:null}</div>
+    {status==='ready' && principal.active && monitoringRoles.includes(principal.role) ? <WhatsAppReconnectPanel uid={principal.userId}/> : null}
     <nav className={s.tabbar} aria-label="Vistas del monitor">{['Resumen','Incidencias','Clientes','Técnicos / Vans','Historial'].map(name=><button key={name} aria-pressed={tab===name} className={cx('tab',tab===name?'selected':'')} onClick={()=>setTab(name)}>{name}{name==='Incidencias'&&incidents.length>0?<span className={s['mini-count']}>{incidents.length}</span>:null}</button>)}<span className={s['refresh-text']}><i className={s.dot}/>Última revisión {clock(snapshot?.evaluatedAtMs)} · cada 60 s</span></nav>
     <div className={s.metrics}>{[
       {label:'Estado de los envíos',value:snapshot?`${incidents.length} incidencias`:'Sin datos',detail:fresh?'Agrupadas por causa':'Estado pendiente de verificar',icon:'alert' as const},

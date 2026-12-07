@@ -221,7 +221,7 @@ function createTechnicianScheduleChangeService({ db } = {}) {
       messages: referenceMessageParts({ text: message, appointment, order: currentOrder, client, sequence }),
       metadata: {
         notificationType: "van-same-day-schedule-change",
-        ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs } : {}),
+        ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs, sourceOccurredAtMs: sourceVersionMs } : {}),
         referencesVersion: appointment?.visitReferences?.version || 0,
         workOrderId: currentOrder.id,
         appointmentId: currentOrder.appointmentId || null,
@@ -292,7 +292,7 @@ function createTechnicianScheduleChangeService({ db } = {}) {
 
     const sharedMetadata = {
       notificationType: "van-adhoc-support-change",
-      ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs } : {}),
+      ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs, sourceOccurredAtMs: sourceVersionMs } : {}),
       referencesVersion: appointment?.visitReferences?.version || 0,
       workOrderId: currentOrder.id,
       primaryWorkOrderId: primaryOrder.id,

@@ -1,34 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const { createRequire } = require('node:module');
-const path = require('node:path');
-const { ReferenceDb, response } = require('./test-support/referenceDb.cjs');
+const { ReferenceDb } = require('./test-support/referenceDb.cjs');
+const { gateway } = require('./test-support/wacliGateway.cjs');
 const { bundleFailure, currentBundlePart } = require('./whatsappReferenceBundle');
-function gateway(db, { env = { GCLOUD_PROJECT: 'demo-references' }, resolveProjectId = async () => 'demo-references' } = {}) {
-  const filename = path.join(__dirname, 'whatsappWacliGateway.js');
-  const localRequire = createRequire(filename);
-  const exported = {};
-  const mocks = {
-    'firebase-admin/firestore': { getFirestore: () => db, FieldValue: { serverTimestamp: () => new Date().toISOString(), increment: n => n }, Timestamp: { fromMillis: ms => ({ toMillis: () => ms }) } },
-    'firebase-admin/storage': { getStorage: () => ({ bucket: () => ({ storage: { getProjectId: resolveProjectId }, file: () => ({ download: async () => [Buffer.from('private-reference')] }) }) }) },
-    'firebase-functions/logger': { info() {}, warn() {}, error() {} },
-    'firebase-functions/params': { defineSecret: () => ({ value: () => 'synthetic-bridge-token' }) },
-    'firebase-functions/v2/firestore': { onDocumentCreated: (_options, fn) => fn },
-    'firebase-functions/v2/https': { onRequest: (_options, fn) => fn },
-  };
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { require: name => mocks[name] || localRequire(name), exports: exported, module: { exports: exported },
-    Buffer, URL, Date, Map, Set, setTimeout, clearTimeout, process: { env }, console }, { filename });
-  async function call(name, body = {}, query = {}, authorization = 'Bearer synthetic-bridge-token') {
-    const res = response();
-    await exported[name]({ method: name === 'wacliBookingReferenceMedia' ? 'GET' : 'POST', body, query, get: key => key === 'authorization' ? authorization : '' }, res);
-    assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
-    return res;
-  }
-  return { call, poll: async () => (await call('wacliOutboundPoll')).body.command,
-    ack: async (command, sent = true) => call('wacliOutboundAck', { queueId: command.queueId, claimToken: command.claimToken, sent, messageId: sent ? `msg-${command.claimToken}` : '', error: 'Synthetic temporary error' }) };
-}
 function fixture(options) {
   const db = new ReferenceDb({
     'whatsappOutboundQueue/WORK-1': { provider: 'wacli', type: 'booking-reference-bundle', appointmentId: 'APT-1', to: '120000000000001@g.us', status: 'queued', createdAt: '2026-10-05T12:00:00Z', messageIndex: 0,

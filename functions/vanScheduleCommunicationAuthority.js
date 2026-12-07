@@ -92,6 +92,7 @@ function createVanScheduleCommunicationAuthority({ db, scheduleService = null, o
   }
 
   async function sendNow(data = {}, identity = {}) {
+    const sourceOccurredAtMs = Date.now();
     const dateKey = cleanText(data.dateKey, 20) || dateKeyInTimeZone();
     const targetVanId = data.vanId ? canonicalVanIdFromValue(data.vanId) : "";
     if (data.vanId && !targetVanId) {
@@ -107,6 +108,7 @@ function createVanScheduleCommunicationAuthority({ db, scheduleService = null, o
     const result = await schedules.queueDay(dateKey, {
       targetVanId,
       deliveryKey: `manual-${requestId}`,
+      sourceOccurredAtMs,
       reason: "manual-office-van-schedule",
     });
     return {

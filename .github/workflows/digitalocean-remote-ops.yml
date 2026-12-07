@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   remote-ops:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[merge-only]'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -26,6 +27,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Build and verify the single-file bridge installed by the Droplet
+        run: |
+          npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
+          bash ops/digitalocean/run/task.sh --verify-artifact "$RUNNER_TEMP/server-v2.mjs"
 
       - name: Configure SSH
         shell: bash
@@ -63,7 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          scp -q ops/digitalocean/deploy/server-v2.mjs "$DO_USER@$DO_HOST:/home/demac-deploy/stage/server-v2.mjs"
+          scp -q "$RUNNER_TEMP/server-v2.mjs" "$DO_USER@$DO_HOST:/home/demac-deploy/stage/server-v2.mjs"
 
       - name: Execute remote task
         shell: bash

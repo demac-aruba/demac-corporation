@@ -13,6 +13,23 @@ const {
   mayaReplyDecision,
 } = require("./demacCustomerAgentReplyPolicy");
 
+const { dispatchEnabled, dispatchTimeMs, reconnectDispatchRef } = require("./whatsappReconnectDispatch");
+
+// A history-sync webhook can arrive after a reconnect for a message written hours earlier.
+function inboundOriginMs(message) {
+  const value = message?.whatsappTimestamp;
+  if (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))) {
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number <= 0) return 0;
+    return number < 1e11 ? number * 1000 : number;
+  }
+  return dispatchTimeMs(value);
+}
+
+function inboundAllowedAfterReconnect(control, sourceOccurredAtMs) {
+  return !control || (dispatchEnabled(control, 1) && sourceOccurredAtMs >= dispatchTimeMs(control.effectiveFrom));
+}
+
 const app = getApps().length ? getApp() : initializeApp();
 const db = getFirestore(app);
 const openAiApiKey = defineSecret("OPENAI_API_KEY");
@@ -58,12 +75,20 @@ function shouldRunAgent(conversation = {}) {
   return conversation.aiDisposition === "ai_active";
 }
 
-async function communicationOwnershipGuard({ context = {} } = {}) {
+async function communicationOwnershipGuard({ context = {}, sourceOccurredAtMs } = {}) {
   const conversationId = safeDocumentId(context.conversationId || context.contactJid || context.contactPhone);
   if (!conversationId || conversationId === "unknown") {
     return { allowed: false, code: "missing_conversation_identity", reason: "Communication Center conversation identity is missing." };
   }
-  const snapshot = await db.collection("communicationConversations").doc(conversationId).get();
+  const [snapshot, dispatchSnapshot] = await Promise.all([
+    db.collection("communicationConversations").doc(conversationId).get(),
+    reconnectDispatchRef(db).get(),
+  ]);
+  if (!inboundAllowedAfterReconnect(dispatchSnapshot.data(), sourceOccurredAtMs)) {
+    const error = new Error("The inbound WhatsApp message predates the current session.");
+    error.code = "stale_whatsapp_turn";
+    throw error;
+  }
   if (!snapshot.exists) {
     return { allowed: false, code: "conversation_missing", reason: "Communication Center conversation no longer exists." };
   }
@@ -164,7 +189,7 @@ function outcomeConversationPatch(result = {}) {
   };
 }
 
-async function enqueueInbound({ messageId, message, reactivate = false }) {
+async function enqueueInbound({ messageId, message, sourceOccurredAtMs, reactivate = false }) {
   const conversationId = safeDocumentId(conversationIdentity(message));
   if (!conversationId || conversationId === "unknown") return null;
   const queueId = queueDocumentId(conversationId, messageId);
@@ -180,6 +205,7 @@ async function enqueueInbound({ messageId, message, reactivate = false }) {
     conversationId,
     provider: cleanText(message.provider, 40) || "wacli",
     messageId,
+    sourceOccurredAtMs,
     chat: cleanText(message.chat, 300),
     status: "queued",
     attempts: Number(snapshot.data()?.attempts || 0),
@@ -230,8 +256,8 @@ async function pendingQueue(conversationId) {
     .map((doc) => ({ ref: doc.ref, id: doc.id, ...doc.data() }))
     .filter((item) => item.status === "queued")
     .sort((left, right) => {
-      const leftTime = timestampMillis(left.queuedAt) || Date.parse(left.queuedAtIso || "") || 0;
-      const rightTime = timestampMillis(right.queuedAt) || Date.parse(right.queuedAtIso || "") || 0;
+      const leftTime = left.sourceOccurredAtMs || timestampMillis(left.queuedAt) || Date.parse(left.queuedAtIso || "") || 0;
+      const rightTime = right.sourceOccurredAtMs || timestampMillis(right.queuedAt) || Date.parse(right.queuedAtIso || "") || 0;
       return leftTime - rightTime || String(left.messageId).localeCompare(String(right.messageId));
     });
 }
@@ -261,7 +287,7 @@ async function ensureAgentSessionActive(conversationId, provider) {
   }, { merge: true });
 }
 
-async function queueAgentReply({ conversationId, conversation, inboundMessageId, result, provider }) {
+async function queueAgentReply({ conversationId, conversation, inboundMessageId, sourceOccurredAtMs, result, provider }) {
   if (!automaticReplySupported(provider)) {
     throw new Error(`Automatic customer-agent replies are not enabled for provider ${cleanText(provider, 40) || "unknown"}.`);
   }
@@ -320,6 +346,7 @@ async function queueAgentReply({ conversationId, conversation, inboundMessageId,
       text,
       conversationId,
       sourceInboundMessageId: inboundMessageId,
+      sourceOccurredAtMs,
       createdByUserId: "demac-customer-agent",
       createdByName: "Maya",
       createdAt: FieldValue.serverTimestamp(),
@@ -350,6 +377,7 @@ async function processLatestQueued(conversationId, leaseOwnerId) {
   const conversation = conversationSnapshot.data() || {};
   const inboundMessage = messageSnapshot.exists ? { id: messageSnapshot.id, ...messageSnapshot.data() } : {};
 
+  const sourceOccurredAtMs = selected.sourceOccurredAtMs ?? inboundOriginMs(inboundMessage);
   if (!shouldRunAgent(conversation)) {
     await selected.ref.set({
       status: "skipped_human",
@@ -373,11 +401,23 @@ async function processLatestQueued(conversationId, leaseOwnerId) {
     inboundMessage,
     provider: selected.provider || "wacli",
   });
-  const result = await customerAgentRuntime.runTurn({
-    rawBody,
-    apiKey: openAiApiKey.value(),
-    company: "DEMAC Professional Cooling Solutions",
-  });
+  let result;
+  try {
+    result = await customerAgentRuntime.runTurn({
+      rawBody,
+      sourceOccurredAtMs,
+      apiKey: openAiApiKey.value(),
+      company: "DEMAC Professional Cooling Solutions",
+    });
+  } catch (error) {
+    if (error?.code !== "stale_whatsapp_turn") throw error;
+    await selected.ref.set({
+      status: "skipped_policy",
+      discardReason: "whatsapp-reconnection",
+      completedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { processed: false, reason: "whatsapp-reconnection" };
+  }
 
   if (result.metadata?.ownershipChanged === true) {
     await selected.ref.set({
@@ -403,6 +443,7 @@ async function processLatestQueued(conversationId, leaseOwnerId) {
     conversationId,
     conversation,
     inboundMessageId: selected.messageId,
+    sourceOccurredAtMs,
     result,
     provider: selected.provider || "wacli",
   });
@@ -465,7 +506,12 @@ async function processQueueEvent({ messageId, message, reactivate = false }) {
   if (!automaticReplySupported(message.provider || "wacli")) {
     return { ignored: true, reason: "provider-not-enabled" };
   }
-  const queued = await enqueueInbound({ messageId, message, reactivate });
+  const sourceOccurredAtMs = inboundOriginMs(message);
+  const dispatchSnapshot = await reconnectDispatchRef(db).get();
+  if (!inboundAllowedAfterReconnect(dispatchSnapshot.data(), sourceOccurredAtMs)) {
+    return { ignored: true, reason: "whatsapp-reconnection" };
+  }
+  const queued = await enqueueInbound({ messageId, message, sourceOccurredAtMs, reactivate });
   if (!queued || queued.completed) return { ignored: true, reason: queued?.completed ? "already-completed" : "no-conversation" };
 
   const leaseOwnerId = `${queued.queueId}:${Date.now()}`;
@@ -599,3 +645,5 @@ module.exports.reactivateConversation = reactivateConversation;
 module.exports.semanticHandoffQueue = semanticHandoffQueue;
 module.exports.shouldRunAgent = shouldRunAgent;
 module.exports.whatsappMessageToRuntime = whatsappMessageToRuntime;
+module.exports.inboundOriginMs = inboundOriginMs;
+module.exports.inboundAllowedAfterReconnect = inboundAllowedAfterReconnect;

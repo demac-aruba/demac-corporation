@@ -42,7 +42,7 @@ exports.queueAppointmentConfirmation = onDocumentWritten(
     const order = { id: afterSnapshot.id, ...afterSnapshot.data() };
     const created = !beforeSnapshot?.exists;
     // Correlate observability with the canonical write, not a delivery-attempt ID.
-    const sourceVersionMs = afterSnapshot.updateTime?.toMillis();
+    const sourceVersionMs = afterSnapshot.updateTime?.toMillis() || Date.parse(event.time) || 0;
 
     // The Work Order write remains the single event boundary for customer
     // communication and internal Van schedule changes. Ad-hoc support is a SUPPORT
@@ -118,8 +118,9 @@ exports.sendDailyAppointmentReminders = onSchedule(
     memory: "256MiB",
     timeoutSeconds: 300,
   },
-  async () => {
-    const runDate = dateKeyInTimeZone();
+  async (event) => {
+    const scheduledTime = new Date(event.scheduleTime);
+    const runDate = dateKeyInTimeZone(scheduledTime);
     const targetDate = await operatingCalendar.nextOpenDate(runDate, REMINDER_SEARCH_DAYS);
 
     if (!targetDate) {
@@ -160,6 +161,7 @@ exports.sendDailyAppointmentReminders = onSchedule(
         const result = await notificationService.queueReminderForOrder({
           order,
           eventId: `scheduled-${targetDate}`,
+          sourceOccurredAtMs: scheduledTime.getTime(),
           reason: "daily-next-business-day-reminder",
           targetDate,
           manual: false,

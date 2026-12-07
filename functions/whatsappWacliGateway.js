@@ -1,3 +1,5 @@
+const { UNCERTAIN_DELIVERY, reconnectDispatchRef, dispatchEnabled, suppressionReason,
+  discardedByDispatch, discardClaim } = require('./whatsappReconnectDispatch');
 const { currentBundlePart, bundleAcknowledgement, bundleFailure, dependencyReady } = require('./whatsappReferenceBundle');
 const crypto = require("node:crypto");
 const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestore");
@@ -564,7 +566,32 @@ exports.wacliMediaIngest = onRequest(
   },
 );
 
-async function claimOutboundCommand(bridgeId) {
+function outboundLockRef(record) {
+  const to = String(record.to || record.phone || record.recipient || '').trim();
+  return db.collection('whatsappOutboundDispatchLocks').doc(crypto.createHash('sha256').update(to).digest('hex'));
+}
+
+async function authorizeOutboundSend({ bridgeId, queueId, claimToken, dispatchGeneration, dispatchProtocol }) {
+  if (dispatchProtocol !== 1 || typeof queueId !== 'string' || !queueId || queueId.includes('/')
+    || typeof claimToken !== 'string' || !claimToken) throw httpError(400, 'Valid dispatch claim required.');
+  const ref = db.collection('whatsappOutboundQueue').doc(queueId);
+  return db.runTransaction(async tx => {
+    const [gate, snap] = await tx.getAll(reconnectDispatchRef(db), ref);
+    const policy = gate.data();
+    const row = snap.data();
+    if (!dispatchEnabled(policy, dispatchProtocol) || (policy?.generation ?? null) !== dispatchGeneration
+      || !row || row.provider !== 'wacli' || row.status !== 'processing' || row.claimToken !== claimToken
+      || row.claimedBy !== bridgeId || row.dispatchProtocol !== 1 || row.dispatchGeneration !== dispatchGeneration
+      || row.sendAuthorizedClaimToken || timestampMillis(row.leaseUntil) <= Date.now()
+      || suppressionReason(snap, policy)) return false;
+    // Non-repeatable permit: a lost success response sacrifices the one send
+    // rather than risking a second provider submission after a crash.
+    tx.set(ref, { sendAuthorizedClaimToken: claimToken, sendAuthorizedAt: FieldValue.serverTimestamp() }, { merge: true });
+    return true;
+  });
+}
+
+async function claimOutboundCommand(bridgeId, dispatchProtocol) {
   const now = Date.now();
   let projectForPoll;
   const resolveReferenceProject = () => projectForPoll ||= referenceMediaProjectId().catch(() => {
@@ -577,16 +604,23 @@ async function claimOutboundCommand(bridgeId) {
   const query = db.collection("whatsappOutboundQueue")
     .where("status", "in", ["queued", "processing"]).limit(50);
   let cursor = null;
+  let policy;
+  let suppressed = 0;
+  const discarded = Symbol('discarded');
   // A page can contain only jobs waiting for a predecessor in a later page.
   // Scan past blocked pages so ordering dependencies cannot starve their own root.
   while (true) {
     const snapshot = await (cursor ? query.startAfter(cursor) : query).get();
     if (!snapshot.docs.length) return null;
+    if (!cursor) {
+      policy = (await reconnectDispatchRef(db).get()).data();
+      if (!dispatchEnabled(policy, dispatchProtocol)) return null;
+    }
     const candidates = snapshot.docs
       .filter((doc) => String(doc.data()?.provider || "") === "wacli")
       .filter((doc) => {
         const data = doc.data() || {};
-        return data.status === "queued" || timestampMillis(data.leaseUntil) <= now;
+        return data.status === "queued" || timestampMillis(data.leaseUntil) <= now || suppressionReason(doc, policy, now);
       })
       .sort((left, right) => {
         const delta = timestampMillis(left.data()?.createdAt) - timestampMillis(right.data()?.createdAt);
@@ -595,17 +629,25 @@ async function claimOutboundCommand(bridgeId) {
 
     for (const candidate of candidates) {
       const command = await db.runTransaction(async (transaction) => {
-        const currentSnapshot = await transaction.get(candidate.ref);
+        const [gate, currentSnapshot] = await transaction.getAll(reconnectDispatchRef(db), candidate.ref);
+        const currentPolicy = gate.data();
+        if (!dispatchEnabled(currentPolicy, dispatchProtocol)) return null;
         if (!currentSnapshot.exists) return null;
         const current = currentSnapshot.data() || {};
         if (current.provider !== "wacli") return null;
         if (!["queued", "processing"].includes(current.status || "queued")) return null;
+        const dispatchRef = outboundLockRef(current);
+        const cause = suppressionReason(currentSnapshot, currentPolicy);
+        if (cause) {
+          const lock = await transaction.get(dispatchRef);
+          discardClaim(transaction, currentSnapshot, dispatchRef, lock, cause, FieldValue.serverTimestamp());
+          return discarded;
+        }
         if (current.status === "processing" && timestampMillis(current.leaseUntil) > Date.now()) return null;
 
         if (Date.parse(current.retryAfterIso || '') > Date.now()) return null;
         if (!await dependencyReady({ transaction, db, record: current })) return null;
         const to = String(current.to || current.phone || current.recipient || "").trim();
-        const dispatchRef = db.collection('whatsappOutboundDispatchLocks').doc(crypto.createHash('sha256').update(to).digest('hex'));
         const dispatch = await transaction.get(dispatchRef);
         if (dispatch.exists && dispatch.data().activeQueueId && dispatch.data().activeQueueId !== candidate.id) {
           const ownerId = String(dispatch.data().activeQueueId);
@@ -645,6 +687,9 @@ async function claimOutboundCommand(bridgeId) {
         transaction.set(candidate.ref, {
           status: "processing",
           claimToken,
+          ...(dispatchProtocol === 1 ? {
+            dispatchProtocol: 1, dispatchGeneration: currentPolicy?.generation ?? null, sendAuthorizedClaimToken: null,
+          } : {}),
           claimedBy: bridgeId || "demac-wacli-bridge",
           claimedAt: FieldValue.serverTimestamp(),
           processingStartedAt: current.processingStartedAt || FieldValue.serverTimestamp(),
@@ -656,12 +701,17 @@ async function claimOutboundCommand(bridgeId) {
         return {
           queueId: candidate.id,
           claimToken,
+          ...(dispatchProtocol === 1 ? { dispatchGeneration: currentPolicy?.generation ?? null } : {}),
           to,
           text,
           media,
         };
       });
-      if (command) return command;
+      if (command === discarded) {
+        // Each terminal write removes that row from the query. A long outage
+        // is drained over bounded polls, without skipping hidden later pages.
+        if (++suppressed >= 20) return null;
+      } else if (command) return command;
     }
     if (snapshot.docs.length < 50) return null;
     cursor = snapshot.docs[snapshot.docs.length - 1];
@@ -720,13 +770,21 @@ exports.wacliOutboundPoll = onRequest(
     }
     try {
       const bridgeId = String(request.body?.bridgeId || "demac-wacli-bridge").trim().slice(0, 120);
-      const command = await claimOutboundCommand(bridgeId);
+      const dispatchProtocol = request.body?.dispatchProtocol;
+      if (request.body?.action === 'authorizeSend') {
+        const authorized = await authorizeOutboundSend({ ...request.body, bridgeId, dispatchProtocol });
+        response.status(200).json({ ok: true, authorized });
+        return;
+      }
+      if (request.body?.action) throw httpError(400, 'Unsupported outbound action.');
+      const command = await claimOutboundCommand(bridgeId, dispatchProtocol);
       observeOutboundPoll(true);
       response.status(200).json({ ok: true, command });
     } catch (error) {
       observeOutboundPoll(false);
-      logger.error("Could not poll wacli outbound queue.", error);
-      response.status(500).json({ error: "Outbound poll failed" });
+      const status = error?.statusCode || 500;
+      if (status >= 500) logger.error("Could not poll wacli outbound queue.", error);
+      response.status(status).json({ error: "Outbound poll failed" });
     }
   },
 );
@@ -772,15 +830,31 @@ exports.wacliOutboundAck = onRequest(
           ackResult = { alreadyAcknowledged: true, messageId: current.messageId || reportedMessageId || queueId };
           return;
         }
+        if (discardedByDispatch(current) && current.suppressedClaimToken === claimToken) {
+          transaction.set(queueRef, {
+            lastAcknowledgedClaimToken: claimToken, lastAcknowledgedSent: sent,
+            lateTransportAck: { sent, messageId: sent ? reportedMessageId || null : null, at: FieldValue.serverTimestamp() },
+          }, { merge: true });
+          ackResult = { suppressed: true, sent };
+          return;
+        }
         if (current.status !== "processing" || current.claimToken !== claimToken) {
           throw httpError(409, "Outbound queue claim is no longer active.");
         }
 
+        if (sent && current.dispatchProtocol === 1 && current.sendAuthorizedClaimToken !== claimToken) {
+          throw httpError(409, 'Claim was never authorized for delivery.');
+        }
         const bundlePart = currentBundlePart(current);
-        const recipient = String(current.to || current.phone || current.recipient || '').trim();
-        const dispatchRef = db.collection('whatsappOutboundDispatchLocks').doc(crypto.createHash('sha256').update(recipient).digest('hex'));
+        const dispatchRef = outboundLockRef(current);
         const dispatch = await transaction.get(dispatchRef);
         if (bundlePart && dispatch?.data()?.activeQueueId !== queueId) throw httpError(409, 'Reference delivery ownership changed.');
+        if (!sent && current.dispatchProtocol === 1 && (current.sendAuthorizedClaimToken === claimToken || request.body?.outcomeUnknown === true)) {
+          discardClaim(transaction, queueSnapshot, dispatchRef, dispatch, UNCERTAIN_DELIVERY, FieldValue.serverTimestamp());
+          transaction.set(queueRef, { lastAcknowledgedClaimToken: claimToken, lastAcknowledgedSent: false }, { merge: true });
+          ackResult = { suppressed: true, sent: false };
+          return;
+        }
         if (!sent) {
           const failure = bundleFailure(current);
           transaction.set(queueRef, {

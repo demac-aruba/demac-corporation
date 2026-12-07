@@ -9,6 +9,60 @@ EXPECTED_MEDIA="${EXPECTED_BASE}/wacliMediaIngest"
 EXPECTED_POLL="${EXPECTED_BASE}/wacliOutboundPoll"
 EXPECTED_STORE='/var/lib/demac-wacli-test'
 
+if [[ "${1:-}" == '--verify-artifact' ]]; then
+  STAGED="${2:?provide a compiled bridge}"
+fi
+# esbuild emits double quotes and may rename imported path bindings.
+# Normalize only equivalent JS spelling for the checks inherited from the single-file deploy.
+test -s "$STAGED"
+artifact_view="$(mktemp)"
+trap 'rm -f "$artifact_view"' EXIT
+sed -E "s/\"/'/g; s/^var /const /; s/path[0-9]+\.join/path.join/g" "$STAGED" > "$artifact_view"
+node --check "$STAGED"
+
+for retired in \
+  "url.pathname === '/v1/send'" \
+  "url.pathname === '/v1/media'" \
+  'WACLI_BRIDGE_URL' \
+  'X-Demac-Bridge-Signature' \
+  'BRIDGE_SIGNING_KEY' \
+  'wacliMediaUploadTicketV2'; do
+  if grep -Fq "$retired" "$artifact_view"; then
+    echo "ERROR: staged bridge still contains retired connector surface: $retired" >&2
+    exit 1
+  fi
+done
+
+for required in \
+  "const FIREBASE_FUNCTIONS_BASE = '${EXPECTED_BASE}';" \
+  '`${FIREBASE_FUNCTIONS_BASE}/wacliWebhook`' \
+  '`${FIREBASE_FUNCTIONS_BASE}/wacliMediaIngest`' \
+  '`${FIREBASE_FUNCTIONS_BASE}/wacliOutboundPoll`' \
+  '`${FIREBASE_FUNCTIONS_BASE}/wacliOutboundAck`' \
+  "connectorMode: 'outbound-only-v1'" \
+  "const WACLI_STORE_DIR = String(process.env.WACLI_STORE_DIR || '/var/lib/demac-wacli-test').trim()" \
+  "const DEAD_LETTER_DIR = path.join(STATE_DIR, 'webhook-dead-letter');" \
+  'pendingDeadLetterEvents: await pendingDeadLetterCount()' \
+  'operator-reconnect-enrolled-v1' \
+  'wacliReconnectBridge' \
+  "if (media.kind === 'voice')"; do
+  if ! grep -Fq "$required" "$artifact_view"; then
+    echo "ERROR: staged bridge is missing required outbound-only component: $required" >&2
+    exit 1
+  fi
+done
+
+if ! grep -Fq 'Authorization: `Bearer ${BRIDGE_TOKEN}`' "$STAGED"; then
+  echo 'ERROR: staged bridge is missing the standard Bearer boundary.' >&2
+  exit 1
+fi
+
+if grep -Eq "import\(['\"]\./reconnect-session\.mjs" "$STAGED"; then
+  echo 'ERROR: reconnect adapter must be included in the standalone bridge.' >&2
+  exit 1
+fi
+if [[ "${1:-}" == '--verify-artifact' ]]; then exit 0; fi
+
 echo '=== DEMAC OUTBOUND-ONLY WACLI CONNECTOR DEPLOY ==='
 printf 'time_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -26,44 +80,6 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   exit 1
 fi
 printf 'ffmpeg_version='; ffmpeg -version 2>/dev/null | head -n 1
-
-test -s "$STAGED"
-node --check "$STAGED"
-
-for retired in \
-  "url.pathname === '/v1/send'" \
-  "url.pathname === '/v1/media'" \
-  'WACLI_BRIDGE_URL' \
-  'X-Demac-Bridge-Signature' \
-  'BRIDGE_SIGNING_KEY' \
-  'wacliMediaUploadTicketV2'; do
-  if grep -Fq "$retired" "$STAGED"; then
-    echo "ERROR: staged bridge still contains retired connector surface: $retired" >&2
-    exit 1
-  fi
-done
-
-for required in \
-  "const FIREBASE_FUNCTIONS_BASE = '${EXPECTED_BASE}';" \
-  '`${FIREBASE_FUNCTIONS_BASE}/wacliWebhook`' \
-  '`${FIREBASE_FUNCTIONS_BASE}/wacliMediaIngest`' \
-  '`${FIREBASE_FUNCTIONS_BASE}/wacliOutboundPoll`' \
-  '`${FIREBASE_FUNCTIONS_BASE}/wacliOutboundAck`' \
-  "connectorMode: 'outbound-only-v1'" \
-  "const WACLI_STORE_DIR = String(process.env.WACLI_STORE_DIR || '/var/lib/demac-wacli-test').trim()" \
-  "const DEAD_LETTER_DIR = path.join(STATE_DIR, 'webhook-dead-letter');" \
-  'pendingDeadLetterEvents: await pendingDeadLetterCount()' \
-  "if (media.kind === 'voice')"; do
-  if ! grep -Fq "$required" "$STAGED"; then
-    echo "ERROR: staged bridge is missing required outbound-only component: $required" >&2
-    exit 1
-  fi
-done
-
-if ! grep -Fq 'Authorization: `Bearer ${BRIDGE_TOKEN}`' "$STAGED"; then
-  echo 'ERROR: staged bridge is missing the standard Bearer boundary.' >&2
-  exit 1
-fi
 
 echo 'staged_bridge_sha256='"$(sha256sum "$STAGED" | awk '{print $1}')"
 sudo -n /usr/local/sbin/demac-deploy-bridge

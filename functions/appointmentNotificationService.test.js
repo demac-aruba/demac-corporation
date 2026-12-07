@@ -176,3 +176,24 @@ test("recipient resolution deduplicates the same WhatsApp number", () => {
   }, { id: "client-1" }, "reminder");
   assert.deepEqual(recipients.map((item) => item.id), ["a"]);
 });
+
+test('a delayed confirmation retains its original change while a new manual reminder on the same booking is eligible', async () => {
+  const { suppressionReason, BEFORE_RECONNECTION } = require('./whatsappReconnectDispatch');
+  const cutoff = Date.parse('2026-12-07T09:00:00-04:00');
+  const eventTime = cutoff - 1000;
+  const deliveryTime = cutoff + 1000;
+  const order = { id: 'old-booking', clientId: 'client', status: 'Confirmada', date: '2026-12-09', time: '08:30',
+    notificationRecipients: [{ id: 'person', whatsapp: '+2975600000', sendConfirmation: true, sendReminder: true }] };
+  const db = new ReferenceDb({ 'clients/client': { name: 'Customer' }, 'workOrders/old-booking': order,
+    'businessSettings/whatsapp': { transactionalProvider: 'wacli' } });
+  const service = createAppointmentNotificationService({ db });
+  const late = await service.queueConfirmationForOrder({ order, eventId: 'original-edit', sourceVersionMs: eventTime, reason: 'created' });
+  const fresh = await service.queueReminderForOrder({ order, eventId: 'new-manual-request', manual: true,
+    sourceOccurredAtMs: deliveryTime, reason: 'manual-office-reminder' });
+  const control = { effectiveFrom: cutoff };
+  for (const [result, source, reason] of [[late, eventTime, BEFORE_RECONNECTION], [fresh, deliveryTime, null]]) {
+    const row = db.records.get('whatsappOutboundQueue/' + result.notifications[0].queueId);
+    assert.equal(row.sourceOccurredAtMs, source);
+    assert.equal(suppressionReason({ createTime: deliveryTime, data: () => ({ ...row, createdAt: deliveryTime }) }, control), reason);
+  }
+});

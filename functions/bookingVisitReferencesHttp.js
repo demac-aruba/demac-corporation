@@ -130,7 +130,7 @@ async function cleanupReferenceUploads({ db, bucket, now = new Date() }) {
 }
 exports.cleanupBookingReferenceUploads = onSchedule({ schedule: 'every 60 minutes', region: 'us-central1', timeoutSeconds: 120 }, () => cleanupReferenceUploads({ db: getFirestore(), bucket: getStorage().bucket() }));
 
-async function notifyReferenceUpdate({ db, before, after, appointmentId, now = new Date() }) {
+async function notifyReferenceUpdate({ db, before, after, appointmentId, now = new Date(), sourceOccurredAtMs = now.getTime() }) {
   if (!before || Number(before.visitReferences?.version || 0) === Number(after?.visitReferences?.version || 0)) return;
   const dayNow = arubaDateParts(now);
   if (after.date !== dayNow.date || dayNow.time < '08:00' || after.backdated === true || after.bookingMode === 'backdated' || after.status !== 'confirmed') return;
@@ -141,13 +141,13 @@ async function notifyReferenceUpdate({ db, before, after, appointmentId, now = n
     const orders = collapseContiguousSupportOrders(day.workOrders.filter(order => order.vanId === van.id).sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id)));
     for (const [index, order] of orders.entries()) {
       if (order.appointmentId !== appointmentId || !activeWorkOrder(order)) continue;
-      const result = await schedules.queueWorkOrder({ dateKey: after.date, van, order, day, sequence: index + 1,
+      const result = await schedules.queueWorkOrder({ dateKey: after.date, van, order, day, sequence: index + 1, sourceOccurredAtMs,
         deliveryKey: `references-${after.visitReferences.version}`, reason: 'visit-references-updated' });
       if (!result.queued) logger.warn('Booking reference update could not be queued.', { appointmentId, vanId: van.id, reason: result.reason });
     }
   }
 }
-exports.notifyBookingReferenceUpdate = onDocumentUpdated({ document: 'appointments/{appointmentId}', region: 'us-central1', timeoutSeconds: 120, retry: true }, event => notifyReferenceUpdate({ db: getFirestore(), before: event.data?.before.data(), after: event.data?.after.data(), appointmentId: event.params.appointmentId }));
+exports.notifyBookingReferenceUpdate = onDocumentUpdated({ document: 'appointments/{appointmentId}', region: 'us-central1', timeoutSeconds: 120, retry: true }, event => notifyReferenceUpdate({ db: getFirestore(), before: event.data?.before.data(), after: event.data?.after.data(), appointmentId: event.params.appointmentId, sourceOccurredAtMs: event.data?.after.updateTime?.toMillis() || Date.parse(event.time) || 0 }));
 module.exports.createReferenceHttpHandler = createReferenceHttpHandler;
 module.exports.cleanupReferenceUploads = cleanupReferenceUploads;
 module.exports.notifyReferenceUpdate = notifyReferenceUpdate;

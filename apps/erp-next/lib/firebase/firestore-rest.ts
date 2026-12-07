@@ -125,13 +125,14 @@ export async function getFirestoreDocument<T extends { id: string }>(collectionP
 /** Application batch bound; Firestore Rules still enforce their own access-call limits. */
 export const FIRESTORE_BATCH_GET_LIMIT = 20;
 
-/** Exact document reads with the current user's token and normal Firestore Rules. */
-export async function batchGetFirestoreDocuments<T extends { id: string }>(
-  collectionPath: string, ids: string[], options: { fieldPaths?: string[]; signal?: AbortSignal } = {},
-): Promise<Record<string, T | null>> {
+type BatchReadOptions = { fieldPaths?: string[]; signal?: AbortSignal };
+
+async function readDocumentBatch<T extends { id: string }>(
+  collectionPath: string, ids: string[], options: BatchReadOptions = {},
+) {
   const result: Record<string, T | null> = Object.create(null);
   const unique = [...new Set(ids)];
-  if (!unique.length) return result;
+  if (!unique.length) return { documents: result, readTimeMs: 0 };
   const segments = collectionPath.split('/');
   if (unique.length > FIRESTORE_BATCH_GET_LIMIT || segments.length % 2 !== 1
     || [...segments, ...unique].some((part) => !part || part === '.' || part === '..' || part.includes('/'))) {
@@ -150,15 +151,33 @@ export async function batchGetFirestoreDocuments<T extends { id: string }>(
   if (!response.ok) throw new Error(await readError(response, 'Unable to load document batch.'));
   const rows: unknown = await response.json();
   if (!Array.isArray(rows)) throw new Error('Invalid document batch response.');
+  let readTimeMs = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object' || (!!row.found === !!row.missing)) throw new Error('Invalid document batch result.');
     const name = row.found?.name ?? row.missing;
     const id = requested.get(name);
     if (id === undefined || Object.hasOwn(result, id)) throw new Error('Unexpected document batch identity.');
+    if (typeof row.readTime === 'string') readTimeMs = Date.parse(row.readTime);
     result[id] = row.found ? { ...decodeFirestoreFields(row.found.fields ?? {}), id } as T : null;
   }
   // An omitted response is unknown, never a confirmed missing document.
-  return result;
+  return { documents: result, readTimeMs };
+}
+
+/** Exact document reads with the current user's token and normal Firestore Rules. */
+export async function batchGetFirestoreDocuments<T extends { id: string }>(
+  collectionPath: string, ids: string[], options: BatchReadOptions = {},
+): Promise<Record<string, T | null>> {
+  return (await readDocumentBatch<T>(collectionPath, ids, options)).documents;
+}
+
+/** Reads the document's Firestore read time independently of the browser clock. */
+export async function getFirestoreDocumentReadTime(collectionPath: string, id: string): Promise<number> {
+  const { documents, readTimeMs } = await readDocumentBatch(collectionPath, [id], { fieldPaths: ['id'] });
+  if (!documents[id] || !Number.isFinite(readTimeMs) || readTimeMs <= 0) {
+    throw new Error('Could not confirm the server time for this document.');
+  }
+  return readTimeMs;
 }
 
 export async function listFirestoreCollection<T extends { id: string }>(collectionPath: string, pageSize = 250): Promise<T[]> {

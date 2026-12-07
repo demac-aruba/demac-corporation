@@ -43,7 +43,7 @@ async function canonicalAssigneeContact(task) {
   };
 }
 
-async function queueAssignmentNotification(task) {
+async function queueAssignmentNotification(task, sourceOccurredAtMs = Date.now()) {
   if (!task?.id) return { queued: false, reason: 'missing-task-id' };
   if (!(await taskTrackerBackendEnabled())) return { queued: false, reason: 'backend-disabled' };
 
@@ -65,6 +65,7 @@ async function queueAssignmentNotification(task) {
     created = true;
     transaction.create(queueRef, {
       id: queueId,
+      sourceOccurredAtMs,
       provider: 'wacli',
       status: 'queued',
       type: 'text',
@@ -109,7 +110,7 @@ exports.notifyTaskAssigneeOnCreate = onDocumentCreated(
     if (!snapshot) return;
     const task = { id: snapshot.id, ...snapshot.data() };
     try {
-      const result = await queueAssignmentNotification(task);
+      const result = await queueAssignmentNotification(task, snapshot.createTime?.toMillis() || Date.parse(event.time) || 0);
       if (!result.queued && result.reason !== 'already-queued' && result.reason !== 'backend-disabled') {
         logger.warn('Task assignment WhatsApp was not queued.', { taskId: task.id, reason: result.reason });
       }

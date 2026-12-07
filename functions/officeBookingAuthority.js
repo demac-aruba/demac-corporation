@@ -791,6 +791,7 @@ function createOfficeBookingApi({
   }
 
   async function sendAppointmentReminder(data = {}, identity = {}) {
+    const sourceOccurredAtMs = Date.now();
     const requestId = officeRequestId(data.requestId);
     const { appointmentId, primary } = await appointmentWorkOrderDocs(data.appointmentId);
     const order = { id: primary.id, ...primary.data() };
@@ -827,6 +828,7 @@ function createOfficeBookingApi({
 
     const result = await notifications.queueReminderForOrder({
       order,
+      sourceOccurredAtMs,
       eventId: `manual-${requestId}`,
       reason: "manual-office-reminder",
       targetDate: order.date,
