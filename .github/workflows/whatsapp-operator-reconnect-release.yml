@@ -1,13 +1,26 @@
-name: Release WhatsApp operator reconnect endpoints
+name: Release WhatsApp operator reconnection
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/whatsapp-operator-reconnect-release.yml'
+      - 'scripts/whatsapp-reconnect-*'
+      - 'ops/digitalocean/install-erp-reconnect.sh'
+      - 'ops/digitalocean/stage-erp-reconnect.sh'
+      - 'ops/digitalocean/test/**'
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'Verify, stage the full approved release, or deploy only the two controls'
+        type: choice
+        options: [controls, preflight, full]
+        default: controls
+        required: true
       expected_sha:
         description: 'Full reviewed main commit SHA'
         required: true
         type: string
       confirmation:
-        description: 'Enter RELEASE_WHATSAPP_RECONNECT to deploy the two control endpoints'
+        description: 'Enter RELEASE_WHATSAPP_RECONNECT for this production operation'
         required: true
         type: string
 
@@ -15,23 +28,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: wacli-connector-production
+  group: ${{ github.event_name == 'pull_request' && format('reconnect-pr-{0}', github.event.number) || 'wacli-connector-production' }}
   cancel-in-progress: false
 
 jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate release helpers with isolated fixtures
+        run: |
+          npm ci --prefix functions --no-audit --no-fund
+          bash -n ops/digitalocean/stage-erp-reconnect.sh
+          bash -n ops/digitalocean/install-erp-reconnect.sh
+          node --test scripts/whatsapp-reconnect-*.test.cjs ops/digitalocean/test/*.test.mjs
+          npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
+          bash ops/digitalocean/run/task.sh --verify-artifact "$RUNNER_TEMP/server-v2.mjs"
   release:
-    if: github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && inputs.confirmation == 'RELEASE_WHATSAPP_RECONNECT'
+    needs: validation
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && inputs.confirmation == 'RELEASE_WHATSAPP_RECONNECT'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 40
+    timeout-minutes: 240
     env:
       PROJECT: demac-corporation
       REGION: us-central1
-      EXPECTED_ACCOUNT: ${{ vars.WACLI_EXPECTED_ACCOUNT }}
+      EXPECTED_ACCOUNT: ${{ vars.WACLI_EXPECTED_ACCOUNT || '2975642625' }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -40,7 +75,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{8,15}$ ]] || { echo "::error::Set WACLI_EXPECTED_ACCOUNT to the corporate phone number in international digits."; exit 1; }
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]] || { echo 'Reviewed main revision advanced.' >&2; exit 1; }
+          [[ "$EXPECTED_ACCOUNT" == '2975642625' ]] || { echo 'Configured account differs from the approved corporate cutover.' >&2; exit 1; }
           npm ci --prefix functions --no-audit --no-fund
           node --test functions/whatsappReconnectControl.test.js functions/whatsappReconnectDispatch.test.js
           src="$RUNNER_TEMP/reconnect-functions"
@@ -56,11 +92,29 @@ jobs:
           assert.deepEqual(Object.keys(endpoints).sort(), ['wacliReconnectBridge', 'whatsappReconnectOperator']);
           for (const handler of Object.values(endpoints)) assert.equal(typeof handler, 'function');
           JS
+      - name: Check existing DigitalOcean runtime without restarting it
+        if: inputs.scope != 'controls'
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        run: bash ops/digitalocean/stage-erp-reconnect.sh inspect
       - uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Inspect existing source and runtime prerequisites
+        if: inputs.scope != 'controls'
+        run: |
+          node scripts/whatsapp-reconnect-secrets.cjs preflight
+          node scripts/whatsapp-reconnect-source-release.cjs preflight
+      - name: Prepare the scoped encryption key
+        if: inputs.scope == 'full'
+        run: node scripts/whatsapp-reconnect-secrets.cjs prepare
+      - name: Publish and verify existing functions without queue or business data operations
+        if: inputs.scope == 'full'
+        run: node scripts/whatsapp-reconnect-source-release.cjs deploy
       - name: Release only the operator and bridge controls
+        if: inputs.scope != 'preflight'
         shell: bash
         run: |
           set -euo pipefail
@@ -91,3 +145,19 @@ jobs:
             --request OPTIONS "https://$REGION-$PROJECT.cloudfunctions.net/whatsappReconnectOperator" \
             --header 'Origin: https://demac-aruba.com' --header 'Access-Control-Request-Method: POST')"
           [[ "$http" == 204 ]]
+      - name: Stage verified candidate for the one-time local host handoff
+        if: inputs.scope == 'full'
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        run: |
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$RUNNER_TEMP/server-v2.mjs"
+          bash ops/digitalocean/stage-erp-reconnect.sh stage "$RUNNER_TEMP/server-v2.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.scope != 'controls'
+        with:
+          name: whatsapp-reconnect-release-summary
+          path: ${{ runner.temp }}/whatsapp-reconnect-source/summary.json
+          if-no-files-found: ignore
+          retention-days: 30
