@@ -7,6 +7,7 @@ const {
   orderBlocksCapacity,
   orderSlotCount,
   propertyZone,
+  rescheduleRouteWarning,
   routeCompatibility,
   vanCanReceiveAppointments,
 } = require("./bookingSchedulingPrimitives");
@@ -178,6 +179,14 @@ function internalSlotKey(date, vanId, slot) {
   return `${date}|${vanId}|${slot}`;
 }
 
+function routeVisit(order, property, routeConfig) {
+  return {
+    id: order.id,
+    time: normalizeOrderTime(order.time),
+    zoneInfo: propertyZone(property, `${order.zone ?? ""} ${order.address ?? ""}`, routeConfig),
+  };
+}
+
 function candidateAvailability({ date, time, allocation, van, assignment, data, routeConfig, candidateZone, manualOperationalMove = false }) {
   if (manualOperationalMove) {
     if (!vanCanReceiveOperationalMove(van, assignment)) return null;
@@ -200,20 +209,17 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
         : orderBlocksCapacity(order);
     })
     .map((order) => ({
-      ...order,
-      time: normalizeOrderTime(order.time),
+      ...routeVisit(order, data.properties.find((property) => property.id === order.propertyId), routeConfig),
       capacityInterval: workOrderCapacityInterval(order, data.services, halfDay),
-      zoneInfo: propertyZone(
-        data.properties.find((property) => property.id === order.propertyId),
-        `${order.zone ?? ""} ${order.address ?? ""}`,
-        routeConfig,
-      ),
     }));
 
   if (sameVanOrders.some((order) => intervalsOverlap(requestedInterval, order.capacityInterval))) return null;
 
   let routeScore = 0;
   let routeReason = manualOperationalMove ? "manual-operational-move" : "explicit-office-target";
+  const routeWarning = routeConfig?.warnOnDistantRoute
+    ? rescheduleRouteWarning(candidateZone, sameVanOrders, time, routeConfig.maximumAnchorDistance)
+    : null;
   if (!manualOperationalMove && routePolicy(routeConfig) === ROUTE_POLICIES.ENFORCED) {
     const office = routeConfig.zones.find((zone) => zone.id === routeConfig.officeZoneId);
     const compatibility = routeCompatibility({
@@ -242,6 +248,7 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
     fullDay: allocation.fullDay,
     routeScore,
     routeReason,
+    ...(routeWarning ? { routeWarning } : {}),
   };
 }
 
@@ -257,6 +264,7 @@ module.exports = {
   intervalsOverlap,
   normalizeOrderTime,
   routePolicy,
+  routeVisit,
   vanCanReceiveOperationalMove,
   workOrderBlocksOperationalMoveCapacity,
   workOrderCapacityInterval,

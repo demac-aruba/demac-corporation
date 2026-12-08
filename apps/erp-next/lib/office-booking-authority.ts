@@ -86,6 +86,7 @@ export type OfficeBookingOption = {
     endTime?: string;
     capacityEndTime?: string;
     role?: 'primary' | 'support';
+    routeWarning?: { fromZone: string; toZone: string; fromTime: string };
   }>;
 };
 
@@ -95,7 +96,7 @@ export type OfficeAvailabilityResult = {
   offer: { id: string; version: number; status: string; expiresAt?: string } | null;
   options: OfficeBookingOption[];
   reason?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> & { internalBlockedSlots?: Array<{ vanId: string; time: string }> };
 };
 
 export type OfficeAppointmentAttribution = {
@@ -279,7 +280,7 @@ export type OfficeContactChanges = Partial<Pick<OfficeContactRecord,
 type ApiError = { error?: { code?: string; message?: string; details?: Record<string, unknown> } };
 
 export class OfficeBookingRequestError extends Error {
-  constructor(message: string, readonly outcomeUnknown: boolean, readonly code?: string) { super(message); }
+  constructor(message: string, readonly outcomeUnknown: boolean, readonly code?: string, readonly reason?: string) { super(message); }
 }
 
 /** Transport/server failures can occur after commit; retry the identical request. */
@@ -348,6 +349,7 @@ export async function callOfficeBookingAuthority<T>(
         `${payload.error?.message ?? 'The appointment operation could not be completed.'}${code}${apiErrorDetail(payload)}`,
         response.status >= 500 || response.status === 408,
         payload.error?.code,
+        typeof payload.error?.details?.reason === 'string' ? payload.error.details.reason : undefined,
       );
     }
     return payload;
@@ -721,6 +723,7 @@ export async function rescheduleOfficeAppointment(input: {
   reason: string;
   note?: string;
   changeKind?: OfficeLifecycleChangeKind;
+  routeWarningAcknowledged?: true;
 }) {
   return callOfficeBookingAuthority<OfficeLifecycleResult>('reschedule_appointment', input, 12_000);
 }
