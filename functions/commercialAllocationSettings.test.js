@@ -137,3 +137,62 @@ test('issuing a free invoice with an approved nonzero cost preserves its interna
   assert.equal(form.snapshot,null);
   assert.equal(form.invoice.lines[0].frozenLine.equipmentCostCents,400000);
 });
+
+test('Finance preserves an explicit operations rate throughout item registration, partial capture and future price changes', async () => {
+  const w = setup();
+  const item = {catalogItemId:'split'};
+  const v1 = await w.save(item, policy);
+  assert.equal(v1.policy.operationsBps, undefined);
+  const v2 = await w.save(item, {...policy,operationsBps:1500}, 1);
+  assert.equal(v2.policy.operationsBps,1500);
+  assert.equal((await w.query('get_allocation_policy', item)).policy.operationsBps,1500);
+  const invoice = await w.issue();
+  const pending = await w.query('get_invoice_allocation',{invoiceId:invoice.id});
+  const split = pending.invoice.lines[0].frozenLine;
+  assert.equal(split.operationsBps,1500);
+  await assert.rejects(w.save(item, policy, 2), {code:'failed-precondition'});
+  await assert.rejects(w.save(item, {...policy,operationsBps:8000}, 2), {code:'invalid-argument'});
+  await w.save(item, {...policy,operationsBps:0},2,later);
+  const install = {lineId:'line-2',taxBps:700,profitBps:2200,marketingBps:1200,operationsBps:1200,
+    equipmentCostCents:0,materialsCostCents:100000,consumablesCostCents:0};
+  const freeze = firstLine => w.invoke('freeze_invoice_allocation',{invoiceId:invoice.id,reason,lines:[firstLine,install]},later);
+  const missing = {...split};
+  delete missing.operationsBps;
+  await assert.rejects(freeze(missing), {code:'failed-precondition'});
+  await assert.rejects(freeze({...split,operationsBps:0}), {code:'failed-precondition'});
+  const {snapshot} = await freeze(split);
+  assert.equal(snapshot.version,2);
+  assert.deepEqual(snapshot.lines.map(l => l.operationsBps),[1500,1200]);
+  assert.equal((await w.query('get_allocation_policy', item)).policy.operationsBps,0);
+  assert.equal(JSON.stringify(invoice).includes('operationsBps'), false);
+});
+
+test('only an explicit residual catalog decision clears a target; zero remains a distinct historical plan', async () => {
+  const w = setup();
+  const item = {catalogItemId:'split'};
+  const prior = await w.save(item, {...policy,operationsBps:1500});
+  assert.equal(prior.policy.operationsBps, 1500);
+  await w.save({catalogItemId:'install'},labor);
+  const issuedWithTarget = await w.issue();
+  const targetSnapshot = (await w.query('get_invoice_allocation',{invoiceId:issuedWithTarget.id})).snapshot;
+  assert.equal(targetSnapshot.version,2);
+  assert.equal(targetSnapshot.lines[0].operationsBps,1500);
+  await assert.rejects(w.save(item,policy,1),{code:'failed-precondition'});
+  const residual = await w.save(item,{...policy,operationsBps:null},1);
+  assert.equal(Object.hasOwn(residual.policy,'operationsBps'),false);
+  assert.equal((await w.read(ROOT+'/allocationPolicies/item-split/revisions/1')).operationsBps,1500);
+  assert.equal(Object.hasOwn(await w.read(ROOT+'/allocationPolicies/item-split/revisions/2'),'operationsBps'),false);
+  const issuedResidual = await w.issue();
+  const residualSnapshot = (await w.query('get_invoice_allocation',{invoiceId:issuedResidual.id})).snapshot;
+  assert.equal(residualSnapshot.version,1);
+  assert.equal(Object.hasOwn(residualSnapshot.lines[0],'operationsBps'),false);
+  await w.save(item,{...policy,operationsBps:0},2);
+  const zero = await w.issue();
+  const zeroSnapshot = (await w.query('get_invoice_allocation',{invoiceId:zero.id})).snapshot;
+  assert.equal(zeroSnapshot.version,2);
+  assert.equal(zeroSnapshot.lines[0].operationsBps,0);
+  assert.deepEqual((await w.query('get_invoice_allocation',{invoiceId:issuedWithTarget.id})).snapshot,targetSnapshot);
+  assert.deepEqual((await w.query('get_invoice_allocation',{invoiceId:issuedResidual.id})).snapshot,residualSnapshot);
+  w.db.get(ROOT+'/allocationPolicies/item-split').operationsBps=null;
+  await assert.rejects(w.query('get_allocation_policy',item), {code:'invalid-argument'});
+});

@@ -1,4 +1,5 @@
 import { callOfficeBookingAuthority } from './office-booking-authority';
+import type { CatalogPolicyWrite } from './catalog-allocation';
 
 export type CatalogItemType = 'Servicio' | 'Producto';
 export type CatalogPricingMode = 'fixed' | 'per_unit' | 'tiered_btu' | 'quote';
@@ -213,6 +214,16 @@ async function saveCatalogItem(item: CatalogItem, expectedToken: string | null, 
   const result = await callOfficeBookingAuthority<{ success: true; item: CatalogItem | null }>('save_catalog_item', { id: item.id, expectedToken, patch });
   if (!result.item) throw new Error('El artículo fue eliminado después de guardarse. Actualiza el catálogo.');
   return result.item;
+}
+export type CatalogPolicyCommand = {
+  id: string; expectedToken: string | null; patch: CatalogItem; allocationPolicy: CatalogPolicyWrite;
+};
+export async function saveCatalogItemWithPolicy(cmd: CatalogPolicyCommand, actorId: string): Promise<CatalogItem> {
+  const response = await callOfficeBookingAuthority<{ success: true; item: CatalogItem | null }>(
+    'save_catalog_item_with_policy', cmd, 15000, undefined, actorId,
+  );
+  if (!response.success || !response.item || response.item.id !== cmd.id) throw Error('No se pudo confirmar el artículo guardado. Reintenta la misma operación.');
+  return response.item;
 }
 export function createCatalogItem(item: CatalogItem) { return saveCatalogItem(item, null); }
 export function updateCatalogItem(item: CatalogItem) {

@@ -21,3 +21,7 @@ The [decision](../adrs/demac-native-commerce-20261207.md) describes the cutover 
 ## Accrual and cash by period
 
 For the same issued Afl 10,000 invoice, office records Afl 5,000 on 5 December and Afl 5,000 on 16 December. Administration preparing the first close on 7 December sees the full sale, the first Afl 5,000 of receipts and Afl 5,000 outstanding. The December 14–19 close shows zero new sales for this invoice, only the second receipt and zero outstanding. Show the original plan, previous allocations, current allocations and remaining amount for every destination. Retain the original approved rates and replacement costs across all installments. The owner’s example assigns Afl 4,000 to equipment replacement, Afl 1,000 to materials and a sale price of Afl 5,000 to labor.
+
+## Commercial catalog setup
+
+A catalog administrator can save the selling price, unit replacement costs and individual allocations when creating or editing a billable product, material or service. Use the item's approved terms when the invoice is issued. Verify a mixed invoice whose equipment and material use different marketing, profit and operating targets, with a partial payment before and another after changing the current catalog policy.

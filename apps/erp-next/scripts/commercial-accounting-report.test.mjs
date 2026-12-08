@@ -92,3 +92,32 @@ test('cash distribution sums period receipts once across invoices, isolates miss
   assert.throws(() => summarizeDistribution([row], [{ id: 'P2', amountCents: 1 }]));
   assert.throws(() => summarizeDistribution([{ ...row, allocatedCashInPeriodCents: 490000 }], []));
 });
+
+test('period with mixed item targets retains historic residuals and counts the operations cash once', async () => {
+  const { allocationColumns, destinationKeys, summarizeDistribution } = await import('../components/commercial/cash-distribution-model.ts');
+  const amounts = n => ({ plannedCents: n * 2, beforeCents: 0, periodCents: n, throughCents: n, pendingCents: n });
+  const invoice = (id, cash, operations) => ({
+    id, receipts: [], status: 'complete', accrualInPeriodCents: cash * 2, outstandingCents: cash,
+    cashInPeriodCents: cash, allocatedCashInPeriodCents: cash,
+    buckets: Object.fromEntries(destinationKeys.map(key =>
+      [key, amounts(key === 'operations' ? operations : key === 'materials' ? cash - operations : 0)])),
+  });
+  const material = invoice('material', 10000, 1200); // Explicit 15% target, cash is 300 short.
+  material.operationsBreakdown = { target: amounts(1500), variance: amounts(-300), targetLineCount: 1, legacyLineCount: 0 };
+  const legacy = invoice('historica', 5000, 850);
+  const explicitZero = invoice('objetivo-cero', 1000, 90);
+  explicitZero.operationsBreakdown = { target: amounts(0), variance: amounts(90), targetLineCount: 1, legacyLineCount: 0 };
+  const totals = summarizeDistribution([material, legacy, explicitZero], []);
+  assert.equal(totals.allocated, 16000);
+  assert.equal(totals.buckets.operations.periodCents, 2140);
+  assert.equal(totals.operationsBreakdown.target.periodCents, 1500);
+  assert.equal(totals.operationsBreakdown.variance.periodCents, 640);
+  assert.equal(totals.operationsBreakdown.includesResidualRules, true);
+  for (const col of allocationColumns)
+    assert.equal(totals.buckets.operations[col], totals.operationsBreakdown.target[col] + totals.operationsBreakdown.variance[col]);
+  assert.equal(summarizeDistribution([legacy], []).operationsBreakdown, null);
+  assert.deepEqual(summarizeDistribution([explicitZero], []).operationsBreakdown.target, amounts(0));
+  assert.throws(() => summarizeDistribution([{ ...material, operationsBreakdown: {
+    ...material.operationsBreakdown, variance: amounts(0),
+  }}], []));
+});

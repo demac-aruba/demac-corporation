@@ -517,3 +517,5 @@ Production activation remains separately owner-approved through the server-side 
 - `COMM-REPORT-001` — The accountant's report groups issued sales, collections and expenses by Aruba business date and historical classification. Estimates are excluded. Inventory acquisition is identified independently of an operating expense; an internal transfer is not a new supplier purchase.
 
 - `COMM-CASH-001` — A receipt creates an allocation only once in its effective Aruba period. Accrual, receipts, current assignment and remaining allocation are separately identifiable. Retain each invoice’s historical cost/rate basis. A cash advance without an applicable invoice, an overpayment, and unclassified amounts require reconciliation before distribution.
+
+- `COMM-CASH-002` — Each billed catalog item has its own approved replacement costs and tax, marketing, profit and operating assumptions. Apply those terms to its invoice line and proportionally to the amount received. No category-wide fallback may silently fill a missing rate. A privately consumed supply stays an expense or a consumption record unless it is actually billed on an invoice.

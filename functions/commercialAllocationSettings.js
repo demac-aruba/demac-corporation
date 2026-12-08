@@ -48,16 +48,20 @@ function amount(value, max) {
   return value;
 }
 
-function rates(data) {
+function rates(data, allowResidualSelection = false) {
   const result = Object.fromEntries(RATES.map(key => [key, amount(data[key], 10000)]));
+  // Null is an explicit catalog command to choose the residual method; persisted
+  // policies encode residual by absence and keep an explicit numeric zero distinct.
+  if (Object.hasOwn(data, 'operationsBps') && !(allowResidualSelection && data.operationsBps === null))
+    result.operationsBps = amount(data.operationsBps, 10000);
   if (Object.values(result).reduce((a, b) => a + b, 0) > 10000) {
-    fail('invalid-argument', 'Los porcentajes de impuesto, ganancia y marketing superan el 100 %.');
+    fail('invalid-argument', 'Los porcentajes de impuesto, ganancia, marketing y operaciones superan el 100 %.');
   }
   return result;
 }
 
-function policyValues(data) {
-  return { ...rates(data), ...Object.fromEntries(UNIT_COSTS.map(key => [key, amount(data[key], 100_000_000)])) };
+function policyValues(data, allowResidualSelection = false) {
+  return { ...rates(data, allowResidualSelection), ...Object.fromEntries(UNIT_COSTS.map(key => [key, amount(data[key], 100_000_000)])) };
 }
 
 function approvedPolicy(stored, ref) {
@@ -188,7 +192,9 @@ async function planAllocationSetting({ action, data, actorId, now, read }) {
     if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion !== (previous?.version || 0)) {
       fail('aborted', 'La política cambió. Actualiza la pantalla antes de guardar.');
     }
-    const policy = { ...policyValues(data), catalogItemId: ref.catalogItemId, presetId: ref.presetId,
+    if (previous && Object.hasOwn(previous, 'operationsBps') && !Object.hasOwn(data, 'operationsBps'))
+      fail('failed-precondition', 'Esta regla ya tiene un objetivo de operaciones. Consérvalo o introduce otro porcentaje.');
+    const policy = { ...policyValues(data, true), catalogItemId: ref.catalogItemId, presetId: ref.presetId,
       version: data.expectedVersion + 1, approvedBy: actor, approvedAt: now, reason };
     const revisionPath = ref.path + '/revisions/' + policy.version;
     if (await read(revisionPath)) fail('failed-precondition', 'La revisión de la política ya existe. Requiere conciliación.');
@@ -207,7 +213,7 @@ async function planAllocationSetting({ action, data, actorId, now, read }) {
   const lines = invoice.lines.map(line => {
     const verified = extractInputLine(line, inputs.get(line.id));
     const unchanged = previous.get(line.id);
-    if (unchanged && [...RATES, ...COSTS].some(key => unchanged[key] !== verified[key])) {
+    if (unchanged && [...RATES, 'operationsBps', ...COSTS].some(key => unchanged[key] !== verified[key])) {
       fail('failed-precondition', 'Una línea ya tiene costos y porcentajes fijados al emitir. Conserva su clasificación.');
     }
     return verified;

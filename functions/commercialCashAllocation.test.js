@@ -141,3 +141,77 @@ test('free invoices, capped figures and early appointment deposits have explicit
   assert.equal(exact.outstandingCents, 0);
   assert.deepEqual(destinations(exact,'throughCents'), destinations(exact,'plannedCents'));
 });
+
+test('distinct SKU rates, replacement costs and operating targets survive both installments', () => {
+  const split = policy(100000, { lineId:'split', profitBps:2000, marketingBps:500, operationsBps:800, equipmentCostCents:60000 });
+  const material = policy(20000, { lineId:'material', profitBps:3000, marketingBps:1000, operationsBps:1500, materialsCostCents:7600 });
+  function run(materialCost, dates=period) {
+    const snapshot = buildAllocationSnapshot([split, {...material, materialsCostCents:materialCost}]);
+    assert.equal(snapshot.version, 2);
+    return report({ ...dates, totalCents:120000, snapshot,
+      receipts:[payment('one', first.date, 60000), payment('two', second.date, 60000)] });
+  }
+  const week = run(7600);
+  assert.deepEqual(destinations(week, 'periodCents'), {
+    tax:4200, profit:13000, marketing:3500, equipment:30000, materials:3800, consumables:0, operations:5500,
+  });
+  const { target, variance } = week.operationsBreakdown;
+  assert.equal(target.periodCents, 5500);
+  assert.equal(variance.periodCents, 0);
+  assert.equal(week.operationsBreakdown.targetLineCount, 2);
+  assert.equal(week.operationsBreakdown.legacyLineCount, 0);
+  for (const [cost, expectedDiff] of [[6800,400],[7600,0],[10000,-1200],[30000,-11200]]) {
+    const week1 = run(cost);
+    const week2 = run(cost, {from:second.date,to:second.date});
+    for (const w of [week1, week2]) {
+      assert.equal(w.operationsBreakdown.target.periodCents, 5500);
+      assert.equal(w.operationsBreakdown.variance.periodCents, expectedDiff);
+      for (const key of Object.keys(w.buckets.operations)) {
+        assert.equal(w.operationsBreakdown.target[key] + w.operationsBreakdown.variance[key], w.buckets.operations[key]);
+      }
+      assert.equal(Object.values(w.buckets).reduce((sum,row) => sum + row.periodCents,0), 60000);
+    }
+    assert.equal(week2.accrualInPeriodCents,0);
+    assert.equal(week2.operationsBreakdown.target.pendingCents,0);
+    assert.equal(week2.operationsBreakdown.variance.pendingCents,0);
+  }
+});
+
+test('mixed historical policies keep their residual; zero explicit operations stays distinct from a missing target', () => {
+  const old = policy(10000), zero = policy(10000,{operationsBps:0});
+  const snap = lines => buildAllocationSnapshot(lines);
+  function inspect(lines, mutate) {
+    const snapshot = structuredClone(snap(lines));
+    if (mutate) mutate(snapshot);
+    return report({totalCents:snapshot.totalCents,snapshot,receipts:[payment('all',first.date,snapshot.totalCents)]});
+  }
+  assert.equal(snap([old]).version,1);
+  assert.equal(inspect([old]).operationsBreakdown,null);
+  const mixed = inspect([old,zero]);
+  assert.equal(mixed.operationsBreakdown.targetLineCount,1);
+  assert.equal(mixed.operationsBreakdown.legacyLineCount,1);
+  assert.equal(mixed.operationsBreakdown.target.periodCents,0);
+  assert.equal(mixed.operationsBreakdown.variance.periodCents,mixed.buckets.operations.periodCents);
+  assert.equal(inspect([zero], p => { p.version=1; }).status, 'missing_policy');
+  assert.equal(inspect([old], p => { p.version=2; }).status, 'missing_policy');
+  assert.throws(() => snap([policy(1,{operationsBps:8000})]), {code:'allocation_policy'});
+  assert.throws(() => snap([policy(1,{operationsBps:null})]), {code:'allocation_policy'});
+});
+
+test('each cent of the signed operating reconciliation is preserved across small repeated payments', () => {
+  const gross = 109;
+  for (const cost of [0,62,88,120,241]) {
+    const snapshot = buildAllocationSnapshot([policy(gross, { operationsBps:1900, equipmentCostCents:cost })]);
+    let previousTarget=0, previousVariance=0;
+    for (let i=0;i<=gross;i++) {
+      const result = report({snapshot,totalCents:gross,receipts:i?[payment('cash',first.date,i)]:[]});
+      const { target, variance } = result.operationsBreakdown;
+      assert.equal(target.throughCents + variance.throughCents,result.buckets.operations.throughCents);
+      assert.ok(target.throughCents >= previousTarget);
+      assert.ok(variance.plannedCents < 0 ? variance.throughCents <= previousVariance : variance.throughCents >= previousVariance);
+      if (i === gross) assert.equal(Math.abs(target.pendingCents) + Math.abs(variance.pendingCents),0);
+      previousTarget = target.throughCents;
+      previousVariance = variance.throughCents;
+    }
+  }
+});

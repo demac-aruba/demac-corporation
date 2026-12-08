@@ -11,6 +11,8 @@ import {
   destinationKeys,
   destinations,
   summarizeDistribution,
+  type Amounts,
+  type InvoiceLineRule,
   type Distribution,
   type DistributionPage,
   type DistributionReport,
@@ -63,6 +65,125 @@ function DestinationTable({ buckets, allocated }: { buckets: Distribution; alloc
   );
 }
 
+function OperationsDetail({
+  target,
+  variance,
+  includesResidualRules,
+}: {
+  target: Amounts;
+  variance: Amounts;
+  includesResidualRules: boolean;
+}) {
+  return (
+    <div>
+      <h4>Composición del importe de operaciones</h4>
+      <p className={styles.hint}>
+        El objetivo y la diferencia ya están incluidos en operaciones.
+        {includesResidualRules &&
+          ' La diferencia incluye el remanente de los artículos que se configuraron sin objetivo.'}
+      </p>
+      <div className={styles.scroll}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>Concepto</th>
+              <th className={styles.number}>Previsto total</th>
+              <th className={styles.number}>En este período</th>
+              <th className={styles.number}>Al cobrar el saldo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                ['Objetivo según los artículos', target],
+                ['Diferencia al precio facturado', variance],
+              ] as const
+            ).map(([label, values]) => {
+              return (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  <td className={styles.number}>{money(values.plannedCents)}</td>
+                  <td className={styles.number}>{money(values.periodCents)}</td>
+                  <td className={styles.number}>{money(values.pendingCents)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {variance.periodCents < 0 && (
+        <p className={styles.notice}>
+          En los cobros de este período faltan {money(-variance.periodCents)} para cubrir el objetivo de
+          operaciones.
+        </p>
+      )}
+    </div>
+  );
+}
+
+const rateFormat = new Intl.NumberFormat('es-AW', { maximumFractionDigits: 2, style: 'percent' });
+const replacementKinds = [
+  ['Equipos', 'equipmentCostCents'],
+  ['Materiales', 'materialsCostCents'],
+  ['Insumos', 'consumablesCostCents'],
+] as const;
+
+function LineRules({ lines }: { lines: InvoiceLineRule[] }) {
+  return (
+    <div>
+      <h4>Condiciones originales por artículo</h4>
+      <p className={styles.hint}>
+        Los porcentajes se aplican al precio facturado de cada línea. La reposición corresponde al costo de la
+        cantidad vendida.
+      </p>
+      <div className={styles.scroll}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>Artículo</th>
+              <th className={styles.number}>Venta</th>
+              <th className={styles.number}>Reposición</th>
+              <th className={styles.number}>Impuestos</th>
+              <th className={styles.number}>Marketing</th>
+              <th className={styles.number}>Ganancia</th>
+              <th className={styles.number}>Operaciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((line) => {
+              const costs = replacementKinds.filter(([, field]) => line[field] > 0);
+              return (
+                <tr key={line.lineId}>
+                  <th scope="row">
+                    {line.label}
+                    {line.sku && <small>{line.sku}</small>}
+                  </th>
+                  <td className={styles.number}>{money(line.saleCents)}</td>
+                  <td className={styles.number}>
+                    {costs.length
+                      ? costs.map(([label, field]) => (
+                          <small key={field}>
+                            {label} · {money(line[field])}
+                          </small>
+                        ))
+                      : money(0)}
+                  </td>
+                  <td className={styles.number}>{rateFormat.format(line.taxBps / 10000)}</td>
+                  <td className={styles.number}>{rateFormat.format(line.marketingBps / 10000)}</td>
+                  <td className={styles.number}>{rateFormat.format(line.profitBps / 10000)}</td>
+                  <td className={styles.number}>
+                    {line.operationsBps == null ? 'Remanente' : rateFormat.format(line.operationsBps / 10000)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function printReport(source: HTMLElement, report: DistributionReport) {
   const view = window.open('', '_blank');
   if (!view) throw Error('Permite abrir una ventana para guardar el reporte en PDF.');
@@ -73,7 +194,7 @@ function printReport(source: HTMLElement, report: DistributionReport) {
     doc.documentElement.lang = 'es';
     const style = doc.createElement('style');
     style.textContent =
-      '@page{size:letter landscape;margin:13mm}body{color:#133047;font:10pt Arial,sans-serif}h1{font-size:18pt}h2,h3,summary{break-after:avoid}summary{font-weight:bold;margin:10pt 0}section,dl{margin-top:12pt}dl{display:flex;gap:12pt;flex-wrap:wrap}dd{margin:4pt 0;font-weight:bold}p{margin:6pt 0}table{border-collapse:collapse;width:100%;font-size:9pt;margin:8pt 0 12pt}th,td{text-align:left;border-bottom:1px solid #cbd7dc;padding:5pt;vertical-align:top}thead{display:table-header-group}tr{break-inside:avoid}small{display:block}';
+      '@page{size:letter landscape;margin:13mm}body{color:#133047;font:10pt Arial,sans-serif}h1{font-size:18pt}h2,h3,h4,summary{break-after:avoid}summary{font-weight:bold;margin:10pt 0}section,dl{margin-top:12pt}dl{display:flex;gap:12pt;flex-wrap:wrap}dd{margin:4pt 0;font-weight:bold}p{margin:6pt 0}table{border-collapse:collapse;width:100%;font-size:9pt;margin:8pt 0 12pt}th,td{text-align:left;border-bottom:1px solid #cbd7dc;padding:5pt;vertical-align:top}thead{display:table-header-group}th[scope=col]:not(:first-child),td:not(:first-child){font-variant-numeric:tabular-nums}tr{break-inside:avoid}small{display:block}';
     doc.head.append(style);
     const heading = doc.createElement('h1');
     heading.textContent = 'DEMAC · Distribución de cobros';
@@ -147,9 +268,18 @@ function InvoiceDetails({
           </p>
         ) : (
           <p className={styles.notice}>
-            Pendiente de clasificación. Confirma los costos y porcentajes históricos para distribuir sus cobros.
+            Pendiente de clasificación. Confirma los costos y porcentajes históricos para distribuir sus
+            cobros.
           </p>
         )}
+        {row.buckets && row.operationsBreakdown && (
+          <OperationsDetail
+            target={row.operationsBreakdown.target}
+            variance={row.operationsBreakdown.variance}
+            includesResidualRules={row.operationsBreakdown.legacyLineCount > 0}
+          />
+        )}
+        {row.buckets && row.lineRules && row.lineRules.length > 0 && <LineRules lines={row.lineRules} />}
         {row.receipts.length > 0 && (
           <div className={styles.scroll}>
             <table className={styles.table}>
@@ -406,6 +536,7 @@ function DistributionWorkspace() {
               tus transferencias bancarias antes de mover fondos.
             </p>
             <DestinationTable buckets={report.totals.buckets} allocated={report.totals.allocated} />
+            {report.totals.operationsBreakdown && <OperationsDetail {...report.totals.operationsBreakdown} />}
             {report.totals.buckets.operations.periodCents < 0 && (
               <p className={styles.error}>
                 Los apartados del período superan el efectivo asignado. Operaciones presenta un déficit.

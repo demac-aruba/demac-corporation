@@ -19,6 +19,25 @@ export const allocationColumns = [
 ] as const;
 export type Amounts = Record<(typeof allocationColumns)[number], number>;
 export type Distribution = Record<Destination, Amounts>;
+export type OperationsBreakdown = {
+  target: Amounts;
+  variance: Amounts;
+  targetLineCount: number;
+  legacyLineCount: number;
+};
+export type InvoiceLineRule = {
+  lineId: string;
+  label: string;
+  sku?: string;
+  saleCents: number;
+  taxBps: number;
+  profitBps: number;
+  marketingBps: number;
+  operationsBps?: number | null;
+  equipmentCostCents: number;
+  materialsCostCents: number;
+  consumablesCostCents: number;
+};
 
 type Receipt = { id: string; date: string; amountCents: number; method: string; status: string };
 export type InvoiceDistribution = {
@@ -39,6 +58,8 @@ export type InvoiceDistribution = {
   status: 'complete' | 'missing_policy';
   policyIssue?: 'missing' | 'unsupported_version' | 'total_mismatch' | 'invalid' | null;
   buckets: Distribution | null;
+  operationsBreakdown?: OperationsBreakdown | null;
+  lineRules?: InvoiceLineRule[];
 };
 export type Unapplied = { id: string; date: string; amountCents: number; reason: string };
 export type DistributionPage = {
@@ -65,6 +86,9 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     allocated = 0,
     missing = 0,
     unappliedCash = 0;
+  const target = { plannedCents: 0, beforeCents: 0, periodCents: 0, throughCents: 0, pendingCents: 0 };
+  let hasTargets = false,
+    includesResidualRules = false;
   const invoiceIds = new Set<string>(),
     receiptIds = new Set<string>();
   for (const row of rows) {
@@ -90,6 +114,25 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
       missing++;
       continue;
     }
+    const breakdown = row.operationsBreakdown;
+    if (breakdown) {
+      if (
+        !Number.isSafeInteger(breakdown.targetLineCount) ||
+        breakdown.targetLineCount < 1 ||
+        !Number.isSafeInteger(breakdown.legacyLineCount) ||
+        breakdown.legacyLineCount < 0
+      )
+        throw Error('Los objetivos de operaciones requieren conciliación.');
+      hasTargets = true;
+      if (breakdown.legacyLineCount > 0) includesResidualRules = true;
+      for (const col of allocationColumns) {
+        if (sumCents(breakdown.target[col], breakdown.variance[col]) !== row.buckets.operations[col])
+          throw Error('El objetivo y la diferencia deben conciliar con operaciones.');
+        target[col] = sumCents(target[col], breakdown.target[col]);
+      }
+    } else {
+      includesResidualRules = true;
+    }
     for (const destination of destinationKeys) {
       for (const col of allocationColumns)
         buckets[destination][col] = sumCents(buckets[destination][col], row.buckets[destination]?.[col]);
@@ -112,6 +155,15 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     outstanding,
     allocated,
     reserved,
+    operationsBreakdown: hasTargets
+      ? {
+          target,
+          variance: Object.fromEntries(
+            allocationColumns.map((col) => [col, sumCents(buckets.operations[col], -target[col])]),
+          ) as Amounts,
+          includesResidualRules,
+        }
+      : null,
     missing,
     unappliedCash,
     unallocated: sumCents(cash, -allocated),

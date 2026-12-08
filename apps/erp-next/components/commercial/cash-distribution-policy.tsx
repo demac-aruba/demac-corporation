@@ -10,14 +10,15 @@ const fields = [
   ['taxBps', 'Impuestos (%)'],
   ['profitBps', 'Reserva de ganancia (%)'],
   ['marketingBps', 'Marketing (%)'],
+  ['operationsBps', 'Objetivo de operaciones (%)'],
   ['equipmentCostCents', 'Reposición de equipos (Afl)'],
   ['materialsCostCents', 'Reposición de materiales (Afl)'],
   ['consumablesCostCents', 'Reposición de insumos (Afl)'],
 ] as const;
 type Field = (typeof fields)[number][0];
 type Values = Record<Field, string>;
-type Amounts = Record<Field, number>;
-type Policy = Pick<Amounts, 'taxBps' | 'profitBps' | 'marketingBps'> & {
+type Amounts = Record<Exclude<Field, 'operationsBps'>, number> & { operationsBps?: number };
+type Policy = Pick<Amounts, 'taxBps' | 'profitBps' | 'marketingBps' | 'operationsBps'> & {
   version: number;
   unitEquipmentCostCents: number;
   unitMaterialsCostCents: number;
@@ -49,10 +50,11 @@ function initialFields(amounts?: Partial<Amounts> | null): Values {
     }),
   ) as Values;
 }
-function submittedFields(draft: Values): Amounts {
+function submittedFields(draft: Values, requireOperations = false): Amounts {
   const out = {} as Amounts;
   for (const [key, label] of fields) {
     const value = draft[key].trim();
+    if (key === 'operationsBps' && !value && !requireOperations) continue;
     const scaled = /^0+(?:[.,]0{1,2})?$/.test(value) ? 0 : parseAmount(value);
     if (scaled === null || (key.endsWith('Bps') && scaled > 10000))
       throw Error('Revisa el valor de ' + label + '.');
@@ -64,27 +66,34 @@ function AllocationFields({
   values,
   change,
   readOnly,
+  requireOperations = false,
+  showOperations = true,
 }: {
   values: Values;
   change: (key: Field, val: string) => void;
   readOnly?: boolean;
+  requireOperations?: boolean;
+  showOperations?: boolean;
 }) {
   return (
     <div className={styles.fields}>
-      {fields.map(([key, label]) => (
-        <label key={key}>
-          {label}
-          <input
-            type="text"
-            inputMode="decimal"
-            pattern="[0-9]+([.,][0-9]{1,2})?"
-            required
-            readOnly={readOnly}
-            value={values[key]}
-            onChange={(e) => change(key, e.target.value)}
-          />
-        </label>
-      ))}
+      {fields
+        .filter(([key]) => showOperations || key !== 'operationsBps')
+        .map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="text"
+              inputMode="decimal"
+              pattern="[0-9]+([.,][0-9]{1,2})?"
+              required={key !== 'operationsBps' || requireOperations}
+              placeholder={key === 'operationsBps' && !requireOperations ? 'Remanente' : undefined}
+              readOnly={readOnly}
+              value={values[key]}
+              onChange={(e) => change(key, e.target.value)}
+            />
+          </label>
+        ))}
     </div>
   );
 }
@@ -92,6 +101,10 @@ function AllocationFields({
 type Save = (action: string, data: object) => void;
 function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; save: Save }) {
   const policy = item.policy;
+  const [operationsMode, setOperationsMode] = useState(
+    !policy ? '' : policy.operationsBps == null ? 'residual' : 'target',
+  );
+  const requireOperations = operationsMode === 'target';
   const [draft, setDraft] = useState<Values>(() =>
     initialFields(
       policy && {
@@ -114,7 +127,11 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
           event.preventDefault();
           setError('');
           try {
-            const a = submittedFields(draft);
+            if (!operationsMode) throw Error('Selecciona cómo asignar el importe para operaciones.');
+            const a = submittedFields(
+              requireOperations ? draft : { ...draft, operationsBps: '' },
+              requireOperations,
+            );
             save('save_allocation_policy', {
               ...(item.catalogItemId ? { catalogItemId: item.catalogItemId } : { presetId: item.presetId }),
               expectedVersion: item.policyVersion,
@@ -122,6 +139,7 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
               taxBps: a.taxBps,
               profitBps: a.profitBps,
               marketingBps: a.marketingBps,
+              operationsBps: requireOperations ? a.operationsBps : null,
               unitEquipmentCostCents: a.equipmentCostCents,
               unitMaterialsCostCents: a.materialsCostCents,
               unitConsumablesCostCents: a.consumablesCostCents,
@@ -136,7 +154,26 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
           versión vigente al emitirse.
         </p>
         <fieldset disabled={locked}>
-          <AllocationFields values={draft} change={(key, value) => setDraft((v) => ({ ...v, [key]: value }))} />
+          <label>
+            Regla de operaciones
+            <select
+              required
+              value={operationsMode}
+              onChange={(event) => setOperationsMode(event.target.value)}
+            >
+              <option value="" disabled>
+                Selecciona la regla
+              </option>
+              <option value="residual">Remanente después de los apartados</option>
+              <option value="target">Objetivo porcentual sobre la venta</option>
+            </select>
+          </label>
+          <AllocationFields
+            values={draft}
+            requireOperations={requireOperations}
+            showOperations={requireOperations}
+            change={(key, value) => setDraft((v) => ({ ...v, [key]: value }))}
+          />
           <label>
             Motivo del cambio en el catálogo
             <textarea required value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -221,8 +258,8 @@ export function DistributionPolicyEditor({
         <>
           {result.pendingReason === 'no_cash_base' && (
             <p className={styles.notice}>
-              La factura tiene importe cero y no genera efectivo para distribuir. Las reglas del catálogo pueden
-              modificarse para próximas ventas.
+              La factura tiene importe cero y no genera efectivo para distribuir. Las reglas del catálogo
+              pueden modificarse para próximas ventas.
             </p>
           )}
           {!result.snapshot && result.pendingReason !== 'no_cash_base' && (
@@ -232,7 +269,10 @@ export function DistributionPolicyEditor({
                 event.preventDefault();
                 setError('');
                 try {
-                  const lines = items.map((item) => ({ lineId: item.id, ...submittedFields(drafts[item.id]) }));
+                  const lines = items.map((item) => ({
+                    lineId: item.id,
+                    ...submittedFields(drafts[item.id]),
+                  }));
                   save('freeze_invoice_allocation', { invoiceId, lines, reason: reason.trim() });
                 } catch (e) {
                   setError(errorText(e));
@@ -241,8 +281,9 @@ export function DistributionPolicyEditor({
             >
               <p className={styles.hint}>
                 Confirma los porcentajes sobre el precio de venta y los costos de reposición de la cantidad
-                completa de cada línea. Usa cero cuando un destino no aplica. Esta clasificación queda fija para
-                todos los abonos de la factura.
+                completa de cada línea. Si la regla histórica dejaba el remanente para operaciones, conserva
+                vacío ese objetivo. Un 0 % indica un objetivo explícito de cero. La clasificación queda fija
+                para todos los abonos.
               </p>
               <fieldset disabled={locked}>
                 {items.map((item) => (

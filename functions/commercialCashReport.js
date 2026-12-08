@@ -115,16 +115,30 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments }) {
   if (invoice.date < period.from && !periodReceipts.length && !warnings.length &&
       unclassified.outstandingCents === 0 && unclassified.overpaymentCents === 0) return null;
   let allocation = unclassified;
+  let lineRules = [];
   if (saved.exists) {
     const lines = new Map(invoice.lines.map(line => [line.id, line.totalCents]));
     const matches = Array.isArray(policy.lines) && policy.lines.length === lines.size &&
       policy.lines.every(line => line && lines.has(line.lineId) && lines.get(line.lineId) === line.saleCents);
     allocation = matches ? invoiceCashAllocation({ ...metrics, snapshot: policy })
       : { ...unclassified, policyIssue: 'invalid' };
+    if (allocation.status === 'complete') {
+      const byLine = new Map(policy.lines.map(line => [line.lineId, line]));
+      lineRules = invoice.lines.map(item => {
+        const rule = byLine.get(item.id);
+        return {
+          lineId: item.id, label: item.label || item.id, sku: item.sku || '', saleCents: rule.saleCents,
+          taxBps: rule.taxBps, profitBps: rule.profitBps, marketingBps: rule.marketingBps,
+          ...(rule.operationsBps != null ? { operationsBps: rule.operationsBps } : {}),
+          equipmentCostCents: rule.equipmentCostCents, materialsCostCents: rule.materialsCostCents,
+          consumablesCostCents: rule.consumablesCostCents,
+        };
+      });
+    }
   }
   return { id: invoice.id, number: invoice.number, date: invoice.date, customerName: invoice.customerName || '',
     receipts: periodReceipts.map(({ id, date, amountCents, method, status }) => ({ id, date, amountCents, method, status })),
-    reconciliationWarnings: warnings, ...allocation };
+    reconciliationWarnings: warnings, lineRules, ...allocation };
 }
 
 function receiptDetail(doc) {

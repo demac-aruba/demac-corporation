@@ -141,6 +141,7 @@ test('a policy with the same gross but a different sale basis cannot distribute 
   const ctx=fixture({invoices:[current],policies:{I:{...policy,lines,invoiceId:'I'}}});
   const [row]=(await collect(ctx)).rows;
   assert.equal(row.status,'missing_policy'); assert.equal(row.policyIssue,'invalid'); assert.equal(row.buckets,null);
+  assert.deepEqual(row.lineRules, []);
 });
 
 test('historical classification confirmed after a cutoff or after earlier payments requires reconciliation', async () => {
@@ -154,4 +155,29 @@ test('historical classification confirmed after a cutoff or after earlier paymen
   const [confirmed]=(await collect(ctx,{from:'2026-12-07',to:'2026-12-13'})).rows;
   assert.match(confirmed.reconciliationWarnings.join(' '),/cobros anteriores/);
   assert.equal(confirmed.buckets.profit.periodCents,0);
+});
+
+
+test('returns only the approved rate and cost basis of each original sale line in invoice order', async () => {
+  const invoice = inv('mixed','2026-12-03',{totalCents:120000,lines:[
+    { id:'air',label:'Aire de muestra',sku:'AIR',totalCents:100000 },
+    { id:'material',label:'Material de muestra',sku:'MAT',totalCents:20000 },
+  ]});
+  const snap = buildAllocationSnapshot([
+    { lineId:'material',saleCents:20000,taxBps:700,marketingBps:1000,profitBps:3000,operationsBps:1500,
+      equipmentCostCents:0,materialsCostCents:7600,consumablesCostCents:0 },
+    { lineId:'air',saleCents:100000,taxBps:700,marketingBps:500,profitBps:2000,operationsBps:800,
+      equipmentCostCents:60000,materialsCostCents:0,consumablesCostCents:0 },
+  ]);
+  const policy = {...snap,invoiceId:invoice.id,reason:'private catalog evidence'};
+  const ctx = fixture({invoices:[invoice], histories:{mixed:[receipt('part','2026-12-05',60000)]},policies:{mixed:policy}});
+  const [row] = (await collect(ctx)).rows;
+  assert.equal(row.status,'complete');
+  assert.deepEqual(row.lineRules.map(r=>[r.sku,r.saleCents,r.marketingBps,r.profitBps,r.operationsBps]), [
+    ['AIR',100000,500,2000,800],['MAT',20000,1000,3000,1500],
+  ]);
+  assert.deepEqual([row.buckets.tax.periodCents,row.buckets.marketing.periodCents,row.buckets.profit.periodCents,
+    row.buckets.equipment.periodCents,row.buckets.materials.periodCents,row.buckets.operations.periodCents],
+    [4200,3500,13000,30000,3800,5500]);
+  assert.ok(!JSON.stringify(row.lineRules).includes('private catalog evidence'));
 });

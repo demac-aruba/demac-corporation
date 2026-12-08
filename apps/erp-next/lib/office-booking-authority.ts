@@ -9,7 +9,7 @@ import type {
   NewBookingContactLink,
 } from './customer-contacts';
 import { firebaseClientConfig } from './firebase/client-config';
-import { requireFirebaseWebSession } from './firebase/session';
+import { loadFirebaseWebSession, requireFirebaseWebSession } from './firebase/session';
 
 export type OfficeBookingPreset = {
   id: string;
@@ -311,9 +311,11 @@ export async function callOfficeBookingAuthority<T>(
   data: Record<string, unknown>,
   timeoutMs = 15_000,
   externalSignal?: AbortSignal,
+  expectedUid?: string,
 ): Promise<T> {
   if (externalSignal?.aborted) throw new DOMException('Booking Authority request was cancelled.', 'AbortError');
   const session = await requireFirebaseWebSession();
+  if (expectedUid && session.uid !== expectedUid) throw new OfficeBookingRequestError('La sesión cambió. Reabre el catálogo.', false, 'session-changed');
   if (externalSignal?.aborted) throw new DOMException('Booking Authority request was cancelled.', 'AbortError');
   const controller = new AbortController();
   let abortCause: 'external' | 'timeout' | null = null;
@@ -350,6 +352,7 @@ export async function callOfficeBookingAuthority<T>(
         payload.error?.code,
       );
     }
+    if (expectedUid && loadFirebaseWebSession()?.uid !== expectedUid) throw new OfficeBookingRequestError('La sesión cambió. Confirma el guardado con el operador original.', true, 'session-changed');
     return payload;
   } catch (error) {
     if (abortCause === 'external') {

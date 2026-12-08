@@ -51,14 +51,16 @@ function normalizeSnapshot(lines) {
       if (rate > 10000) fail('allocation_policy', 'Cada porcentaje debe estar entre 0 y 100 %.');
       copy[field] = rate;
     }
-    if (copy.taxBps + copy.profitBps + copy.marketingBps > 10000) {
+    if (Object.hasOwn(line, 'operationsBps')) copy.operationsBps = unsigned(line.operationsBps, 'allocation_policy');
+    if (copy.taxBps + copy.profitBps + copy.marketingBps + (copy.operationsBps ?? 0) > 10000) {
       fail('allocation_policy', 'La suma de los porcentajes supera el 100 %.');
     }
     for (const field of Object.values(COST_FIELDS)) copy[field] = unsigned(line[field], 'allocation_policy');
     gross += BigInt(copy.saleCents);
     return Object.freeze(copy);
   });
-  return Object.freeze({ version: 1, totalCents: safeNumber(gross, 'allocation_policy'), lines: Object.freeze(copies) });
+  const version = copies.some(line => Object.hasOwn(line, 'operationsBps')) ? 2 : 1;
+  return Object.freeze({ version, totalCents: safeNumber(gross, 'allocation_policy'), lines: Object.freeze(copies) });
 }
 
 function buildAllocationSnapshot(lines) {
@@ -118,6 +120,37 @@ function allocatedThrough(gross, planned, cash) {
   return { ...apportion(reserveDue, planned, RESERVES), operations: cash - reserveDue };
 }
 
+function amounts(plan, before, through) {
+  return { plannedCents: plan, beforeCents: before, periodCents: through - before,
+    throughCents: through, pendingCents: plan - through };
+}
+
+// Operations is one signed cash destination. Its target and variance explain that
+// destination rather than adding two more instructions for the administrator.
+function operationsBreakdown(plan, actual, coveredBefore, coveredThrough) {
+  if (plan.version === 1) return null;
+  const explicit = plan.lines.filter(line => Object.hasOwn(line, 'operationsBps'));
+  const weighted = explicit.reduce((sum, line) => sum + BigInt(line.saleCents) * BigInt(line.operationsBps), 0n);
+  const target = safeNumber(roundedRatio(weighted, 10000n), 'allocation_policy');
+  const variance = safeNumber(BigInt(actual.plannedCents) - BigInt(target), 'allocation_policy');
+  function targetThrough(cash, available) {
+    if (variance >= 0) return apportion(available, { target, variance }, ['target', 'variance']).target;
+    if (actual.plannedCents >= 0) {
+      // Preserve the real operating assignment even when the chosen price misses its goal.
+      const shortfall = roundedRatio(BigInt(cash) * BigInt(-variance), BigInt(plan.totalCents));
+      return safeNumber(BigInt(available) + shortfall, 'allocation_policy');
+    }
+    return safeNumber(roundedRatio(BigInt(cash) * BigInt(target), BigInt(plan.totalCents)), 'allocation_policy');
+  }
+  const before = targetThrough(coveredBefore, actual.beforeCents);
+  const through = targetThrough(coveredThrough, actual.throughCents);
+  return {
+    target: amounts(target, before, through),
+    variance: amounts(variance, actual.beforeCents - before, actual.throughCents - through),
+    targetLineCount: explicit.length, legacyLineCount: plan.lines.length - explicit.length,
+  };
+}
+
 function paymentTotals(receipts, from, to) {
   if (!Array.isArray(receipts)) fail('allocation_receipts', 'Falta el historial de cobros.');
   const seen = new Map();
@@ -163,14 +196,15 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
     outstandingCents: totalCents - coveredThrough, overpaymentCents: cash.cashThroughCents - coveredThrough,
     overpaymentInPeriodCents: cash.cashInPeriodCents - coveredInPeriod,
     allocatedCashInPeriodCents: 0, unallocatedCashInPeriodCents: cash.cashInPeriodCents,
-    buckets: null, status: 'missing_policy', policyIssue: null,
+    buckets: null, operationsBreakdown: null, status: 'missing_policy', policyIssue: null,
   };
   if (!snapshot) return { ...result, policyIssue: 'missing' };
-  if (snapshot.version !== 1) return { ...result, policyIssue: 'unsupported_version' };
+  if (![1, 2].includes(snapshot.version)) return { ...result, policyIssue: 'unsupported_version' };
   if (snapshot.totalCents !== totalCents) return { ...result, policyIssue: 'total_mismatch' };
-  let planned;
+  let plan, planned;
   try {
-    const plan = normalizeSnapshot(snapshot.lines);
+    plan = normalizeSnapshot(snapshot.lines);
+    if (plan.version !== snapshot.version) return { ...result, policyIssue: 'invalid' };
     if (plan.totalCents !== totalCents) return { ...result, policyIssue: 'total_mismatch' };
     planned = plannedBuckets(plan);
   } catch (err) {
@@ -181,10 +215,10 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
   const through = allocatedThrough(totalCents, planned, coveredThrough);
   const buckets = {};
   for (const key of BUCKETS) {
-    buckets[key] = { plannedCents: planned[key], beforeCents: before[key], periodCents: through[key] - before[key],
-      throughCents: through[key], pendingCents: planned[key] - through[key] };
+    buckets[key] = amounts(planned[key], before[key], through[key]);
   }
-  return { ...result, buckets, status: 'complete', allocatedCashInPeriodCents: coveredInPeriod,
+  return { ...result, buckets, operationsBreakdown: operationsBreakdown(plan, buckets.operations, coveredBefore, coveredThrough),
+    status: 'complete', allocatedCashInPeriodCents: coveredInPeriod,
     unallocatedCashInPeriodCents: cash.cashInPeriodCents - coveredInPeriod };
 }
 

@@ -2,7 +2,8 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 const { normalizeCatalogService } = require('./serviceCatalog');
-const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', 'delete_catalog_item']);
+const SAVE_WITH_POLICY = 'save_catalog_item_with_policy';
+const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', SAVE_WITH_POLICY, 'delete_catalog_item']);
 const WRITERS = new Set(['admin', 'office', 'supervisor']); // Same existing Firestore operationsRole.
 const FIELDS = ['name','itemType','category','description','sku','active','featured','basePrice','durationMinutes','pricingDefinition','serviceDefinition'];
 const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
@@ -74,7 +75,41 @@ function validate(next, before, patch) {
     next.pricingDefinition = { ...before?.pricingDefinition, ...definition };
   }
 }
-function createServiceCatalogEditing({ db, clock = () => new Date() }) {
+// Both writers operate on independently versioned records. The finance planner sees the
+// validated catalog draft in this transaction, including on first creation.
+async function planCatalogPolicy({ db, get, id, next, allocationPolicy, actor, now }) {
+  if (!allocationPolicy || typeof allocationPolicy !== 'object' || Array.isArray(allocationPolicy) ||
+      !Number.isSafeInteger(allocationPolicy.expectedVersion) || allocationPolicy.expectedVersion < 0 ||
+      !Number.isSafeInteger(allocationPolicy.expectedVersion + 1) || !Object.hasOwn(allocationPolicy, 'operationsBps') ||
+      (allocationPolicy.operationsBps !== null && !Number.isInteger(allocationPolicy.operationsBps))) {
+    fail('catalog_policy_input', 'Indica la versión de la regla y el porcentaje de operaciones.');
+  }
+  const policyRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('allocationPolicies').doc('item-' + id);
+  const revisionRef = policyRef.collection('revisions').doc(String(allocationPolicy.expectedVersion + 1));
+  const allowed = new Map([[policyRef.path, policyRef], [revisionRef.path, revisionRef]]);
+  const policyReference = path => {
+    const ref = allowed.get(path);
+    if (!ref) throw new Error('Unexpected catalog allocation scope');
+    return ref;
+  };
+  const read = async path => {
+    if (path === 'services/' + id) return next;
+    return (await get(policyReference(path))).data() || null;
+  };
+  // Keep ordinary catalog operations compatible with isolated operational releases.
+  const { planAllocationSetting } = require('./commercialAllocationSettings');
+  try {
+    const plan = await planAllocationSetting({ action: 'save_allocation_policy', actorId: actor.id, now, read,
+      data: { ...allocationPolicy, catalogItemId: id, presetId: '' } });
+    return plan.writes.map(write => ({ ref: policyReference(write.path), value: write.value }));
+  } catch (error) {
+    const statuses = { 'invalid-argument': 400, aborted: 409, 'failed-precondition': 409 };
+    if (Object.hasOwn(statuses, error.code)) error.status = statuses[error.code];
+    throw error;
+  }
+}
+
+function createServiceCatalogEditing({ db, clock = () => new Date(), commercialEnabled = () => process.env.DEMAC_COMMERCIAL_ENABLED === 'true' }) {
   async function execute({ action, data = {}, uid }) {
     if (!ACTIONS.has(action)) fail('catalog_action', 'Acción de catálogo no válida.');
     if (action === 'list_managed_catalog') {
@@ -82,12 +117,21 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
       const snapshot = await catalogPage(db, data.cursor).get();
       return { success: true, items: snapshot.docs.map(doc => project(doc.id, doc.data())), nextCursor: snapshot.size === PAGE_SIZE ? snapshot.docs.at(-1).id : null };
     }
-    const id = identity(data.id), patch = action === 'save_catalog_item' ? patchInput(data.patch) : {};
+    const withPolicy = action === SAVE_WITH_POLICY;
+    const saving = action !== 'delete_catalog_item';
+    if ((!withPolicy && Object.hasOwn(data, 'allocationPolicy')) || Object.hasOwn(data.patch || {}, 'allocationPolicy'))
+      fail('catalog_policy_action', 'Usa el guardado conjunto para cambiar la distribución financiera.');
+    const id = identity(data.id), patch = saving ? patchInput(data.patch) : {};
     const expected = data.expectedToken;
     if (expected !== null && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))) fail('catalog_version', 'Recarga el catálogo y vuelve a abrir el artículo.', 409);
-    const fingerprint = hash({ action, id, expected, patch });
+    const fingerprint = hash({ action, id, expected, patch, ...(withPolicy ? { allocationPolicy: data.allocationPolicy } : {}) });
     return db.runTransaction(async transaction => {
       const get = ref => transaction.get(ref), actor = await actorFor(get, db, uid, true);
+      if (withPolicy) {
+        // admin is the intersection of the existing catalog writers and finance policy writers.
+        if (actor.role !== 'admin') fail('permission_denied', 'Tu cuenta no puede aprobar la política de distribución del catálogo.', 403);
+        if (commercialEnabled() !== true) fail('module_disabled', 'El módulo comercial de DEMAC aún no está habilitado.', 503);
+      }
       if (action === 'delete_catalog_item' && !['admin','supervisor'].includes(actor.role)) fail('permission_denied', 'Solo administración puede eliminar un artículo.', 403);
       const ref = db.collection('services').doc(id);
       // Stable per version: a lost response can be retried exactly, never replayed with a different patch.
@@ -105,8 +149,8 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
       const now = clock().toISOString();
       const next = { ...before, ...patch, updatedAt: now, updatedById: uid, updatedByName: actor.name, catalogRevision: randomUUID() };
       if (!before) Object.assign(next, { createdAt: now, createdById: uid, createdByName: actor.name });
-      if (action === 'save_catalog_item') validate(next, before, patch);
-      const oldCode = before ? bookingCode({ ...before, id }) : '', newCode = action === 'save_catalog_item' ? bookingCode({ ...next, id }) : '';
+      if (saving) validate(next, before, patch);
+      const oldCode = before ? bookingCode({ ...before, id }) : '', newCode = saving ? bookingCode({ ...next, id }) : '';
       const oldClaim = oldCode ? await get(claimRef(db, oldCode)) : null;
       const newClaim = newCode ? newCode === oldCode ? oldClaim : await get(claimRef(db, newCode)) : null;
       if (newCode) {
@@ -127,11 +171,16 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
         }
         if ((await get(db.collection('commercialProductStock').doc(id))).exists) fail('catalog_linked', 'El producto tiene inventario vinculado. Desactívalo en vez de eliminarlo.', 409);
       }
+      const policyWrites = withPolicy
+        ? await planCatalogPolicy({ db, get, id, next, allocationPolicy: data.allocationPolicy, actor, now })
+        : [];
+      for (const write of policyWrites) transaction.set(write.ref, write.value);
       if (oldCode && oldCode !== newCode && oldClaim?.exists && oldClaim.data().serviceId === id) transaction.delete(claimRef(db, oldCode));
       if (newCode) transaction.set(claimRef(db, newCode), { serviceId: id, bookingCode: newCode });
       if (!identitySnapshot.exists) transaction.set(identityRef, { createdAt: now, serviceId: id });
       if (action === 'delete_catalog_item') transaction.delete(ref); else transaction.set(ref, next);
-      transaction.set(auditRef, { action, fingerprint, at: now, actor, before, after: action === 'delete_catalog_item' ? null : next });
+      transaction.set(auditRef, { action, fingerprint, at: now, actor, before, after: saving ? next : null,
+        ...(withPolicy ? { allocationPolicyVersion: data.allocationPolicy.expectedVersion + 1 } : {}) });
       return { success: true, item: action === 'delete_catalog_item' ? null : project(id, next) };
     });
   }

@@ -32,3 +32,13 @@ An independent Firestore emulator test exercised a 10,000-florin native sale and
 A separate Chromium review opened both periods with the real report component and verified the on-screen and printable tables. On mobile it opened the historical classification editor for an unclassified amount. Review identified a need to show the exact reason for each reconciliation warning and to flag rules supplied after a historical close. Both were addressed. Receipt and invoice permissions remain independent of access to internal cost data.
 
 Report totals reflect effective receipt dates at the time of consultation. Corrections to prior receipts require reconciliation with bank transfers already executed. Older open invoices are included through paginated reads. Live bank activity and production-volume latency were not verified in the isolated tests.
+
+## Catalog rules on a mixed invoice
+
+The catalog saves the approved private allocation policy and the sale-price edit together. The current catalog writer and the financial policy writer must both authorize the actor. A retry uses the same command fingerprint and each record has its own concurrency check. Ordinary catalog edits never overwrite a financial policy.
+
+Independent Firestore verification created an air conditioner at Afl 1,000 with Afl 600 replacement and a material at Afl 200 with Afl 76 replacement. Their marketing / profit / operating target rates were 5 / 20 / 8 and 10 / 30 / 15 percent respectively, with an example 7 percent tax reserve on both. Each Afl 600 payment assigned Afl 42 tax, 35 marketing, 130 profit, 300 equipment replacement, 38 material replacement and 55 operations. Changing the current catalog policy after issuance preserved the invoice's original allocation on the later payment. A customer print view was checked separately for internal costs and percentages.
+
+Review identified that an explicit zero operating goal must remain distinguishable from choosing the operating remainder. Both settings can be saved intentionally. An older writer omitting a field cannot clear an existing explicit operating goal. A failed catalog or financial version check rolls back the full edit. Production cutover requires the commercial switch in both the office catalog and commercial services.
+
+Chromium exercised the real catalog form for a product, an installation material and a service, including an interrupted save and recovery, a mobile session and restricted access. The suggested-price regression uses a cost of Afl 10.02 with 7%, 30%, 10% and 15% destinations: Afl 26.38 covers the individually rounded allocations. A receipt allocation and the private report's original-line rates were verified after editing the current item defaults.

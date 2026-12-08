@@ -1,6 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { commercialRequest, commercialWorkspaceEnabled } from '@/lib/commercial-workspace';
+import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft } from '@/lib/catalog-allocation';
+import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
+import { CatalogAllocationFields } from './catalog-allocation-fields';
 import { loadFirebasePrincipal } from '@/lib/firebase/principal';
 import {
   catalogItemType,
@@ -11,6 +15,8 @@ import {
   materializeCatalogDraft,
   newCatalogItemId,
   setCatalogItemActive,
+  saveCatalogItemWithPolicy,
+  type CatalogPolicyCommand,
   updateCatalogItem,
   type CatalogDraft,
   type CatalogItem,
@@ -21,6 +27,9 @@ import styles from './service-catalog-workspace.module.css';
 
 const filters = ['Todos', 'Servicio', 'Producto'] as const;
 type CatalogFilter = typeof filters[number];
+type PolicyEditor = { id: string; owner: string; status: 'loading' | 'ready' | 'error'; enabled: boolean;
+  original: CatalogPolicy | null; draft: RuleDraft; error: string };
+const recoveryKey = (uid: string) => 'demac.erp.catalog-policy.pending.v1.' + uid;
 
 function money(value: number) {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'AWG', minimumFractionDigits: 2 }).format(value);
@@ -81,6 +90,24 @@ export function ServiceCatalogWorkspace() {
   const [saving, setSaving] = useState(false);
   const [editorError, setEditorError] = useState('');
   const readVersion = useRef(0);
+  const policyVersion = useRef(0);
+  const [policyEditor, setPolicyEditor] = useState<PolicyEditor | null>(null);
+  const [pending, setPending] = useState<{ owner: string; command: CatalogPolicyCommand } | null>(null);
+  const submitting = useRef(false);
+  const canApprove = commercialWorkspaceEnabled && principal?.role === 'super_admin';
+  const pendingCommand = canApprove && pending?.owner === principal?.userId ? pending?.command : null;
+
+  useEffect(() => {
+    if (!canApprove || !principal) { setPending(null); return; }
+    try {
+      const raw = sessionStorage.getItem(recoveryKey(principal.userId));
+      const command = raw ? JSON.parse(raw) as CatalogPolicyCommand : null;
+      if (command && (!command.id || command.id !== command.patch?.id || !command.allocationPolicy)) throw Error();
+      setPending(command ? { owner: principal.userId, command } : null);
+    } catch {
+      setError('No se pudo recuperar el último guardado de este operador. Revisa el catálogo antes de registrar artículos.');
+    }
+  }, [canApprove, principal?.userId]);
 
   const refresh = async () => {
     const version = ++readVersion.current;
@@ -99,7 +126,7 @@ export function ServiceCatalogWorkspace() {
     }
   };
 
-  useEffect(() => { void refresh(); return () => { ++readVersion.current; }; }, []);
+  useEffect(() => { void refresh(); return () => { ++readVersion.current; ++policyVersion.current; }; }, []);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -119,6 +146,31 @@ export function ServiceCatalogWorkspace() {
   const legacyServices = items.filter((item) => catalogMigrationState(item) === 'legacy_service').length;
   const products = items.filter((item) => catalogItemType(item) === 'Producto').length;
 
+  const preparePolicy = (id: string, existing: boolean) => {
+    const version = ++policyVersion.current;
+    setPolicyEditor(null);
+    if (!canApprove || !principal) return;
+    const initial: PolicyEditor = { id, owner: principal.userId, status: existing ? 'loading' : 'ready',
+      enabled: !existing, original: null, draft: draftFromPolicy(), error: '' };
+    setPolicyEditor(initial);
+    if (!existing) return;
+    commercialRequest<{ policy: CatalogPolicy | null }>('get_allocation_policy', { catalogItemId: id }, undefined, principal.userId)
+      .then(({ policy }) => {
+        if (version === policyVersion.current)
+          setPolicyEditor({ ...initial, status: 'ready', enabled: Boolean(policy), original: policy, draft: draftFromPolicy(policy) });
+      })
+      .catch(cause => {
+        if (version === policyVersion.current)
+          setPolicyEditor({ ...initial, status: 'error', error: cause instanceof Error ? cause.message : 'Regla no disponible.' });
+      });
+  };
+
+  const closeEditor = () => {
+    ++policyVersion.current;
+    setPolicyEditor(null);
+    setEditorOpen(false);
+  };
+
   const openNew = (type: CatalogItemType) => {
     const next = draftFromCatalogItem();
     next.itemType = type;
@@ -128,7 +180,9 @@ export function ServiceCatalogWorkspace() {
     setDraft(next);
     setEditingId(null);
     setEditingBase(undefined);
-    setDraftId(newCatalogItemId(type));
+    const id = newCatalogItemId(type);
+    setDraftId(id);
+    preparePolicy(id, false);
     setEditorError('');
     setEditorOpen(true);
   };
@@ -137,6 +191,7 @@ export function ServiceCatalogWorkspace() {
     try { setDraft(draftFromCatalogItem(item)); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Revisa la configuración de tarifa.'); return; }
     setEditingBase(item);
     setEditingId(item.id);
+    preparePolicy(item.id, true);
     setEditorError('');
     setEditorOpen(true);
   };
@@ -167,8 +222,49 @@ export function ServiceCatalogWorkspace() {
     });
   };
 
+  const acceptSaved = (saved: CatalogItem) => {
+    ++readVersion.current;
+    setLoading(false);
+    setItems((current) => [...current.filter((candidate) => candidate.id !== saved.id), saved]
+      .sort((a, b) => (catalogItemType(a) + a.name).localeCompare(catalogItemType(b) + b.name)));
+    setSelectedId(saved.id);
+    closeEditor();
+  };
+
+  const persistRule = async (command: CatalogPolicyCommand, uid: string, recovering: boolean) => {
+    const key = recoveryKey(uid);
+    // Memoize the exact sale price, catalog token and private inputs across a lost response.
+    sessionStorage.setItem(key, JSON.stringify(command));
+    setPending({ owner: uid, command });
+    try {
+      const item = await saveCatalogItemWithPolicy(command, uid);
+      sessionStorage.removeItem(key);
+      setPending(null);
+      return item;
+    } catch (cause) {
+      if (!officeBookingOutcomeUnknown(cause) && !(recovering && /session|sesión|permission|auth/i.test(String(cause)))) {
+        sessionStorage.removeItem(key);
+        setPending(null);
+      }
+      throw cause;
+    }
+  };
+
+  const recoverSave = async () => {
+    if (!principal || !pendingCommand || submitting.current) return;
+    submitting.current = true;
+    setSaving(true); setError(''); setEditorError('');
+    try {
+      const item = await persistRule(pendingCommand, principal.userId, true);
+      acceptSaved(item);
+      setMessage(item.name + ' · Artículo y regla confirmados.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo confirmar el guardado.');
+    } finally { submitting.current = false; setSaving(false); }
+  };
+
   const save = async () => {
-    if (!principal || !editable || saving) return;
+    if (!principal || !editable || saving || submitting.current || pendingCommand) return;
     const name = draft.name.trim();
     if (!name) return setEditorError('Name is required.');
     if (draft.itemType === 'Servicio') {
@@ -177,6 +273,7 @@ export function ServiceCatalogWorkspace() {
       if (minutes > 720) return setEditorError('Service duration cannot exceed 12 hours.');
     }
 
+    submitting.current = true;
     setSaving(true);
     setEditorError('');
     try {
@@ -189,17 +286,19 @@ export function ServiceCatalogWorkspace() {
         actorId: principal.userId,
         actorName: principal.displayName,
       });
-      const saved = existing ? await updateCatalogItem(item) : await createCatalogItem(item);
-      ++readVersion.current;
-      setLoading(false);
-      setItems((current) => [...current.filter((candidate) => candidate.id !== saved.id), saved]
-        .sort((left, right) => `${catalogItemType(left)}-${left.name}`.localeCompare(`${catalogItemType(right)}-${right.name}`)));
-      setSelectedId(saved.id);
-      setEditorOpen(false);
-      setMessage(existing ? `${saved.name} updated in the canonical Firestore catalog.` : `${saved.name} created in the canonical Firestore catalog.`);
+      const editor = canApprove && policyEditor?.owner === principal.userId && policyEditor.id === id ? policyEditor : null;
+      const policy = editor?.enabled && editor.status === 'ready' ? buildPolicyWrite(editor.draft, editor.original, draft.itemType === 'Producto') : undefined;
+      if (policy && !draft.active) throw Error('Activa el artículo antes de aprobar su regla.');
+      const saved = policy
+        ? await persistRule({ id, expectedToken: existing?.catalogToken ?? null, patch: item, allocationPolicy: policy }, principal.userId, false)
+        : existing ? await updateCatalogItem(item) : await createCatalogItem(item);
+      acceptSaved(saved);
+      setMessage(policy ? saved.name + ' · Artículo y regla guardados.' : existing ? `${saved.name} updated in the canonical Firestore catalog.` : `${saved.name} created in the canonical Firestore catalog.`);
+
     } catch (cause) {
       setEditorError(cause instanceof Error ? cause.message : 'The catalog item could not be saved.');
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
@@ -243,6 +342,9 @@ export function ServiceCatalogWorkspace() {
         <article><span>Products</span><strong>{products}</strong></article>
       </section>
 
+      {pendingCommand && <div className={styles.notice} role="status">
+        Guardado pendiente de confirmar · {pendingCommand.patch.name}. <button className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Confirmar guardado pendiente</button>
+      </div>}
       {error ? <div className={`${styles.notice} ${styles.error}`}>{error}</div> : null}
       {message ? <div className={styles.notice}>{message}</div> : null}
       {!editable && principal ? <div className={styles.notice}>You have read-only catalog access with role <strong>{principal.role}</strong>. Operations / Office or Super Admin can change canonical definitions.</div> : null}
@@ -307,13 +409,13 @@ export function ServiceCatalogWorkspace() {
       </section>
 
       {editorOpen ? (
-        <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setEditorOpen(false); }}>
+        <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeEditor(); }}>
           <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="Catalog editor">
             <header className={styles.drawerHeader}>
               <div><div className={styles.eyebrow}>{editingId ? 'Edit canonical record' : 'New canonical record'}</div><h2>{editingId ? 'Edit catalog item' : 'Create catalog item'}</h2><p>Los cambios se guardan con control de versión. Si otro operador modifica el artículo, tu borrador se conserva.</p></div>
-              <button className={styles.close} type="button" disabled={saving} onClick={() => setEditorOpen(false)}>×</button>
+              <button className={styles.close} type="button" disabled={saving} onClick={closeEditor}>×</button>
             </header>
-            <fieldset className={styles.drawerBody} disabled={saving} style={{ border: 0, margin: 0, minWidth: 0 }}>
+            <fieldset className={styles.drawerBody} disabled={saving || Boolean(pendingCommand)} style={{ border: 0, margin: 0, minWidth: 0 }}>
               {editorError ? <div className={`${styles.notice} ${styles.error}`}>{editorError}</div> : null}
 
               <section className={styles.formSection}>
@@ -329,13 +431,28 @@ export function ServiceCatalogWorkspace() {
               </section>
 
               <section className={styles.formSection}>
-                <header><strong>Sales</strong><span>For now, the catalog only needs the description and selling price. Accounting integration will be governed separately later.</span></header>
+                <header><strong>Sales</strong><span>Descripción y precio de venta al cliente.</span></header>
                 <label className={styles.field}><span>Description</span><textarea className={styles.textarea} value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} /></label>
                 <div className={styles.grid2} style={{ marginTop: 9 }}>
                   <label className={styles.field}><span>Price (AWG)</span><input className={styles.input} type="number" min="0" step="0.01" value={draft.basePrice} onChange={(event) => setDraft((current) => ({ ...current, basePrice: event.target.value }))} /><small>Vacío = por cotizar. Cero debe escribirse explícitamente.</small></label>
                   <label className={styles.field}><span>Income account</span><input className={styles.input} value={incomeAccountPlaceholder(draft.itemType)} disabled /><small>Reference only for now. It is not yet connected to accounting postings or a chart of accounts.</small></label>
                 </div>
               </section>
+
+              {canApprove && policyEditor && policyEditor.owner === principal?.userId && policyEditor.id === (editingId ?? draftId) && <section className={styles.formSection}>
+                <header><strong>Distribución y precio por artículo</strong><span>Los porcentajes se aplican al importe de venta de cada línea. Para un insumo de uso interno, registra el gasto o consumo correspondiente.</span></header>
+                {policyEditor.status === 'loading' ? <p role="status">Consultando la regla de este artículo…</p>
+                  : policyEditor.status === 'error' ? <div className={styles.notice} role="alert">{policyEditor.error} El guardado básico conserva la distribución vigente.
+                    <button className={styles.button} onClick={() => preparePolicy(policyEditor.id, true)}>Volver a consultar</button></div>
+                  : <>
+                    <label className={styles.checkbox}><input type="checkbox" checked={policyEditor.enabled}
+                      onChange={e => setPolicyEditor({ ...policyEditor, enabled: e.target.checked })} />
+                      {policyEditor.original ? 'Editar la regla de este artículo' : 'Configurar la regla de este artículo'}</label>
+                    {policyEditor.enabled && <CatalogAllocationFields draft={policyEditor.draft}
+                      change={next => setPolicyEditor({ ...policyEditor, draft: next })} price={draft.basePrice}
+                      physicalProduct={draft.itemType === 'Producto'} priceMode={draft.pricingDefinition.mode} setPrice={basePrice => setDraft(current => ({ ...current, basePrice }))} />}
+                  </>}
+              </section>}
 
               {draft.itemType === 'Servicio' && draft.serviceDefinition ? (
                 <section className={styles.formSection}>
@@ -346,7 +463,8 @@ export function ServiceCatalogWorkspace() {
                 </section>
               ) : null}
             </fieldset>
-            <footer className={styles.drawerFooter}><button className={styles.button} type="button" disabled={saving} onClick={() => setEditorOpen(false)}>Cancel</button><button className={`${styles.button} ${styles.primary}`} type="button" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save canonical item'}</button></footer>
+            {pendingCommand && <div className={styles.notice}>Este guardado requiere confirmación. <button type="button" className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Reintentar el guardado original</button></div>}
+            <footer className={styles.drawerFooter}><button className={styles.button} type="button" disabled={saving} onClick={closeEditor}>Cancel</button><button className={`${styles.button} ${styles.primary}`} type="button" disabled={saving || Boolean(pendingCommand) || (canApprove && policyEditor?.status === 'loading')} onClick={() => void save()}>{saving ? 'Saving…' : 'Save canonical item'}</button></footer>
           </aside>
         </div>
       ) : null}
