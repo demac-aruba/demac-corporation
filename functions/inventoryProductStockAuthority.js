@@ -1,3 +1,4 @@
+const { validPhysicalQuantity, planPhysicalValuation, writeValuations } = require("./inventoryReplenishmentValuation");
 const crypto = require("node:crypto");
 
 const INVENTORY_PRODUCT_STOCK_VERSION = 1;
@@ -41,10 +42,10 @@ function hashKey(value, size = 40) {
   return crypto.createHash("sha256").update(String(value ?? "")).digest("hex").slice(0, size);
 }
 
-function strictCount(value, field, details = {}, fallback = undefined) {
+function strictCount(value, field, details, fallback, use) {
   if ((value === undefined || value === null || value === "") && fallback !== undefined) return fallback;
   const count = Number(value);
-  if (!Number.isSafeInteger(count) || count < 0) {
+  if (!validPhysicalQuantity(count, use)) {
     throw new InventoryProductStockAuthorityError(
       INVENTORY_PRODUCT_STOCK_ERROR_CODES.PRODUCT_STOCK_INVALID,
       "Location-aware commercial stock contains an invalid quantity.",
@@ -54,7 +55,7 @@ function strictCount(value, field, details = {}, fallback = undefined) {
   return count;
 }
 
-function normalizeLocationBalance(raw, locationId) {
+function normalizeLocationBalance(raw, locationId, use) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new InventoryProductStockAuthorityError(
       INVENTORY_PRODUCT_STOCK_ERROR_CODES.PRODUCT_STOCK_INVALID,
@@ -62,10 +63,10 @@ function normalizeLocationBalance(raw, locationId) {
       { locationId },
     );
   }
-  const onHand = strictCount(raw.onHand, "onHand", { locationId });
-  const reserved = strictCount(raw.reserved, "reserved", { locationId }, 0);
-  const minimum = strictCount(raw.minimum, "minimum", { locationId }, 0);
-  const target = strictCount(raw.target, "target", { locationId }, minimum);
+  const onHand = strictCount(raw.onHand, "onHand", { locationId }, undefined, use);
+  const reserved = strictCount(raw.reserved, "reserved", { locationId }, 0, use);
+  const minimum = strictCount(raw.minimum, "minimum", { locationId }, 0, use);
+  const target = strictCount(raw.target, "target", { locationId }, minimum, use);
   if (reserved > onHand || target < minimum) {
     throw new InventoryProductStockAuthorityError(
       INVENTORY_PRODUCT_STOCK_ERROR_CODES.PRODUCT_STOCK_INVALID,
@@ -94,22 +95,26 @@ function locationBalances(stock = {}) {
         "Location-aware commercial stock contains an empty location identity.",
       );
     }
-    balances[locationId] = normalizeLocationBalance(balance, locationId);
+    balances[locationId] = normalizeLocationBalance(balance, locationId, stock.inventoryUse || "equipment");
   }
   return balances;
+}
+
+function roundStock(value) {
+  return Math.round(value * 1000) / 1000;
 }
 
 function deriveProductStock(stock = {}) {
   const balances = locationBalances(stock);
   const totals = Object.values(balances).reduce((sum, balance) => ({
-    onHand: sum.onHand + balance.onHand,
-    reserved: sum.reserved + balance.reserved,
+    onHand: roundStock(sum.onHand + balance.onHand),
+    reserved: roundStock(sum.reserved + balance.reserved),
   }), { onHand: 0, reserved: 0 });
   return {
     balances,
     onHand: totals.onHand,
     reserved: totals.reserved,
-    available: totals.onHand - totals.reserved,
+    available: roundStock(totals.onHand - totals.reserved),
   };
 }
 
@@ -135,7 +140,7 @@ function sourceLocationStock(stock = {}, sourceLocationId = "") {
     sourceLocationId: id,
     onHand: balance.onHand,
     reserved: balance.reserved,
-    available: balance.onHand - balance.reserved,
+    available: roundStock(balance.onHand - balance.reserved),
     aggregate: {
       onHand: projection.onHand,
       reserved: projection.reserved,
@@ -174,7 +179,7 @@ function inventoryMovementIdentity(reservationId, operation) {
 }
 
 function nextLocationBalance(balance, quantity, operation, details) {
-  const available = balance.onHand - balance.reserved;
+  const available = roundStock(balance.onHand - balance.reserved);
   if (operation === PRODUCT_STOCK_OPERATIONS.RESERVE) {
     if (available < quantity) {
       throw new InventoryProductStockAuthorityError(
@@ -183,7 +188,7 @@ function nextLocationBalance(balance, quantity, operation, details) {
         { ...details, requested: quantity, available },
       );
     }
-    return { ...balance, reserved: balance.reserved + quantity };
+    return { ...balance, reserved: roundStock(balance.reserved + quantity) };
   }
   if (balance.reserved < quantity) {
     throw new InventoryProductStockAuthorityError(
@@ -193,7 +198,7 @@ function nextLocationBalance(balance, quantity, operation, details) {
     );
   }
   if (operation === PRODUCT_STOCK_OPERATIONS.RELEASE) {
-    return { ...balance, reserved: balance.reserved - quantity };
+    return { ...balance, reserved: roundStock(balance.reserved - quantity) };
   }
   if (operation === PRODUCT_STOCK_OPERATIONS.COMMIT) {
     if (balance.onHand < quantity) {
@@ -203,7 +208,7 @@ function nextLocationBalance(balance, quantity, operation, details) {
         { ...details, requested: quantity, onHand: balance.onHand },
       );
     }
-    return { ...balance, onHand: balance.onHand - quantity, reserved: balance.reserved - quantity };
+    return { ...balance, onHand: roundStock(balance.onHand - quantity), reserved: roundStock(balance.reserved - quantity) };
   }
   throw new InventoryProductStockAuthorityError(
     INVENTORY_PRODUCT_STOCK_ERROR_CODES.INVALID_REQUEST,
@@ -219,6 +224,7 @@ async function applyLocationAwareProductStockMutation({
   stockSnapshot,
   productId,
   productName = "",
+  inventoryUse,
   sourceLocationId,
   quantity,
   operation,
@@ -241,15 +247,16 @@ async function applyLocationAwareProductStockMutation({
   const itemId = cleanText(productId, 160);
   const locationId = cleanText(sourceLocationId, 160);
   const reservation = cleanText(reservationId, 180);
+  const stock = stockSnapshot.data() || {};
+  const use = inventoryUse || stock.inventoryUse || "equipment";
   const units = Number(quantity);
-  if (!itemId || !reservation || !Number.isSafeInteger(units) || units <= 0) {
+  if (!itemId || !reservation || !validPhysicalQuantity(units, use) || units <= 0) {
     throw new InventoryProductStockAuthorityError(
       INVENTORY_PRODUCT_STOCK_ERROR_CODES.INVALID_REQUEST,
-      "A product, reservation, and positive whole-number quantity are required.",
+      "A product, reservation, and positive quantity valid for this catalog item are required.",
     );
   }
   const sourceLocation = await resolveInventorySourceLocation({ db, reader: transaction, sourceLocationId: locationId, collections });
-  const stock = stockSnapshot.data() || {};
   const linkedProductId = cleanText(stock.productId, 160);
   if (stock.active === false || (linkedProductId && linkedProductId !== itemId)) {
     throw new InventoryProductStockAuthorityError(
@@ -258,7 +265,7 @@ async function applyLocationAwareProductStockMutation({
       { productId: itemId },
     );
   }
-  const projection = deriveProductStock(stock);
+  const projection = deriveProductStock({ ...stock, inventoryUse: use });
   const before = projection.balances[locationId];
   if (!before) {
     throw new InventoryProductStockAuthorityError(
@@ -270,8 +277,8 @@ async function applyLocationAwareProductStockMutation({
   const after = nextLocationBalance(before, units, operation, { productId: itemId, sourceLocationId: locationId });
   const balances = { ...projection.balances, [locationId]: after };
   const totals = Object.values(balances).reduce((sum, balance) => ({
-    onHand: sum.onHand + balance.onHand,
-    reserved: sum.reserved + balance.reserved,
+    onHand: roundStock(sum.onHand + balance.onHand),
+    reserved: roundStock(sum.reserved + balance.reserved),
   }), { onHand: 0, reserved: 0 });
   const movementId = inventoryMovementIdentity(reservation, operation);
   const movementRef = db.collection(collections.movements).doc(movementId);
@@ -308,8 +315,13 @@ async function applyLocationAwareProductStockMutation({
     performedById: actorId,
     performedByName: actorName,
   };
+  if (operation === PRODUCT_STOCK_OPERATIONS.COMMIT) {
+    const valuation = await planPhysicalValuation({ db, tx: transaction, movement, beforeOnHand: before.onHand, inventoryUse: use });
+    writeValuations(transaction, valuation);
+  }
   transaction.set(stockRef, {
     productId: itemId,
+    inventoryUse: use,
     version: 2,
     active: stock.active !== false,
     balances,
@@ -328,10 +340,10 @@ async function applyLocationAwareProductStockMutation({
       sourceLocationId: locationId,
       onHand: after.onHand,
       reserved: after.reserved,
-      available: after.onHand - after.reserved,
+      available: roundStock(after.onHand - after.reserved),
       aggregateOnHand: totals.onHand,
       aggregateReserved: totals.reserved,
-      aggregateAvailable: totals.onHand - totals.reserved,
+      aggregateAvailable: roundStock(totals.onHand - totals.reserved),
     },
   };
 }

@@ -65,7 +65,7 @@ function Delivery({
         setLocations(
           snapshot.locations.filter((l) => {
             const b = item?.balances?.[l.id];
-            return l.active && !l.readOnly && b && b.onHand - b.reserved >= line.quantity;
+            return l.active && !l.readOnly && b && Math.round(b.onHand * 1000) - Math.round(b.reserved * 1000) >= Math.round(line.quantity * 1000);
           }),
         );
       } catch (e) {

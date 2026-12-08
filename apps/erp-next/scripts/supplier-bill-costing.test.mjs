@@ -288,3 +288,55 @@ test('version-one drafts round-trip old lines and real, simulated or unfinished 
   }
 });
 
+
+test('supplier registration keeps quantities and sale rules per SKU and distinguishes invoiced dollars from landed florins', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const header = { date: '2026-12-01', supplier: 'Clima', reference: 'A-32', currency: 'USD', wire: '2', generalImport: '50' };
+  const uses = ['equipment', 'material', 'consumable', 'internal'];
+  const rows = Array.from({ length: 10 }, (_, index) => {
+    const use = uses[index % uses.length];
+    return { ...newPurchaseLine(use), isNew: true, itemId: 'id-' + index, sku: 'AC-' + index, name: 'Artículo ' + index,
+      unit: use === 'equipment' ? 'unidad' : 'm', unitCost: '150', quantity: use === 'equipment' ? '2' : '1,25',
+      ...(use !== 'internal' && { marketing: String(10 + index), profit: '20', operations: '15' }) };
+  });
+  const command = supplierBillCommand(header, rows, '2026-12-08');
+  assert.equal(command.lines.length, 10);
+  assert.deepEqual(command.lines.map(x => x.marketing), ['10', '11', '12', '', '14', '15', '16', '', '18', '19']);
+  assert.equal(command.lines[0].key, undefined);
+  const preview = previewPurchaseLine(header, rows[0], '2026-12-08');
+  assert.equal(preview.cost.supplierTotal, 30000n);
+  assert.equal(preview.cost.landedTotal, 82620n);
+  assert.equal(preview.quote.recommended, 86063n);
+  assert.equal(preview.quote.allocation.taxes, 6024n);
+  assert.equal(previewPurchaseLine(header, rows[3], '2026-12-08').quote, null);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[1], operations: '' }], '2026-12-08'), /operaciones/i);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], isNew: false }], '2026-12-08'), /versión/);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], quantity: '1.5' }], '2026-12-08'), /cantidad/);
+  assert.throws(() => supplierBillCommand(header, [rows[1], { ...rows[1], quantity: '3' }], '2026-12-08'), /ya está/);
+});
+
+test('supplier receiving displays the exact remaining balance for each invoiced item across partial deliveries', async () => {
+  const { pendingUnits, receivedUnits } = await import('../components/commercial/supplier-bill-model.ts');
+  const expense = { stockReceipts: [
+    { lineId: 'l1', quantity: 0.1 }, { lineId: 'l1', quantity: 0.2 }, { lineId: 'l2', quantity: 5 },
+  ] };
+  assert.equal(receivedUnits(expense, 'l1'), 0.3);
+  assert.equal(pendingUnits(expense, { lineId: 'l1', purchase: { quantity: 0.5 } }), 0.2);
+  assert.equal(pendingUnits(expense, { lineId: 'l2', purchase: { quantity: 5 } }), 0);
+  assert.equal(pendingUnits(expense, { lineId: 'l3', purchase: { quantity: 1.25 } }), 1.25);
+});
+
+test('supplier pricing keeps other existing replacement costs out of physical purchase value', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const header = { date:'2026-12-01', supplier:'Clima', reference:'B-3', currency:'AWG', wire:'', generalImport:'' };
+  const row = { ...newPurchaseLine(), itemId:'old', name:'Equipo', unit:'unidad', expectedToken:'rev',
+    unitCost:'100', marketing:'10', profit:'20', operations:'13', otherReplacementCents:5000 };
+  const { cost, quote } = previewPurchaseLine(header,row,'2026-12-08');
+  assert.equal(cost.landed,10000n);
+  assert.equal(cost.landedTotal,10000n);
+  assert.equal(quote.allocation.restock,15000n);
+  assert.equal(quote.recommended,30000n);
+  assert.equal(supplierBillCommand(header,[row],'2026-12-08').lines[0].otherReplacementCents,undefined);
+});

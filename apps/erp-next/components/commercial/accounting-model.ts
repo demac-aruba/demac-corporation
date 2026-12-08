@@ -23,6 +23,11 @@ export type Expense = {
   reference: string;
   currency: 'AWG';
   status: 'active' | 'void';
+  type?: string;
+  supplierCurrency?: 'AWG' | 'USD';
+  supplierTotalMinor?: number;
+  landedTotalCents?: number;
+  receiptStatus?: 'pending' | 'partial' | 'received';
   stockReceipts?: {
     lineId: string;
     itemId: string;
@@ -34,6 +39,8 @@ export type Expense = {
   }[];
   lines: {
     lineId: string;
+    purchase?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; unit: string;
+      unitLandedCostCents: number; use: 'equipment' | 'material' | 'consumable' | 'internal' };
     accountId: string;
     description: string;
     amountCents: number;

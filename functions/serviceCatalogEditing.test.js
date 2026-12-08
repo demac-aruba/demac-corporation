@@ -153,3 +153,26 @@ test('a finance-only policy change rejects stale combined editing without changi
   await rejects(call(withPolicy,{...data,expectedToken:created.item.catalogToken,patch:{basePrice:501},allocationPolicy:itemRule({expectedVersion:1})},'admin'),'aborted');
   assert.deepEqual([...db.store],before);
 });
+test('inventory units belong to physical catalog entries and cannot reinterpret counted stock', async () => {
+  const product = { name: 'Copper pipe', itemType: 'Producto', durationMinutes: 0, basePrice: 25 };
+  const { save, db } = fixture();
+  const material = await save('copper', { ...product, inventoryUse: 'material', inventoryUnit: 'm' });
+  assert.equal(material.item.inventoryUnit, 'm');
+  await rejects(save('copper', { inventoryUnit: 'ft' }, material.item.catalogToken), 'catalog_unit');
+  await rejects(save('copper', { inventoryUse: 'equipment' }, material.item.catalogToken), 'catalog_unit');
+  await rejects(save('service-with-stock', service({ inventoryUse: 'material' })), 'catalog_type');
+  const legacy = await save('split', product);
+  db.write('commercialProductStock/split', { balances: { 'WH-MAIN': { onHand: 3 } } });
+  await rejects(save('split', { inventoryUse: 'material', inventoryUnit: 'm' }, legacy.item.catalogToken), 'catalog_unit');
+  assert.equal((await save('split', { name: 'Split 12K' }, legacy.item.catalogToken)).item.name, 'Split 12K');
+});
+test('the standalone catalog enforces supplier SKU ownership and protects unreceived supplier items', async () => {
+  const base = { name: 'Split 12K', itemType: 'Producto', durationMinutes: 0, sku: 'INV-12K' };
+  const { save, db, call } = fixture();
+  const { item } = await save('air', base);
+  await rejects(save('second', { ...base, sku: 'inv-12k' }), 'already-exists');
+  const changed = await save('air', { sku: 'INV-12K-REV2' }, item.catalogToken);
+  assert.equal((await save('second', base)).success, true);
+  db.write('services/air/catalogIdentity/current', { supplierLinked: true });
+  await rejects(call('delete_catalog_item', { id: 'air', expectedToken: changed.item.catalogToken }, 'admin'), 'catalog_linked');
+});

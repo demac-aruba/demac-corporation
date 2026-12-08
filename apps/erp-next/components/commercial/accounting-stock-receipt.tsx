@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import type { Expense } from './accounting-model';
+import { pendingUnits, receivedUnits } from './supplier-bill-model';
 import { errorText } from './accounting-shell';
 import { getInventorySnapshot, type InventoryItem, type InventoryLocation } from '@/lib/inventory-authority';
 import styles from './accounting.module.css';
@@ -124,6 +125,51 @@ export function StockReceiptForm({
           <button className={styles.primary} disabled={!item || !locationId}>
             Confirmar entrada a stock
           </button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+
+export function SupplierStockReceiptForm({
+  expense, line, disabled, submit, cancel,
+}: {
+  expense: Expense;
+  line: Expense['lines'][number];
+  disabled: boolean;
+  submit: (data: object) => void;
+  cancel: () => void;
+}) {
+  const pending = pendingUnits(expense, line);
+  const [quantity, setQuantity] = useState(String(pending));
+  const [error, setError] = useState('');
+  const purchase = line.purchase;
+  if (!purchase) return null;
+  return (
+    <form className={styles.panel} onSubmit={e => {
+      e.preventDefault();
+      const raw = quantity.trim().replace(',', '.');
+      const units = Number(raw);
+      if (!/^\d+(?:\.\d{1,3})?$/.test(raw) || units <= 0 || units > pending ||
+          (purchase.use === 'equipment' && !Number.isSafeInteger(units))) {
+        setError('Indica una cantidad dentro del saldo pendiente. Los equipos se reciben en unidades enteras.');
+        return;
+      }
+      submit({ expenseId: expense.id, expectedExpenseVersion: expense.version, lineId: line.lineId,
+        itemId: purchase.itemId, itemKind: purchase.itemKind, locationId: 'WH-MAIN', quantity: units });
+    }}>
+      <h2>Recibir en depósito principal</h2>
+      <p>{expense.supplier} · {expense.reference} · {line.description}</p>
+      <p className={styles.hint}>Facturado {purchase.quantity} · Recibido {receivedUnits(expense, line.lineId)} · Pendiente {pending} {purchase.unit}</p>
+      <fieldset disabled={disabled}>
+        <label>Cantidad que llegó al depósito ({purchase.unit})
+          <input required inputMode="decimal" value={quantity} onChange={e => setQuantity(e.target.value)} />
+        </label>
+        {error && <p role="alert" className={styles.error}>{error}</p>}
+        <div className={styles.actions}>
+          <button type="button" onClick={cancel}>Cancelar</button>
+          <button className={styles.primary}>Confirmar recepción</button>
         </div>
       </fieldset>
     </form>

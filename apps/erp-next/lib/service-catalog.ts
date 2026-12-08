@@ -2,6 +2,7 @@ import { callOfficeBookingAuthority } from './office-booking-authority';
 import type { CatalogPolicyWrite } from './catalog-allocation';
 
 export type CatalogItemType = 'Servicio' | 'Producto';
+export type CatalogInventoryUse = 'equipment' | 'material' | 'consumable';
 export type CatalogPricingMode = 'fixed' | 'per_unit' | 'tiered_btu' | 'quote';
 
 export type CatalogPriceTier = {
@@ -31,6 +32,8 @@ export type CatalogItem = {
   id: string;
   name: string;
   itemType?: CatalogItemType;
+  inventoryUse?: CatalogInventoryUse;
+  inventoryUnit?: string;
   durationMinutes: number;
   basePrice: number | null;
   category: string;
@@ -52,6 +55,8 @@ export type CatalogItem = {
 export type CatalogDraft = {
   name: string;
   itemType: CatalogItemType;
+  inventoryUse?: CatalogInventoryUse;
+  inventoryUnit?: string;
   category: string;
   sku: string;
   description: string;
@@ -146,6 +151,8 @@ export function draftFromCatalogItem(item?: CatalogItem): CatalogDraft {
   return {
     name: item.name,
     itemType: type,
+    inventoryUse: item.inventoryUse,
+    inventoryUnit: item.inventoryUnit,
     category: item.category || type,
     sku: item.sku ?? '',
     description: item.description ?? '',
@@ -178,6 +185,10 @@ export function materializeCatalogDraft(args: {
     id: args.id,
     name: compactText(args.draft.name),
     itemType: type,
+    ...(type === 'Producto' && (args.draft.inventoryUse || args.draft.inventoryUnit || !args.existing) ? {
+      inventoryUse: args.draft.inventoryUse ?? 'equipment',
+      inventoryUnit: compactText(args.draft.inventoryUnit) || 'unidad',
+    } : {}),
     category: compactText(args.draft.category) || type,
     sku: compactText(args.draft.sku),
     description: compactText(args.draft.description),

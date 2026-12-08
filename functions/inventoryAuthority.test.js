@@ -856,3 +856,93 @@ test('inventory prices remain unknown for unpriced records while zero stays expl
     assert.equal(result.items.find(item=>item.id==='prod-12k').price,typeof value==='number'?value:null);
   }
 });
+
+test("dispatch funds the actual measured quantity once, preserves company stock in transit, and returns its historical cost", async () => {
+  const prefix = "commercialWorkspaces/DEMAC/";
+  const seed = productSeed(10, 0);
+  const itemId = "prod-12k";
+  Object.assign(seed.services[itemId], { inventoryUse: "material", inventoryUnit: "m" });
+  seed[prefix + "stockReplacementCosts"] = { ["product-" + itemId]: { unitCostCents: 1200, bucket: "materials" } };
+  const db = makeDb(seed);
+  const api = apiFor(db);
+  const amounts = () => [...(db.stores.get(prefix + "stockReplenishmentEvents") || new Map()).values()].map(e => e.amountCents);
+  async function pickup(sourceLocationId, destinationLocationId, quantity, key) {
+    const result = await api.createTransfer({ requestId: key, sourceLocationId, destinationLocationId,
+      lines: [{ itemKind: "product", itemId, quantity }] }, actor);
+    const transferId = result.transfer.id;
+    const args = { requestId: key + "-pickup", transferId };
+    await api.pickupTransfer(args, actor);
+    await api.pickupTransfer(args, actor);
+    return { requestId: key + "-receive", transferId };
+  }
+  const outbound = await pickup("WH-MAIN", "VAN-1", 3.25, "priced-outbound");
+  assert.deepEqual(amounts(), [3900]);
+  const snapshot = await api.getSnapshot();
+  const item = snapshot.items.find(value => value.id === itemId);
+  assert.deepEqual([item.inTransit, item.companyOnHand, item.balances["WH-MAIN"].onHand], [3.25, 10, 6.75]);
+  assert.ok(snapshot.movements.every(value => !("amountCents" in value)));
+  await api.receiveTransfer(outbound, actor);
+  await api.receiveTransfer(outbound, actor);
+  const onward = await pickup("VAN-1", "VAN-2", 1.75, "priced-van-move");
+  await api.receiveTransfer(onward, actor);
+  const consume = { requestId: "priced-van-consumption", itemKind: "product", itemId,
+    workOrderId: "WO-1", locationId: "VAN-2", quantity: 0.5 };
+  await api.issueToWorkOrder(consume, actor);
+  await api.issueToWorkOrder(consume, actor);
+  await assert.rejects(api.issueToWorkOrder({ ...consume, quantity: 1 }, actor), e => e.code === "idempotency_conflict");
+  assert.deepEqual(amounts(), [3900]);
+  await db.collection(prefix + "stockReplacementCosts").doc("product-" + itemId).set({ unitCostCents: 3000, bucket: "materials" });
+  const back = await pickup("VAN-2", "WH-MAIN", 1.25, "priced-material-return");
+  assert.deepEqual(amounts(), [3900]);
+  await api.receiveTransfer({ ...back, lines: [{ itemKind: "product", itemId, receivedQuantity: 1 }], discrepancyNote: "0.25 m perdido en tránsito" }, actor);
+  assert.deepEqual(amounts(), [3900, -1200]);
+  assert.equal((await api.getSnapshot()).items.find(value => value.id === itemId).companyOnHand, 9.25);
+  await api.issueToWorkOrder({ ...consume, locationId: "WH-MAIN", requestId: "priced-direct-consumption" }, actor);
+  assert.deepEqual(amounts(), [3900, -1200, 1500]);
+});
+
+test("legacy or unpriced issues are identified for reconciliation and cannot supply invented return credits", async () => {
+  const seed = productSeed();
+  seed.warehouseInventory.glue = { name: "Glue", inventoryUse: "internal", unit: "L", quantity: 2 };
+  const db = makeDb(seed);
+  const api = apiFor(db);
+  await api.issueToWorkOrder({ workOrderId: "WO-1", itemKind: "material", itemId: "glue",
+    quantity: 0.125, locationId: "WH-MAIN", requestId: "glue-missing-landed-cost" }, actor);
+  const [event] = [...db.stores.get("commercialWorkspaces/DEMAC/stockReplenishmentEvents").values()];
+  assert.equal(event.amountCents, null);
+  assert.equal(event.bucket, "consumables");
+  assert.match(event.date, /^\d{4}-\d{2}-\d{2}$/);
+  await assert.rejects(api.updateLocationInventoryState({ requestId: "stale-physical-count", itemKind: "material", itemId: "glue",
+    locationId: "WH-MAIN", expectedOnHand: 2, onHand: 1.5, minimum: 0, target: 2 }, actor), e => e.code === "stock_changed");
+});
+
+test("active inventory role names from the ERP can reach the governed inventory actions", async () => {
+  for (const role of ["warehouse", "operations"]) {
+    const seed = productSeed();
+    seed.users["office-1"].role = role;
+    const api = apiFor(makeDb(seed));
+    const profile = await api.authenticate({ headers: { authorization: "Bearer test-token" } });
+    assert.equal(profile.role, role);
+  }
+});
+
+test("opening stock uses its approved per-unit catalog basis including explicit zero, and flags ambiguous or unreceived costs", async () => {
+  const itemId = "prod-12k";
+  const prefix = "commercialWorkspaces/DEMAC/";
+  const approved = { catalogItemId: itemId, presetId: "", version: 1, unitEquipmentCostCents: 42500,
+    unitMaterialsCostCents: 0, unitConsumablesCostCents: 0, marketingBps: 500, profitBps: 2000,
+    approvedAt: "2026-01-16T12:00:00.000Z", approvedBy: "finance-1", reason: "Costo de apertura aprobado" };
+  for (const [policy, expected] of [[approved, 85000], [{ ...approved, unitEquipmentCostCents: 0 }, 0],
+    [{ ...approved, unitMaterialsCostCents: 7 }, null], [{ ...approved, supplierExpenseId: "pending" }, null]]) {
+    const seed = productSeed(0, 0);
+    seed[prefix + "allocationPolicies"] = { ["item-" + itemId]: policy };
+    const db = makeDb(seed);
+    const api = apiFor(db);
+    await api.setStockLevel({ requestId: "opening-equipment-count", itemId, itemKind: "product", locationId: "WH-MAIN", onHand: 3 }, actor);
+    await api.issueToWorkOrder({ requestId: "opening-equipment-issued", itemId, itemKind: "product", locationId: "WH-MAIN",
+      quantity: 2, workOrderId: "WO-1" }, actor);
+    const [event] = [...db.stores.get(prefix + "stockReplenishmentEvents").values()];
+    assert.equal(event.amountCents, expected);
+    if (expected !== null) assert.equal(event.costEvidence.policyVersion, 1);
+  }
+});

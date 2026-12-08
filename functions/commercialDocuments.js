@@ -102,7 +102,7 @@ async function catalogLines(read, data, accounts, now) {
     const item = items[index];
     if (!item || item.active === false) fail('invalid_catalog_item', 'Selecciona un artículo activo del catálogo.');
     const kind = catalogKind(item);
-    if (kind === 'product' && line.quantityMillis % 1000) fail('invalid_quantity', 'Los equipos y productos de stock se entregan por unidades enteras.');
+    if (kind === 'product' && line.quantityMillis % 1000 && !['material','consumable'].includes(item.inventoryUse)) fail('invalid_quantity', 'Este equipo se entrega por unidades enteras.');
     const capacity = catalogCapacity(item);
     if (capacity && line.btu && capacity !== line.btu) fail('invalid_capacity', 'La capacidad debe coincidir con el artículo seleccionado.');
     const btu = capacity || line.btu;
@@ -110,7 +110,7 @@ async function catalogLines(read, data, accounts, now) {
     const unitCents = Math.round(price.unitPrice * 100);
     const account = snapshotAccount(accounts, identity(inputs[index].accountId), 'income');
     return {
-      id: line.id, catalogItemId: line.serviceId, sku: text(item.sku, 220), kind, btu, label: text(item.name || item.label, 400) || line.serviceId,
+      id: line.id, catalogItemId: line.serviceId, sku: text(item.sku, 220), kind, ...(kind === 'product' && item.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), btu, label: text(item.name || item.label, 400) || line.serviceId,
       description: line.description ?? (typeof item.description === 'string' ? item.description.trim().slice(0, 1000) : ''), quantity: line.quantityMillis / 1000,
       accountId: account.id, account, unitCents, totalCents: lineMoney(unitCents, line.quantityMillis), pricingVersion: price.pricingVersion,
     };
@@ -209,12 +209,12 @@ async function issueAppointment({ data, actorId, now, today, read, readAppointme
     if ((!item && !nativeService) || !byLine.has(lineId)) fail('invalid_closure', 'La línea de la cita necesita revisión de catálogo y cuenta.', 409);
     const [line] = inputLines([{ id: lineId, quantity: source.quantity }]);
     const kind = nativeService ? 'service' : catalogKind(item);
-    if ((kind === 'product' && line.quantityMillis % 1000) || source.totalCents !== lineMoney(source.unitCents, line.quantityMillis)) {
+    if ((kind === 'product' && line.quantityMillis % 1000 && !['material','consumable'].includes(item?.inventoryUse)) || source.totalCents !== lineMoney(source.unitCents, line.quantityMillis)) {
       fail('invalid_closure', 'Las cantidades o importes de la cita requieren revisión.', 409);
     }
     const account = snapshotAccount(accounts, byLine.get(lineId), 'income');
     return {
-      id: lineId, catalogItemId, sku: text(item?.sku, 220), kind, presetId: nativeService ? source.presetId : '', label: text(source.label || item?.name || source.presetId, 1000),
+      id: lineId, catalogItemId, sku: text(item?.sku, 220), kind, ...(kind === 'product' && item?.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), presetId: nativeService ? source.presetId : '', label: text(source.label || item?.name || source.presetId, 1000),
       description: text(source.description, 1000), quantity: line.quantityMillis / 1000, accountId: account.id, account,
       unitCents: source.unitCents, totalCents: source.totalCents, pricingVersion: source.pricingVersion || 'appointment-closing',
     };

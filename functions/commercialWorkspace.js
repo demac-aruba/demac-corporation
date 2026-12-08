@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { registerSupplierBill, planInternalStockItem, planStockReplacementCost } = require('./commercialSupplierBills');
 const accounting = require('./commercialAccounting');
 const { planCommercialDocument } = require('./commercialDocuments');
 const {
@@ -11,6 +12,7 @@ const {
 } = require('./commercialOperations');
 const { validateState, receiptBlocker, paymentRecords } = require('./appointmentCharges');
 const { readAccountantReport } = require('./commercialAccountantReport');
+const { readReplenishment, writeReplenishment } = require('./commercialReplenishment');
 const { readCashDistributionReport } = require('./commercialCashReport');
 const { allocationPolicyRead, planAllocationSetting } = require('./commercialAllocationSettings');
 
@@ -37,20 +39,29 @@ const ACCESS = {
   list_expenses: READERS,
   get_expense: READERS,
   save_expense: OFFICE,
+  save_supplier_bill: ['admin'],
   void_expense: FINANCE,
   get_report: [...FINANCE, 'auditor'],
   get_cash_distribution: [...FINANCE, 'auditor'],
+  get_stock_replenishment: [...FINANCE, 'auditor'],
+  save_replenishment_opening: FINANCE,
+  save_replenishment_transfer: FINANCE,
+  void_replenishment_transfer: FINANCE,
   get_invoice_allocation: [...FINANCE, 'auditor'],
   get_allocation_policy: [...FINANCE, 'auditor'],
   freeze_invoice_allocation: FINANCE,
   save_allocation_policy: FINANCE,
   get_item_accounts: READERS,
   save_item_account: FINANCE,
+  create_internal_stock_item: FINANCE,
+  list_internal_stock_items: FINANCE,
+  set_initial_internal_cost: FINANCE,
   record_invoice_payment: OFFICE,
   list_invoice_payments: READERS,
   receive_expense_stock: STOCK,
 };
 const READ_ONLY = new Set([
+  'list_internal_stock_items',
   'list_accounts',
   'list_documents',
   'get_document',
@@ -60,6 +71,7 @@ const READ_ONLY = new Set([
   'get_expense',
   'get_report',
   'get_cash_distribution',
+  'get_stock_replenishment',
   'get_invoice_allocation',
   'get_allocation_policy',
   'get_item_accounts',
@@ -172,6 +184,7 @@ async function listRecords(tx, root, kind, input) {
       fail('invalid-argument', 'Selecciona el tipo de documento.');
     q = q.where('type', '==', input.type);
   }
+  if (kind === 'expenses' && input.supplierBillsOnly === true) q = q.where('type', '==', 'supplier_bill');
   q = q.orderBy('__name__', 'asc').limit(limit + 1);
   if (cursor) q = q.startAfter(cursor);
   const { docs } = await tx.get(q);
@@ -286,6 +299,7 @@ async function ledgerMutation({ action, data, tx, root, actor, at, key }) {
   const expenseRef = root.collection('expenses').doc(id);
   const previous = (await tx.get(expenseRef)).data();
   if (data.id && !previous) fail('not-found', 'No se encontró el gasto.');
+  if (action === 'save_expense' && previous?.type === 'supplier_bill') fail('failed-precondition', 'Esta factura de proveedor conserva las líneas de recepción originales.');
   const context = { id, actorId: actor.uid, at, previous: previous || null };
   const expense =
     action === 'void_expense'
@@ -384,7 +398,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         fail('module-disabled', 'El módulo comercial de DEMAC aún no está habilitado.');
       // Report pages read their own fixed historical snapshot; authorisation above
       // is intentionally based on the current staff profile even for later pages.
-      if (action === 'get_report' || action === 'get_cash_distribution') return null;
+      if (['get_report', 'get_cash_distribution', 'get_stock_replenishment'].includes(action)) return null;
       const requestRef = write ? root.collection('commands').doc(key) : null;
       if (requestRef) {
         const applied = (await tx.get(requestRef)).data();
@@ -402,6 +416,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           permissions: {
             canClassify: FINANCE.includes(actor.role),
             canManageStock: STOCK.includes(actor.role),
+            canRegisterSupplierBill: actor.role === 'admin',
             canSell: OFFICE.includes(actor.role),
           },
         };
@@ -409,6 +424,55 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         output = await allocationPolicyRead({ action, data, read, now: at });
       else if (action === 'get_item_accounts' || action === 'save_item_account')
         output = await catalogMapping({ action, data, tx, root, db, uid, at });
+      else if (action === 'save_supplier_bill')
+        output = await registerSupplierBill({ db, tx, root, data, actor, now:at, expenseId:'exp-' + key.slice(0, 28),
+          accounts:chartAccounts(await read(root.path + '/config/chart')) });
+      else if (action === 'list_internal_stock_items') {
+        const { limit, cursor } = listPage(data);
+        const catalog = db.collection('warehouseInventory');
+        let query = catalog.orderBy('__name__', 'asc').limit(limit + 1);
+        if (cursor) query = query.startAfter(cursor);
+        const docs = data.id ? [await tx.get(catalog.doc(validId(data.id)))] : (await tx.get(query)).docs;
+        const page = docs.slice(0, limit);
+        const items = await Promise.all(page.filter(doc => doc.exists && doc.data().active !== false).map(async doc => {
+          const item = doc.data();
+          const cost = await tx.get(root.collection('stockReplacementCosts').doc('material-' + doc.id));
+          return { id: doc.id, name: item.name || doc.id, sku: item.sku || '', unit: item.unit || 'unit', hasCost: cost.exists };
+        }));
+        output = { items, nextCursor: docs.length > limit ? page.at(-1).id : null };
+      }
+      else if (action === 'set_initial_internal_cost') {
+        const itemId = validId(data.itemId);
+        const source = typeof data.sourceReference === 'string' ? data.sourceReference.trim() : '';
+        if (!source || source.length > 180 || /[\x00-\x1f\x7f]/.test(source) ||
+            !Number.isSafeInteger(data.unitCostCents) || data.unitCostCents < 0)
+          fail('invalid-argument', 'Ingresa el costo por unidad y su comprobante o referencia de apertura.');
+        const item = (await tx.get(db.collection('warehouseInventory').doc(itemId))).data();
+        if (!item || item.active === false) fail('not-found', 'No se encontró el insumo activo.');
+        if ((item.unit || 'unit') !== data.unit) fail('aborted', 'La unidad cambió. Vuelve a seleccionar el insumo.');
+        const write = planStockReplacementCost({ db, itemKind: 'material', itemId, unitCostCents: data.unitCostCents,
+          bucket: 'consumables', unit: data.unit, actor, now: at, source: { type: 'opening_inventory', reference: source } });
+        if ((await tx.get(write.ref)).exists) fail('failed-precondition', 'Este insumo ya tiene un costo de reposición registrado.');
+        tx.set(write.ref, write.value);
+        output = { itemId, openingCost: true };
+      }
+      else if (action === 'create_internal_stock_item') {
+        if (Object.keys(data).some((field) => !['sku', 'name', 'unit', 'unitCostCents'].includes(field)))
+          fail('invalid-argument', 'La ficha admite identidad, unidad y costo de reposición.');
+        if (!Number.isSafeInteger(data.unitCostCents) || data.unitCostCents < 0)
+          fail('invalid-argument', 'Ingresa el costo por unidad en céntimos de florín.');
+        const itemId = 'MAT-' + key.slice(0, 28);
+        const writes = await planInternalStockItem({
+          db, tx, itemId, sku: data.sku, name: data.name, unit: data.unit, isNew: true, actor, now: at,
+        });
+        writes.push(planStockReplacementCost({
+          db, itemKind: 'material', itemId, unitCostCents: data.unitCostCents,
+          bucket: 'consumables', unit: data.unit, actor, now: at,
+          source: { type: 'internal_catalog', reference: itemId },
+        }));
+        for (const write of writes) tx.set(write.ref, write.value);
+        output = { itemId };
+      }
       else if (action === 'get_appointment_source') {
         const source = await readAppointmentForInvoice({
           db,
@@ -492,11 +556,14 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           tx.set(refAt(db, item.path), item.value);
         }
         output = plan.result;
+      } else if (['save_replenishment_opening','save_replenishment_transfer','void_replenishment_transfer'].includes(action)) {
+        output = await writeReplenishment({root,tx,data,action,actor,at});
       } else output = await ledgerMutation({ action, data, tx, root, actor, at, key });
       if (requestRef) tx.set(requestRef, { action, actorId: uid, at, signature, result: output });
       return output;
     });
     if (action === 'get_report') return readAccountantReport({ db, root, data });
+    if (action === 'get_stock_replenishment') return readReplenishment({db,root,data,invoicePayments});
     if (action === 'get_cash_distribution') return readCashDistributionReport({ db, root, data, invoicePayments });
     return result;
   }

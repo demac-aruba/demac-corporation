@@ -8,8 +8,9 @@ import { commercialRequest, CommercialRequestError } from '@/lib/commercial-work
 import type { Account } from './accounting-model';
 import styles from './accounting.module.css';
 
-export type View = 'expenses' | 'accounts' | 'report' | 'distribution';
+export type View = 'expenses' | 'accounts' | 'report' | 'distribution' | 'replenishment';
 const titles = {
+  replenishment: ['Reposición de inventario', 'Concilia las salidas de stock, los cobros y las transferencias a los fondos de reposición.'],
   distribution: ['Distribución de cobros', 'Compara lo facturado con el efectivo recibido y revisa cuánto corresponde a cada destino.'],
   expenses: [
     'Gastos y compras',
@@ -50,6 +51,11 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
             Distribución de cobros
           </Link>
         )}
+        {canReport && (
+          <Link href="/expenses/stock-replenishment/" aria-current={view === 'replenishment' ? 'page' : undefined}>
+            Reposición
+          </Link>
+        )}
         <Link href="/estimates/">Estimates</Link>
         <Link href="/invoices/">Invoices</Link>
       </nav>
@@ -78,15 +84,19 @@ export function useAccountList(revision: number) {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [error, setError] = useState('');
   const [canManageStock, setCanManageStock] = useState(false);
+  const [canRegisterSupplierBill, setCanRegisterSupplierBill] = useState(false);
   useEffect(() => {
     let active = true;
     setError('');
     setAccounts(null);
-    commercialRequest<{ accounts: Account[]; permissions?: { canManageStock?: boolean } }>('list_accounts')
+    setCanManageStock(false);
+    setCanRegisterSupplierBill(false);
+    commercialRequest<{ accounts: Account[]; permissions?: { canManageStock?: boolean; canRegisterSupplierBill?: boolean } }>('list_accounts')
       .then((response) => {
         if (active) {
           setAccounts(response.accounts);
           setCanManageStock(response.permissions?.canManageStock === true);
+          setCanRegisterSupplierBill(response.permissions?.canRegisterSupplierBill === true);
         }
       })
       .catch((e) => {
@@ -96,11 +106,11 @@ export function useAccountList(revision: number) {
       active = false;
     };
   }, [revision]);
-  return { accounts, error, canManageStock };
+  return { accounts, error, canManageStock, canRegisterSupplierBill };
 }
 
 type Pending = { action: string; data: object; requestId: string };
-export function useAccountingMutation(view: View, userId: string, onSaved: () => void) {
+export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-item', userId: string, onSaved: (result: T) => void) {
   const key = 'demac.commercial.' + view + '.pending.v1.' + userId;
   const [pending, setPending] = useState<Pending | null>(null);
   const [ready, setReady] = useState(false);
@@ -115,8 +125,12 @@ export function useAccountingMutation(view: View, userId: string, onSaved: () =>
       const stored = sessionStorage.getItem(key);
       const saved = stored ? (JSON.parse(stored) as Pending) : null;
       const allowed =
-        view === 'expenses'
-          ? ['save_expense', 'void_expense', 'receive_expense_stock']
+        view === 'internal-stock-item'
+          ? ['create_internal_stock_item', 'set_initial_internal_cost']
+          : view === 'replenishment'
+          ? ['save_replenishment_opening', 'save_replenishment_transfer', 'void_replenishment_transfer']
+          : view === 'expenses'
+          ? ['save_expense', 'save_supplier_bill', 'void_expense', 'receive_expense_stock']
           : view === 'distribution'
             ? ['freeze_invoice_allocation', 'save_allocation_policy']
             : ['save_account', 'archive_account'];
@@ -157,12 +171,12 @@ export function useAccountingMutation(view: View, userId: string, onSaved: () =>
         return;
       }
       try {
-        await commercialRequest(cmd.action, cmd.data, cmd.requestId, userId);
+        const result = await commercialRequest<T>(cmd.action, cmd.data, cmd.requestId, userId);
         sessionStorage.removeItem(key);
         if (mounted.current) {
           setPending(null);
           setSuccess('Operación registrada.');
-          onSaved();
+          onSaved(result);
         }
       } catch (e) {
         const accessUnknown =

@@ -1,5 +1,9 @@
 'use client';
 
+import Link from 'next/link';
+import { useAuth } from '../auth/auth-provider';
+import { commercialWorkspaceEnabled } from '../../lib/commercial-feature';
+import { InternalStockUsage } from './internal-stock-usage';
 import Image, { type ImageLoaderProps } from 'next/image';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,6 +25,9 @@ import {
   createInventoryRequestId,
   createInventoryTransfer,
   getInventorySnapshot,
+  inventoryQuantityStep,
+  parseStockQuantity,
+  InventoryRequestError,
   moveInventoryTool,
   pickupInventoryTransfer,
   receiveInventoryTransfer,
@@ -90,6 +97,12 @@ function dateTime(value?: string) {
 function transferStatus(value: InventoryTransfer['status']) {
   return value === 'requested' ? 'Requested' : value === 'in_transit' ? 'In transit' : value === 'completed' ? 'Completed' : 'Cancelled';
 }
+function stockTypeLabel(item: InventoryItem) {
+  if (item.itemKind === 'material') return 'Insumo interno';
+  if (item.inventoryUse === 'material') return 'Material para venta';
+  if (item.inventoryUse === 'consumable') return 'Insumo para venta';
+  return 'Equipo o producto';
+}
 function itemKey(item: InventoryItem) { return `${item.itemKind}:${item.id}`; }
 function arubaDateKey() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -102,7 +115,7 @@ function quantity(value: number) {
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(value);
 }
 function money(value: number | null) {
-  if (value === null) return 'Por cotizar';
+  if (value === null) return 'Sin valoración';
   return `Afl. ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value)}`;
 }
 function toolExpectedQuantity(asset: InventoryToolAsset) {
@@ -193,7 +206,21 @@ function InventoryLoadingSkeleton() {
   </section>;
 }
 
+function referenceStockValue(total: number | null, item: InventoryItem, onHand: number) {
+  const unitValue = item.itemKind === 'product' ? item.price : item.cost;
+  if (total === null || (onHand > 0 && unitValue == null)) return null;
+  return total + (unitValue ?? 0) * onHand;
+}
+
+function companyQuantity(item: InventoryItem) {
+  return item.companyOnHand ?? Object.values(item.balances || {}).reduce((sum, row) => sum + row.onHand, 0) + (item.inTransit ?? 0);
+}
+
 export function ConsolidatedInventoryWorkspace() {
+  const { principal } = useAuth();
+  const [countRequest, setCountRequest] = useState<{ kind: string; id: string } | null>(null);
+  const [usage, setUsage] = useState<{ item: InventoryItem; locationId: string; locationName: string } | null>(null);
+  const [countError, setCountError] = useState('');
   const [snapshot, setSnapshot] = useState<InventorySnapshot | null>(null);
   const [operations, setOperations] = useState<CanonicalOperationsState | null>(null);
   const [operationsUnavailable, setOperationsUnavailable] = useState(false);
@@ -204,6 +231,21 @@ export function ConsolidatedInventoryWorkspace() {
   const [view, setView] = useState<View>('overview');
   const [vanSection, setVanSection] = useState<VanSection>('workspace');
   const [activeVanId, setActiveVanId] = useState('');
+  const transferStorageKey = 'demac.inventory.transfer.v1.' + principal.userId;
+  const creatingTransfer = useRef(false);
+  const [pendingTransfer, setPendingTransfer] = useState<Parameters<typeof createInventoryTransfer>[0] | null>(null);
+  const [transferReady, setTransferReady] = useState(false);
+  useEffect(() => {
+    setTransferReady(false);
+    setPendingTransfer(null);
+    try {
+      const saved = sessionStorage.getItem(transferStorageKey);
+      const command = saved ? JSON.parse(saved) as Parameters<typeof createInventoryTransfer>[0] : null;
+      if (command && (!command.requestId || !command.sourceLocationId || !command.destinationLocationId || !command.lines?.length)) throw new Error();
+      setPendingTransfer(command);
+      setTransferReady(true);
+    } catch { setError('No se pudo leer la referencia de despacho de esta pestaña.'); }
+  }, [transferStorageKey]);
   const [stockEdit, setStockEdit] = useState<StockEdit | null>(null);
   const [legacyItem, setLegacyItem] = useState<InventoryItem | null>(null);
   const [legacyWarehouse, setLegacyWarehouse] = useState('0');
@@ -298,6 +340,9 @@ export function ConsolidatedInventoryWorkspace() {
       const params = new URLSearchParams(window.location.search);
       const requestedView = params.get('inventoryView');
       const requestedSection = params.get('vanSection');
+      const kind = params.get('itemKind');
+      const id = params.get('itemId');
+      setCountRequest(requestedView === 'warehouse' && (kind === 'material' || kind === 'product') && id ? { kind, id } : null);
       const allowedViews: View[] = ['overview', 'warehouse', 'office', 'vans', 'tools', 'transfers', 'replenishment', 'movements'];
       const allowedSections: VanSection[] = ['workspace', 'overview', 'consumables', 'products', 'tools'];
       setView(allowedViews.includes(requestedView as View) ? requestedView as View : 'overview');
@@ -314,10 +359,21 @@ export function ConsolidatedInventoryWorkspace() {
     .filter((location) => location.type === 'van')
     .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, undefined, { numeric: true, sensitivity: 'base' }));
   const items = useMemo(() => (snapshot?.items ?? []).filter((item) => item.active !== false), [snapshot]);
+  useEffect(() => {
+    if (!countRequest || !snapshot) return;
+    const item = items.find((row) => row.itemKind === countRequest.kind && row.id === countRequest.id);
+    if (item) beginStockEdit(item, WAREHOUSE_LOCATION_ID);
+    else setError('No se encontró el artículo activo solicitado en el inventario.');
+    const url = new URL(window.location.href);
+    url.searchParams.delete('itemKind');
+    url.searchParams.delete('itemId');
+    window.history.replaceState(window.history.state, '', url);
+    setCountRequest(null);
+  }, [items, snapshot, countRequest]);
   const products = items.filter((item) => item.itemKind === 'product');
   const materials = items.filter((item) => item.itemKind === 'material');
   const openTransfers = (snapshot?.transfers ?? []).filter((transfer) => transfer.status === 'requested' || transfer.status === 'in_transit');
-  const companyProductUnits = products.reduce((total, item) => total + Object.values(item.balances || {}).reduce((sum, row) => sum + Number(row.onHand || 0), 0), 0);
+  const companyProductUnits = products.reduce((total, item) => total + companyQuantity(item), 0);
   const selectedTransferItem = items.find((item) => itemKey(item) === lineItemKey);
   const legacyProducts = products.filter((item) => (item.balances?.[LEGACY_LOCATION_ID]?.onHand ?? 0) > 0);
   const activeToolAssets = (snapshot?.toolAssets ?? []).filter(isLiveToolAsset);
@@ -443,16 +499,14 @@ export function ConsolidatedInventoryWorkspace() {
   const inventorySnapshotRows = useMemo(() => {
     const stockSummary = (kind: InventoryItem['itemKind']) => {
       const records = items.filter((item) => item.itemKind === kind);
-      const onHand = records.reduce((sum, item) => sum + Object.values(item.balances || {}).reduce((rowSum, row) => rowSum + Number(row.onHand || 0), 0), 0);
+      const onHand = records.reduce((sum, item) => sum + companyQuantity(item), 0);
+      const inTransit = records.reduce((sum, item) => sum + (item.inTransit ?? 0), 0);
+      const localAvailable = records.reduce((sum, item) => sum + normalLocations.reduce((subtotal, loc) => subtotal + available(balance(item, loc.id)), 0), 0);
       const reserved = records.reduce((sum, item) => sum + Object.values(item.balances || {}).reduce((rowSum, row) => rowSum + Number(row.reserved || 0), 0), 0);
-      const value = records.reduce<number | null>((sum, item) => {
-        if (sum === null || (kind === 'product' && item.price == null && Object.values(item.balances || {}).some(row => row.onHand > 0))) return null;
-        const unitValue = kind === 'product' ? Number(item.price || 0) : Number(item.cost || 0);
-        return sum + unitValue * Object.values(item.balances || {}).reduce((rowSum, row) => rowSum + Number(row.onHand || 0), 0);
-      }, 0);
+      const value = records.reduce<number | null>((sum, item) => referenceStockValue(sum, item, companyQuantity(item)), 0);
       const alerts = (snapshot?.replenishment ?? []).filter((row) => row.itemKind === kind).length;
       const out = records.filter((item) => normalLocations.every((location) => available(balance(item, location.id)) <= 0)).length;
-      return { items: records.length, onHand, reserved, available: Math.max(0, onHand - reserved), alerts, out, value };
+      return { items: records.length, onHand, reserved, inTransit, available: localAvailable, alerts, out, value };
     };
     const productsSummary = stockSummary('product');
     const materialsSummary = stockSummary('material');
@@ -471,7 +525,7 @@ export function ConsolidatedInventoryWorkspace() {
     return [
       { label: 'Products', ...productsSummary },
       { label: 'Consumables', ...materialsSummary },
-      { label: 'Tools', items: activeToolAssets.length, onHand: toolUnits, reserved: 0, available: toolUnits, alerts: Math.max(toolMissing, toolLowStock), out: toolOutOfStock, value: toolValue },
+      { label: 'Tools', inTransit: 0, items: activeToolAssets.length, onHand: toolUnits, reserved: 0, available: toolUnits, alerts: Math.max(toolMissing, toolLowStock), out: toolOutOfStock, value: toolValue },
     ];
   }, [activeToolAssets, items, normalLocations, snapshot?.replenishment, snapshot?.toolCatalog]);
 
@@ -519,16 +573,24 @@ export function ConsolidatedInventoryWorkspace() {
 
   function beginStockEdit(item: InventoryItem, locationId: string) {
     const current = balance(item, locationId);
+    setCountError('');
     setStockEdit({ item, locationId, onHand: String(current.onHand), minimum: String(current.minimum), target: String(current.target) });
   }
 
   async function saveStockEdit() {
     if (!stockEdit) return;
-    const onHand = Math.max(0, Number(stockEdit.onHand) || 0);
-    const minimum = Math.max(0, Number(stockEdit.minimum) || 0);
-    const target = Math.max(minimum, Number(stockEdit.target) || 0);
+    const step = inventoryQuantityStep(stockEdit.item);
+    const onHand = parseStockQuantity(stockEdit.onHand, step);
+    const minimum = parseStockQuantity(stockEdit.minimum, step);
+    const target = parseStockQuantity(stockEdit.target, step);
+    const previous = balance(stockEdit.item, stockEdit.locationId);
+    if (onHand === null || minimum === null || target === null || onHand < previous.reserved || target < minimum) {
+      setCountError('Verifica la cantidad física, la reserva y los niveles mínimo y objetivo.');
+      return;
+    }
+    setCountError('');
     await run(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`, async () => {
-      await updateInventoryLocationState({ requestId: createInventoryRequestId('location-inventory-state'), itemKind: stockEdit.item.itemKind, itemId: stockEdit.item.id, locationId: stockEdit.locationId, onHand, minimum, target, reason: 'Office verified physical stock count and replenishment policy' });
+      await updateInventoryLocationState({ requestId: createInventoryRequestId('location-inventory-state'), itemKind: stockEdit.item.itemKind, itemId: stockEdit.item.id, locationId: stockEdit.locationId, onHand, expectedOnHand: previous.onHand, minimum, target, reason: 'Office verified physical stock count and replenishment policy' });
       setStockEdit(null);
     }, 'Stock and replenishment policy updated.');
   }
@@ -557,31 +619,46 @@ export function ConsolidatedInventoryWorkspace() {
 
   function addTransferLine() {
     const item = items.find((candidate) => itemKey(candidate) === lineItemKey);
-    const quantity = Number(lineQuantity);
-    if (!item || !Number.isFinite(quantity) || quantity <= 0) return;
-    if (item.itemKind === 'product' && !Number.isInteger(quantity)) { setError('Products must be transferred in whole units.'); return; }
+    const quantity = parseStockQuantity(lineQuantity, inventoryQuantityStep(item));
+    if (!item || quantity === null || quantity <= 0) { setError('Verifica la cantidad y la unidad del artículo.'); return; }
     setTransferLines((current) => {
       const existing = current.find((line) => line.itemKind === item.itemKind && line.itemId === item.id);
-      if (existing) return current.map((line) => line === existing ? { ...line, quantity: line.quantity + quantity } : line);
+      if (existing) return current.map((line) => line === existing ? { ...line, quantity: Math.round((line.quantity + quantity) * 1000) / 1000 } : line);
       return [...current, { itemKind: item.itemKind, itemId: item.id, quantity }];
     });
     setLineQuantity('1');
   }
 
   async function submitTransfer() {
-    if (!transferLines.length) { setError('Add at least one Product or Consumable to the transfer.'); return; }
-    if (sourceLocationId === destinationLocationId) { setError('Source and destination must be different.'); return; }
-    await run('transfer:create', async () => {
-      await createInventoryTransfer({
-        requestId: createInventoryRequestId('transfer'),
-        sourceLocationId,
-        destinationLocationId,
-        assignedPickupName: pickupName,
-        note: transferNote,
-        lines: transferLines,
-      });
-      setTransferLines([]); setPickupName(''); setTransferNote('');
-    }, 'Transfer requested and source stock reserved.');
+    if (!transferReady || creatingTransfer.current) return;
+    const command = pendingTransfer ?? {
+      requestId: createInventoryRequestId('transfer'), sourceLocationId, destinationLocationId,
+      assignedPickupName: pickupName, note: transferNote, lines: transferLines,
+    };
+    if (!command.lines.length || command.sourceLocationId === command.destinationLocationId) {
+      setError('Verifica los artículos, el origen y el destino del despacho.');
+      return;
+    }
+    creatingTransfer.current = true;
+    try {
+      await run('transfer:create', async () => {
+        sessionStorage.setItem(transferStorageKey, JSON.stringify(command));
+        setPendingTransfer(command);
+        try {
+          const result = await createInventoryTransfer(command, principal.userId);
+          if (!result?.success || !result.transfer?.id) throw new Error('Falta confirmar el despacho.');
+        } catch (cause) {
+          if (cause instanceof InventoryRequestError && cause.confirmedRejection) {
+            sessionStorage.removeItem(transferStorageKey);
+            setPendingTransfer(null);
+          }
+          throw cause;
+        }
+        sessionStorage.removeItem(transferStorageKey);
+        setPendingTransfer(null);
+        setTransferLines([]); setPickupName(''); setTransferNote('');
+      }, 'Transfer requested and source stock reserved.');
+    } finally { creatingTransfer.current = false; }
   }
 
   function draftQuantity(transfer: InventoryTransfer, lineId: string, stage: 'picked' | 'received', fallback: number) {
@@ -812,6 +889,11 @@ export function ConsolidatedInventoryWorkspace() {
     }
   }
 
+  function usageButton(item: InventoryItem, locationId: string) {
+    if (item.sellable || item.itemKind !== 'material' || available(balance(item, locationId)) <= 0) return null;
+    return <button type="button" onClick={() => setUsage({ item, locationId, locationName: locationLabel(locations, locationId) })}>Registrar consumo</button>;
+  }
+
   function StockTable({ locationId, itemKind, title }: { locationId: string; itemKind?: InventoryItem['itemKind']; title?: string }) {
     const location = locations.find((candidate) => candidate.id === locationId);
     const visibleItems = items.filter((item) => !itemKind || item.itemKind === itemKind);
@@ -819,7 +901,7 @@ export function ConsolidatedInventoryWorkspace() {
       <header className={styles.panelHead}><div><strong>{title || location?.name || locationId}</strong><span>{itemKind === 'product' ? 'Sellable products' : itemKind === 'material' ? 'Operational consumables' : 'Products and consumables'} at this physical location</span></div><b>{visibleItems.filter((item) => balance(item, locationId).onHand > 0).length} stocked lines</b></header>
       <div className={styles.tableWrap}><table><thead><tr><th>Item</th><th>Type</th><th>On hand</th><th>Reserved</th><th>Available</th><th>Min</th><th>Target</th><th /></tr></thead><tbody>
         {visibleItems.map((item) => { const value = balance(item, locationId); return <tr key={`${locationId}:${itemKey(item)}`}>
-          <td><strong>{item.name}</strong><small>{item.sku || item.category}</small></td><td>{item.itemKind === 'product' ? 'Product' : 'Consumable'}</td><td>{value.onHand}</td><td>{value.reserved}</td><td><b>{available(value)}</b></td><td>{value.minimum}</td><td>{value.target}</td><td><button type="button" onClick={() => beginStockEdit(item, locationId)}>Count / Par</button></td>
+          <td><strong>{item.name}</strong><small>{item.sku || item.category}</small></td><td>{stockTypeLabel(item)}</td><td>{value.onHand}</td><td>{value.reserved}</td><td><b>{available(value)}</b></td><td>{value.minimum}</td><td>{value.target}</td><td><button type="button" onClick={() => beginStockEdit(item, locationId)}>Conteo físico</button> {usageButton(item, locationId)}</td>
         </tr>; })}
       </tbody></table></div>
       {!visibleItems.length ? <p className={styles.empty}>No active inventory items are available in this category.</p> : null}
@@ -1027,11 +1109,7 @@ export function ConsolidatedInventoryWorkspace() {
       const value = balance(item, locationId);
       return value.minimum > 0 && available(value) <= 0;
     }).length;
-    const stockValue = locationItems.reduce<number | null>((sum, item) => {
-      if (sum === null || (item.itemKind === 'product' && item.price == null && balance(item, locationId).onHand > 0)) return null;
-      const unitValue = item.itemKind === 'product' ? Number(item.price || 0) : Number(item.cost || 0);
-      return sum + unitValue * Number(balance(item, locationId).onHand || 0);
-    }, 0);
+    const stockValue = locationItems.reduce<number | null>((sum, item) => referenceStockValue(sum, item, balance(item, locationId).onHand), 0);
     const locationTransfers = openTransfers.filter((transfer) => transferTouches(locationId, transfer));
     const imageSrc = kind === 'warehouse' ? '/images/inventory/inventory-warehouse.webp' : '/images/inventory/inventory-office.webp';
     const title = kind === 'warehouse' ? 'Warehouse' : 'Office';
@@ -1047,7 +1125,7 @@ export function ConsolidatedInventoryWorkspace() {
         <article><span className={styles.blue}><InventoryIcon name="package" /></span><div><small>Units on hand</small><strong>{quantity(totalOnHand)}</strong></div></article>
         <article><span className={lowStock ? styles.orange : styles.green}><InventoryIcon name="warning" /></span><div><small>Low stock</small><strong>{lowStock}</strong></div></article>
         <article><span className={outOfStock ? styles.red : styles.green}><InventoryIcon name="warning" /></span><div><small>Out of stock</small><strong>{outOfStock}</strong></div></article>
-        <article><span className={styles.purple}><InventoryIcon name="package" /></span><div><small>Stock value</small><strong>{money(stockValue)}</strong></div></article>
+        <article><span className={styles.purple}><InventoryIcon name="package" /></span><div><small>Valor de referencia · venta/costo</small><strong>{money(stockValue)}</strong></div></article>
       </div></section>
 
       <section className={styles.mobileSection}><header><div><h2>Stock at this location</h2><p>Count, availability and par levels.</p></div><span className={styles.mobileSectionCount}>{locationItems.length} items</span></header><div className={styles.mobileStockList}>
@@ -1055,7 +1133,7 @@ export function ConsolidatedInventoryWorkspace() {
           const value = balance(item, locationId);
           const availableUnits = available(value);
           const needsStock = value.minimum > 0 && availableUnits <= value.minimum;
-          return <article className={styles.mobileStockRow} key={`${kind}:${itemKey(item)}`}><span className={item.itemKind === 'product' ? styles.blue : styles.purple}><InventoryIcon name={item.itemKind === 'product' ? 'package' : 'bottle'} /></span><div><strong>{item.name}</strong><small>{item.sku || item.category || (item.itemKind === 'product' ? 'Product' : 'Consumable')}</small><p><b>{quantity(value.onHand)} on hand</b><span>{quantity(availableUnits)} available · par {quantity(value.target)}</span></p></div><div><span className={needsStock ? styles.stockAttention : styles.stockReady}>{availableUnits <= 0 ? 'Out' : needsStock ? 'Low' : 'Ready'}</span><button type="button" onClick={() => beginStockEdit(item, locationId)}>Count</button></div></article>;
+          return <article className={styles.mobileStockRow} key={`${kind}:${itemKey(item)}`}><span className={item.itemKind === 'product' ? styles.blue : styles.purple}><InventoryIcon name={item.itemKind === 'product' ? 'package' : 'bottle'} /></span><div><strong>{item.name}</strong><small>{item.sku || item.category || (stockTypeLabel(item))}</small><p><b>{quantity(value.onHand)} on hand</b><span>{quantity(availableUnits)} available · par {quantity(value.target)}</span></p></div><div><span className={needsStock ? styles.stockAttention : styles.stockReady}>{availableUnits <= 0 ? 'Out' : needsStock ? 'Low' : 'Ready'}</span><button type="button" onClick={() => beginStockEdit(item, locationId)}>Conteo</button>{usageButton(item, locationId)}</div></article>;
         })}
         {!locationItems.length ? <p className={styles.empty}>No active items are configured for this location.</p> : null}
       </div></section>
@@ -1094,6 +1172,10 @@ export function ConsolidatedInventoryWorkspace() {
     </header>
 
     {error ? <div className={styles.error} role="alert">{error}</div> : null}
+    {pendingTransfer && <div className={styles.notice} role="status">
+      <p>Despacho pendiente de confirmar · {locationLabel(locations, pendingTransfer.sourceLocationId)} → {locationLabel(locations, pendingTransfer.destinationLocationId)}</p>
+      <button type="button" disabled={isPending('transfer:create')} onClick={() => void submitTransfer()}>Comprobar despacho</button>
+    </div>}
     {notice ? <div className={styles.notice} role="status">{notice}</div> : null}
     {operationsUnavailable ? <div className={styles.enrichmentNotice}>Van profile details are temporarily unavailable. Live inventory quantities and operations remain available.</div> : null}
     {legacyProducts.length ? <div className={styles.warning}><strong>{legacyProducts.length} Product{legacyProducts.length === 1 ? '' : 's'} have historical stock without a known location.</strong><span>Assign the full quantity between Warehouse and Office once. The system will not guess or duplicate it.</span></div> : null}
@@ -1102,7 +1184,7 @@ export function ConsolidatedInventoryWorkspace() {
 
     {view === 'overview' ? <><MobileOverview /><div className={styles.desktopOverview}>
       <div className={styles.metrics}>
-        <MetricCard icon="package" label="Total Products" value={products.length} detail={`${quantity(companyProductUnits)} units on hand`} />
+        <MetricCard icon="package" label="Total Products" value={products.length} detail={`${quantity(companyProductUnits)} unidades · incluye tránsito`} />
         <MetricCard icon="bottle" label="Consumables" value={materials.length} detail="Canonical material records" tone="purple" />
         <MetricCard icon="van" label="Active Vans" value={vans.length} detail={`${vans.length} inventory locations`} tone="green" />
         <MetricCard icon="tool" label="Tools Assigned" value={quantity(toolsAssignedToVans.reduce((sum, asset) => sum + toolExpectedQuantity(asset), 0))} detail={`${toolsAssignedToVans.length} active asset records`} tone="orange" />
@@ -1121,14 +1203,22 @@ export function ConsolidatedInventoryWorkspace() {
       </div>
 
       <div className={styles.overviewBottomGrid}>
-        <section className={`${styles.panel} ${styles.snapshotPanel}`}><header className={styles.panelHead}><div><strong>Inventory snapshot (all locations)</strong><span>Canonical quantities and value estimates.</span></div></header><div className={styles.snapshotTable}><div className={styles.snapshotHead}><span>Category</span><span>Total Items</span><span>On Hand</span><span>Committed</span><span>Available</span><span>Low Stock</span><span>Out of Stock</span><span>Value (Est.)</span></div>{inventorySnapshotRows.map((row) => <div className={styles.snapshotRow} key={row.label}><strong>{row.label}</strong><span>{quantity(row.items)}</span><span>{quantity(row.onHand)}</span><span>{quantity(row.reserved)}</span><span>{quantity(row.available)}</span><span className={row.alerts ? styles.warnValue : ''}>{quantity(row.alerts)}</span><span className={row.out ? styles.dangerValue : ''}>{quantity(row.out)}</span><span>{money(row.value)}</span></div>)}</div></section>
+        <section className={`${styles.panel} ${styles.snapshotPanel}`}><header className={styles.panelHead}><div><strong>Inventory snapshot (all locations)</strong><span>Productos al precio de venta e insumos al costo visible.</span></div></header><div className={styles.snapshotTable}><div className={styles.snapshotHead}><span>Category</span><span>Total Items</span><span>On Hand</span><span>Committed</span><span>Available</span><span>Low Stock</span><span>Out of Stock</span><span>Valor de referencia</span></div>{inventorySnapshotRows.map((row) => <div className={styles.snapshotRow} key={row.label}><strong>{row.label}</strong><span>{quantity(row.items)}</span><span>{quantity(row.onHand)}{row.inTransit > 0 && <small> · {quantity(row.inTransit)} en tránsito</small>}</span><span>{quantity(row.reserved)}</span><span>{quantity(row.available)}</span><span className={row.alerts ? styles.warnValue : ''}>{quantity(row.alerts)}</span><span className={row.out ? styles.dangerValue : ''}>{quantity(row.out)}</span><span>{money(row.value)}</span></div>)}</div></section>
         <section className={`${styles.panel} ${styles.recentPanel}`}><header className={styles.panelHead}><div><strong>Recent activity</strong><span>Latest canonical inventory movements.</span></div><button type="button" onClick={() => openView('movements')}>View all</button></header><ActivityList rows={snapshot.movements} emptyText="No inventory movements have been recorded yet." /></section>
       </div>
 
       {legacyProducts.length ? <section className={styles.panel}><header className={styles.panelHead}><div><strong>Historical stock location assignment</strong><span>One-time controlled reclassification — company total does not change</span></div></header><div className={styles.list}>{legacyProducts.map((item) => <div key={item.id}><strong>{item.name}</strong><span>{item.balances[LEGACY_LOCATION_ID].onHand} unassigned units</span><button type="button" onClick={() => openLegacyAllocation(item)}>Assign locations</button></div>)}</div></section> : null}
     </div></> : null}
 
-    {view === 'warehouse' ? <><MobileLocationWorkspace locationId={WAREHOUSE_LOCATION_ID} kind="warehouse" /><div className={styles.desktopLocationWorkspace}><StockTable locationId={WAREHOUSE_LOCATION_ID} /></div></> : null}
+    {view === 'warehouse' ? <>
+      <div className={styles.warehouseActions}>
+        {commercialWorkspaceEnabled && principal.role === 'super_admin' && <Link href="/expenses/new-internal-stock-item/">Crear insumo interno</Link>}
+        {commercialWorkspaceEnabled && ['super_admin','operations'].includes(principal.role) && <Link href="/expenses/?view=supplier-bills">Facturas de proveedor y recepción</Link>}
+        {vans.length > 0 && <button type="button" onClick={() => {
+          if (!transferLines.length) { setSourceLocationId(WAREHOUSE_LOCATION_ID); setDestinationLocationId(activeVanId || vans[0].id); }
+          openView('transfers');
+        }}>Despachar a una van</button>}
+      </div><MobileLocationWorkspace locationId={WAREHOUSE_LOCATION_ID} kind="warehouse" /><div className={styles.desktopLocationWorkspace}><StockTable locationId={WAREHOUSE_LOCATION_ID} /></div></> : null}
     {view === 'office' ? <><MobileLocationWorkspace locationId={OFFICE_LOCATION_ID} kind="office" /><div className={styles.desktopLocationWorkspace}><StockTable locationId={OFFICE_LOCATION_ID} /></div></> : null}
 
     {view === 'vans' ? !activeVan ? <div className={styles.state}>No active Vans were found in canonical inventory.</div> : <>
@@ -1163,15 +1253,15 @@ export function ConsolidatedInventoryWorkspace() {
 
     {view === 'transfers' ? <div className={styles.grid2}>
       <section className={styles.panel}><header className={styles.panelHead}><div><strong>Create transfer</strong><span>One order: Requested → In transit → Completed</span></div></header><div className={styles.form}>
-        <label>From<select value={sourceLocationId} onChange={(event) => setSourceLocationId(event.target.value)}>{normalLocations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
-        <label>To<select value={destinationLocationId} onChange={(event) => setDestinationLocationId(event.target.value)}>{normalLocations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
+        <label>From<select aria-label="From" value={sourceLocationId} onChange={(event) => setSourceLocationId(event.target.value)}>{normalLocations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
+        <label>To<select aria-label="To" value={destinationLocationId} onChange={(event) => setDestinationLocationId(event.target.value)}>{normalLocations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
         <label>Authorized pickup person<input value={pickupName} onChange={(event) => setPickupName(event.target.value)} placeholder="Name" /></label>
         <label className={styles.wide}>Note<input value={transferNote} onChange={(event) => setTransferNote(event.target.value)} placeholder="Optional transfer instructions" /></label>
-        <div className={styles.lineBuilder}><select value={lineItemKey} onChange={(event) => setLineItemKey(event.target.value)}>{items.map((item) => <option key={itemKey(item)} value={itemKey(item)}>{item.name} · {item.itemKind === 'product' ? 'Product' : 'Consumable'}</option>)}</select><input type="number" min={selectedTransferItem?.itemKind === 'product' ? 1 : 0.001} step={selectedTransferItem?.itemKind === 'product' ? 1 : 0.001} value={lineQuantity} onChange={(event) => setLineQuantity(event.target.value)} /><button type="button" onClick={addTransferLine}>Add</button></div>
+        <div className={styles.lineBuilder}><select value={lineItemKey} onChange={(event) => setLineItemKey(event.target.value)}>{items.map((item) => <option key={itemKey(item)} value={itemKey(item)}>{item.name} · {stockTypeLabel(item)}</option>)}</select><input type="number" min={inventoryQuantityStep(selectedTransferItem)} step={inventoryQuantityStep(selectedTransferItem)} value={lineQuantity} onChange={(event) => setLineQuantity(event.target.value)} /><button type="button" onClick={addTransferLine}>Add</button></div>
         <div className={styles.transferDraft}>{transferLines.map((line) => { const item = items.find((candidate) => candidate.itemKind === line.itemKind && candidate.id === line.itemId); return <div key={`${line.itemKind}:${line.itemId}`}><span>{line.quantity} × {item?.name || line.itemId}</span><button type="button" onClick={() => setTransferLines((current) => current.filter((candidate) => candidate !== line))}>Remove</button></div>; })}{!transferLines.length ? <span>No items added yet.</span> : null}</div>
-        <button type="button" className={styles.primary} disabled={isPending('transfer:create') || !transferLines.length} onClick={() => void submitTransfer()}>{isPending('transfer:create') ? 'Creating…' : 'Create Transfer Request'}</button>
+        <button type="button" className={styles.primary} disabled={!transferReady || Boolean(pendingTransfer) || isPending('transfer:create') || !transferLines.length} onClick={() => void submitTransfer()}>{isPending('transfer:create') ? 'Creating…' : 'Create Transfer Request'}</button>
       </div></section>
-      <section className={styles.transferStack}>{snapshot.transfers.map((transfer) => <article className={styles.transferCard} key={transfer.id}><header><div><span>{transferStatus(transfer.status)}</span><strong>{transfer.sourceLocationName} → {transfer.destinationLocationName}</strong></div><small>{dateTime(transfer.requestedAt)}</small></header>{transfer.assignedPickupName ? <p>Pickup: <b>{transfer.assignedPickupName}</b></p> : null}<div className={styles.transferLines}>{transfer.lines.map((line) => <div key={line.lineId}><strong>{line.itemName}</strong><span>Requested {line.requestedQuantity}{transfer.status !== 'requested' ? ` · Picked ${line.pickedQuantity}` : ''}{transfer.status === 'completed' ? ` · Received ${line.receivedQuantity}` : ''}</span>{transfer.status === 'requested' ? <input type="number" min="0" step={line.itemKind === 'product' ? 1 : 0.001} max={line.requestedQuantity} value={draftQuantity(transfer, line.lineId, 'picked', line.requestedQuantity)} onChange={(event) => setDraftQuantity(transfer, line.lineId, 'picked', event.target.value)} /> : null}{transfer.status === 'in_transit' ? <input type="number" min="0" step={line.itemKind === 'product' ? 1 : 0.001} max={line.pickedQuantity} value={draftQuantity(transfer, line.lineId, 'received', line.pickedQuantity)} onChange={(event) => setDraftQuantity(transfer, line.lineId, 'received', event.target.value)} /> : null}</div>)}</div>{transfer.status === 'requested' || transfer.status === 'in_transit' ? <textarea value={transferNotes[transfer.id] ?? ''} onChange={(event) => setTransferNotes((current) => ({ ...current, [transfer.id]: event.target.value }))} placeholder={transfer.status === 'in_transit' ? 'Required if received quantity differs from picked quantity' : 'Pickup / cancellation note'} /> : null}<footer>{transfer.status === 'requested' ? <><button type="button" disabled={isTransferPending(transfer.id)} onClick={() => void cancelTransfer(transfer)}>{isPending(`transfer:cancel:${transfer.id}`) ? 'Cancelling…' : 'Cancel'}</button><button type="button" className={styles.primary} disabled={isTransferPending(transfer.id)} onClick={() => void pickup(transfer)}>{isPending(`transfer:pickup:${transfer.id}`) ? 'Confirming…' : 'Confirm Pickup'}</button></> : null}{transfer.status === 'in_transit' ? <button type="button" className={styles.primary} disabled={isTransferPending(transfer.id)} onClick={() => void receive(transfer)}>{isPending(`transfer:receive:${transfer.id}`) ? 'Receiving…' : 'Receive & Complete'}</button> : null}{transfer.status === 'completed' ? <span>{transfer.hasDiscrepancy ? 'Completed with discrepancy' : `Received ${dateTime(transfer.receivedAt)}`}</span> : null}</footer></article>)}</section>
+      <section className={styles.transferStack}>{snapshot.transfers.map((transfer) => <article className={styles.transferCard} key={transfer.id}><header><div><span>{transferStatus(transfer.status)}</span><strong>{transfer.sourceLocationName} → {transfer.destinationLocationName}</strong></div><small>{dateTime(transfer.requestedAt)}</small></header>{transfer.assignedPickupName ? <p>Pickup: <b>{transfer.assignedPickupName}</b></p> : null}<div className={styles.transferLines}>{transfer.lines.map((line) => <div key={line.lineId}><strong>{line.itemName}</strong><span>Requested {line.requestedQuantity}{transfer.status !== 'requested' ? ` · Picked ${line.pickedQuantity}` : ''}{transfer.status === 'completed' ? ` · Received ${line.receivedQuantity}` : ''}</span>{transfer.status === 'requested' ? <input type="number" min="0" step={inventoryQuantityStep(items.find((item) => item.id === line.itemId && item.itemKind === line.itemKind) ?? line)} max={line.requestedQuantity} value={draftQuantity(transfer, line.lineId, 'picked', line.requestedQuantity)} onChange={(event) => setDraftQuantity(transfer, line.lineId, 'picked', event.target.value)} /> : null}{transfer.status === 'in_transit' ? <input type="number" min="0" step={inventoryQuantityStep(items.find((item) => item.id === line.itemId && item.itemKind === line.itemKind) ?? line)} max={line.pickedQuantity} value={draftQuantity(transfer, line.lineId, 'received', line.pickedQuantity)} onChange={(event) => setDraftQuantity(transfer, line.lineId, 'received', event.target.value)} /> : null}</div>)}</div>{transfer.status === 'requested' || transfer.status === 'in_transit' ? <textarea value={transferNotes[transfer.id] ?? ''} onChange={(event) => setTransferNotes((current) => ({ ...current, [transfer.id]: event.target.value }))} placeholder={transfer.status === 'in_transit' ? 'Required if received quantity differs from picked quantity' : 'Pickup / cancellation note'} /> : null}<footer>{transfer.status === 'requested' ? <><button type="button" disabled={isTransferPending(transfer.id)} onClick={() => void cancelTransfer(transfer)}>{isPending(`transfer:cancel:${transfer.id}`) ? 'Cancelling…' : 'Cancel'}</button><button type="button" className={styles.primary} disabled={isTransferPending(transfer.id)} onClick={() => void pickup(transfer)}>{isPending(`transfer:pickup:${transfer.id}`) ? 'Confirming…' : 'Confirm Pickup'}</button></> : null}{transfer.status === 'in_transit' ? <button type="button" className={styles.primary} disabled={isTransferPending(transfer.id)} onClick={() => void receive(transfer)}>{isPending(`transfer:receive:${transfer.id}`) ? 'Receiving…' : 'Receive & Complete'}</button> : null}{transfer.status === 'completed' ? <span>{transfer.hasDiscrepancy ? 'Completed with discrepancy' : `Received ${dateTime(transfer.receivedAt)}`}</span> : null}</footer></article>)}</section>
     </div> : null}
 
     {view === 'replenishment' ? <section className={styles.panel}><header className={styles.panelHead}><div><strong>Van replenishment</strong><span>Derived automatically from available stock vs min / target</span></div><b>{snapshot.replenishment.length} alerts</b></header><div className={styles.tableWrap}><table><thead><tr><th>Item</th><th>Van</th><th>On hand</th><th>Reserved</th><th>Min</th><th>Target</th><th>Replenish</th></tr></thead><tbody>{snapshot.replenishment.map((row) => <tr key={`${row.locationId}:${row.itemKind}:${row.itemId}`}><td><strong>{row.itemName}</strong></td><td>{locationLabel(locations, row.locationId)}</td><td>{row.onHand}</td><td>{row.reserved}</td><td>{row.minimum}</td><td>{row.target}</td><td><b>{row.needed}</b></td></tr>)}</tbody></table></div>{!snapshot.replenishment.length ? <p className={styles.empty}>All configured van stock is above minimum.</p> : null}</section> : null}
@@ -1180,7 +1270,8 @@ export function ConsolidatedInventoryWorkspace() {
 
     <MobileBottomNav />
 
-    {stockEdit ? <div className={styles.modalBackdrop}><section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="stock-edit-title"><header><div><span>Physical stock · {locationLabel(locations, stockEdit.locationId)}</span><h2 id="stock-edit-title">{stockEdit.item.name}</h2></div><button type="button" aria-label="Close stock editor" onClick={() => setStockEdit(null)}>×</button></header><div className={styles.form}><label>On hand<input type="number" min="0" step={stockEdit.item.itemKind === 'product' ? 1 : 0.001} value={stockEdit.onHand} onChange={(event) => setStockEdit({ ...stockEdit, onHand: event.target.value })} /></label><label>Minimum<input type="number" min="0" step={stockEdit.item.itemKind === 'product' ? 1 : 0.001} value={stockEdit.minimum} onChange={(event) => setStockEdit({ ...stockEdit, minimum: event.target.value })} /></label><label>Target<input type="number" min="0" step={stockEdit.item.itemKind === 'product' ? 1 : 0.001} value={stockEdit.target} onChange={(event) => setStockEdit({ ...stockEdit, target: event.target.value })} /></label><p className={styles.wide}>Reserved stock cannot be counted below its committed quantity. Van min/target drives replenishment automatically.</p><footer className={styles.wide}><button type="button" onClick={() => setStockEdit(null)}>Cancel</button><button type="button" className={styles.primary} disabled={isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`)} onClick={() => void saveStockEdit()}>{isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`) ? 'Saving…' : 'Save verified count'}</button></footer></div></section></div> : null}
+    <InternalStockUsage key={principal.userId} userId={principal.userId} selection={usage} close={() => setUsage(null)} onSaved={() => { setNotice('Consumo registrado en la orden.'); void refresh(); }} />
+    {stockEdit ? <div className={styles.modalBackdrop}><section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="stock-edit-title"><header><div><span>Physical stock · {locationLabel(locations, stockEdit.locationId)}</span><h2 id="stock-edit-title">{stockEdit.item.name}</h2></div><button type="button" aria-label="Close stock editor" onClick={() => setStockEdit(null)}>×</button></header><div className={styles.form}><label>Cantidad física ({stockEdit.item.unit})<input type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.onHand} onChange={(event) => setStockEdit({ ...stockEdit, onHand: event.target.value })} /></label><label>Minimum<input type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.minimum} onChange={(event) => setStockEdit({ ...stockEdit, minimum: event.target.value })} /></label><label>Target<input type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.target} onChange={(event) => setStockEdit({ ...stockEdit, target: event.target.value })} /></label><p className={styles.wide}>Registra el total contado en esta ubicación. Para una compra nueva, confirma la recepción en su factura de proveedor.</p>{(countError || error) && <p className={styles.error} role="alert">{countError || error}</p>}<footer className={styles.wide}><button type="button" onClick={() => setStockEdit(null)}>Cancel</button><button type="button" className={styles.primary} disabled={isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`)} onClick={() => void saveStockEdit()}>{isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`) ? 'Saving…' : 'Guardar conteo'}</button></footer></div></section></div> : null}
 
     {legacyItem ? <div className={styles.modalBackdrop}><section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="legacy-allocation-title"><header><div><span>Historical stock assignment</span><h2 id="legacy-allocation-title">{legacyItem.name}</h2></div><button type="button" aria-label="Close historical stock assignment" onClick={() => setLegacyItem(null)}>×</button></header><div className={styles.form}><p className={styles.wide}>Unassigned total: <b>{legacyItem.balances[LEGACY_LOCATION_ID]?.onHand ?? 0}</b>. Warehouse + Office must equal this exact quantity.</p><label>Warehouse<input type="number" min="0" value={legacyWarehouse} onChange={(event) => setLegacyWarehouse(event.target.value)} /></label><label>Office<input type="number" min="0" value={legacyOffice} onChange={(event) => setLegacyOffice(event.target.value)} /></label><footer className={styles.wide}><button type="button" onClick={() => setLegacyItem(null)}>Cancel</button><button type="button" className={styles.primary} disabled={isPending(`legacy:${legacyItem.id}`)} onClick={() => void saveLegacyAllocation()}>{isPending(`legacy:${legacyItem.id}`) ? 'Assigning…' : 'Assign locations'}</button></footer></div></section></div> : null}
 

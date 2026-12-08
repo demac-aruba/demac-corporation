@@ -1,13 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '@/components/auth/auth-provider';
 import { arubaDateKey } from '@/lib/aruba-date';
 import { commercialRequest } from '@/lib/commercial-workspace';
 import { Account, Expense, accountTypes, decimalCents, money, parseAmount } from './accounting-model';
-import { StockReceiptForm } from './accounting-stock-receipt';
+import { SupplierBillEditor } from './supplier-bill-editor';
+import { receivedUnits, pendingUnits } from './supplier-bill-model';
+import { StockReceiptForm, SupplierStockReceiptForm } from './accounting-stock-receipt';
 import { AccountingShell, errorText, useAccountList, useAccountingMutation } from './accounting-shell';
 import styles from './accounting.module.css';
 
@@ -279,7 +282,9 @@ function Expenses({
   canStock: boolean;
 }) {
   const [revision, setRevision] = useState(0);
-  const { accounts, error: accountError, canManageStock } = useAccountList(revision);
+  const { accounts, error: accountError, canManageStock, canRegisterSupplierBill } = useAccountList(revision);
+  const supplierView = useSearchParams().get('view') === 'supplier-bills';
+  const [supplierEditor, setSupplierEditor] = useState(false);
   const [rows, setRows] = useState<Expense[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -291,9 +296,15 @@ function Expenses({
     null,
   );
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [lastRegistered, setLastRegistered] = useState<Expense | null>(null);
   const generation = useRef(0);
   const reading = useRef(false);
-  const mutation = useAccountingMutation('expenses', userId, () => {
+  const mutation = useAccountingMutation<{ expense?: Expense }>('expenses', userId, (result) => {
+    setSupplierEditor(false);
+    if (result?.expense?.type === 'supplier_bill') {
+      setLastRegistered(result.expense);
+      setExpanded(result.expense.id);
+    }
     setEditing(null);
     setVoiding(null);
     setReceiving(null);
@@ -306,7 +317,7 @@ function Expenses({
     setLoading(true);
     setError('');
     reading.current = false;
-    commercialRequest<ExpensePage>('list_expenses', { limit: 40 })
+    commercialRequest<ExpensePage>('list_expenses', { limit: 40, ...(supplierView ? { supplierBillsOnly: true } : {}) })
       .then((page) => {
         if (generation.current === id) {
           setRows(page.expenses);
@@ -322,7 +333,7 @@ function Expenses({
     return () => {
       generation.current++;
     };
-  }, [revision]);
+  }, [revision, supplierView]);
   async function more() {
     if (!cursor || reading.current) return;
     const id = generation.current;
@@ -330,7 +341,7 @@ function Expenses({
     setLoading(true);
     setError('');
     try {
-      const page = await commercialRequest<ExpensePage>('list_expenses', { limit: 40, cursor });
+      const page = await commercialRequest<ExpensePage>('list_expenses', { limit: 40, cursor, ...(supplierView ? { supplierBillsOnly: true } : {}) });
       if (id === generation.current) {
         setRows((list) => [...new Map([...list, ...page.expenses].map((row) => [row.id, row])).values()]);
         setCursor(page.nextCursor);
@@ -344,14 +355,36 @@ function Expenses({
       }
     }
   }
-  const formOpen = !!editing || !!voiding || !!receiving;
+  // A just-registered bill may fall beyond the current page, which is ordered by ID.
+  const visibleRows = lastRegistered && !rows.some(row => row.id === lastRegistered.id)
+    ? [lastRegistered, ...rows] : rows;
+  const formOpen = !!editing || !!voiding || !!receiving || supplierEditor;
+  const ReceiptForm = receiving?.line.purchase ? SupplierStockReceiptForm : StockReceiptForm;
+  function selectView(supplier: boolean) {
+    const url = new URL(window.location.href);
+    if (supplier) url.searchParams.set('view', 'supplier-bills');
+    else url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+    setExpanded(null);
+    setLastRegistered(null);
+  }
   return (
     <AccountingShell view="expenses">
       {mutation.status}
+      <nav aria-label="Tipo de comprobante" className={styles.actions}>
+        <button className={supplierView === false ? styles.primary : ''} disabled={formOpen || mutation.locked}
+          aria-pressed={supplierView === false} onClick={() => selectView(false)}>Todos los comprobantes</button>
+        <button className={supplierView ? styles.primary : ''} disabled={formOpen || mutation.locked}
+          aria-pressed={supplierView === true} onClick={() => selectView(true)}>Facturas de proveedor</button>
+      </nav>
       {(error || accountError) && (
         <div className={styles.error} role="alert">
           {error || accountError} <button onClick={() => setRevision((r) => r + 1)}>Actualizar</button>
         </div>
+      )}
+      {supplierEditor && accounts && canRegisterSupplierBill && (
+        <SupplierBillEditor accounts={accounts} userId={userId} locked={mutation.locked}
+          cancel={() => setSupplierEditor(false)} save={data => mutation.save('save_supplier_bill', data)} />
       )}
       {editing && accounts && (
         <ExpenseEditor
@@ -364,7 +397,7 @@ function Expenses({
         />
       )}
       {receiving && (
-        <StockReceiptForm
+        <ReceiptForm key={receiving.line.lineId}
           expense={receiving.expense}
           line={receiving.line}
           cancel={() => setReceiving(null)}
@@ -388,6 +421,7 @@ function Expenses({
           <p>
             {voiding.supplier} · {money(voiding.totalCents)}
           </p>
+          {voiding.type === 'supplier_bill' && <p>Al anular se cancela la recepción pendiente. Puedes revisar los precios y reglas aprobados en el catálogo.</p>}
           <fieldset disabled={mutation.locked}>
             <label>
               Motivo de anulación
@@ -404,10 +438,14 @@ function Expenses({
       )}
       <section className={styles.panel}>
         <header className={styles.head}>
-          <h2>Comprobantes registrados</h2>
+          <h2>{supplierView ? 'Facturas de proveedor' : 'Comprobantes registrados'}</h2>
           <div className={styles.actions}>
             {canStock && <Link href="/inventory/">Inventario físico</Link>}
-            {canCreate && (
+            {supplierView && canRegisterSupplierBill && (
+              <button className={styles.primary} disabled={!accounts || formOpen || mutation.locked}
+                onClick={() => setSupplierEditor(true)}>Nueva factura de proveedor</button>
+            )}
+            {canCreate && supplierView === false && (
               <button
                 className={styles.primary}
                 disabled={!accounts || formOpen || mutation.locked}
@@ -418,7 +456,7 @@ function Expenses({
             )}
           </div>
         </header>
-        {rows.length > 0 && (
+        {visibleRows.length > 0 && (
           <div className={styles.scroll}>
             <table className={styles.table}>
               <thead>
@@ -431,14 +469,16 @@ function Expenses({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {visibleRows.map((row) => (
                   <tr key={row.id}>
                     <td>{row.date}</td>
                     <td>
                       {row.supplier}
                       <small>{row.reference}</small>
                     </td>
-                    <td>{row.status === 'void' ? 'Anulado' : 'Registrado'}</td>
+                    <td>{row.status === 'void' ? 'Anulado' : row.receiptStatus ? {
+                      pending: 'Pendiente de recibir', partial: 'Recepción parcial', received: 'Recibido',
+                    }[row.receiptStatus] : 'Registrado'}</td>
                     <td className={styles.number}>{money(row.totalCents)}</td>
                     <td>
                       <button
@@ -454,7 +494,7 @@ function Expenses({
             </table>
           </div>
         )}
-        {!loading && !error && !rows.length && <p>Aún no hay gastos ni compras registrados.</p>}
+        {!loading && !error && !visibleRows.length && <p>{supplierView ? 'Aún no hay facturas de proveedor registradas.' : 'Aún no hay gastos ni compras registrados.'}</p>}
         {loading && <p role="status">Cargando comprobantes…</p>}
         {cursor && (
           <div>
@@ -464,7 +504,7 @@ function Expenses({
           </div>
         )}
       </section>
-      {rows
+      {visibleRows
         .filter((row) => row.id === expanded)
         .map((row) => (
           <article className={styles.panel} key={row.id}>
@@ -492,12 +532,20 @@ function Expenses({
                       <td>
                         {line.account.code} · {line.account.name}
                       </td>
-                      <td>{line.description}</td>
+                      <td>{line.description}{line.purchase && <small>{line.purchase.quantity} {line.purchase.unit} · {money(line.purchase.unitLandedCostCents)} puesto en Aruba por unidad</small>}</td>
                       <td className={styles.number}>{money(line.amountCents)}</td>
                       <td>
                         {line.account.type === 'inventory_asset' &&
                           row.status === 'active' &&
                           (() => {
+                            if (line.purchase) {
+                              const pending = pendingUnits(row, line);
+                              return <>
+                                <span>{receivedUnits(row, line.lineId)} recibidos · {pending} pendientes</span>
+                                {pending > 0 && canManageStock && <button disabled={formOpen || mutation.locked}
+                                  onClick={() => setReceiving({ expense: row, line })}>Recibir en depósito</button>}
+                              </>;
+                            }
                             const receipt = row.stockReceipts?.find((item) => item.lineId === line.lineId);
                             if (receipt)
                               return (
@@ -522,7 +570,13 @@ function Expenses({
                 </tbody>
               </table>
             </div>
-            <dl className={styles.totals}>
+            {row.type === 'supplier_bill' ? (
+              <dl className={styles.totals}>
+                <div><dt>Factura del proveedor</dt><dd>{row.supplierCurrency === 'USD' ? 'USD' : 'Afl'} {decimalCents(row.supplierTotalMinor ?? row.totalCents)}</dd></div>
+                <div><dt>Equivalente en florines</dt><dd>{money(row.totalCents)}</dd></div>
+                <div><dt>Mercancía puesta en Aruba</dt><dd>{money(row.landedTotalCents ?? row.totalCents)}</dd></div>
+              </dl>
+            ) : <dl className={styles.totals}>
               <div>
                 <dt>Gasto</dt>
                 <dd>{money(row.expenseCents)}</dd>
@@ -531,7 +585,7 @@ function Expenses({
                 <dt>Compra de inventario</dt>
                 <dd>{money(row.inventoryCents)}</dd>
               </div>
-            </dl>
+            </dl>}
             {canCorrect && row.status === 'active' && !row.stockReceipts?.length && (
               <div className={styles.actions}>
                 <button
@@ -543,9 +597,9 @@ function Expenses({
                 >
                   Anular
                 </button>
-                <button disabled={formOpen || mutation.locked} onClick={() => setEditing(row)}>
+                {row.type !== 'supplier_bill' && <button disabled={formOpen || mutation.locked} onClick={() => setEditing(row)}>
                   Corregir comprobante
-                </button>
+                </button>}
               </div>
             )}
           </article>
@@ -557,6 +611,7 @@ function Expenses({
 export function CommercialExpenses() {
   const { principal } = useAuth();
   return (
+    <Suspense fallback={<p role="status">Cargando comprobantes…</p>}>
     <Expenses
       key={principal.userId}
       userId={principal.userId}
@@ -564,5 +619,6 @@ export function CommercialExpenses() {
       canCorrect={['super_admin', 'finance'].includes(principal.role)}
       canStock={['operations', 'super_admin'].includes(principal.role)}
     />
+    </Suspense>
   );
 }

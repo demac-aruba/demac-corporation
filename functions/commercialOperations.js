@@ -126,9 +126,8 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
   }
   const lineId = identifier(input.lineId, 'línea');
   const line = invoice.lines?.find(item => item.id === lineId);
-  if (!line || line.kind !== 'product' || !Number.isSafeInteger(line.quantity) || line.quantity < 1) {
-    conflict('product_line_required', 'Selecciona una línea de producto físico con cantidad entera.');
-  }
+  if (!line || line.kind !== 'product') conflict('product_line_required', 'Selecciona una línea de producto físico.');
+  verifiedQuantity(line.quantity, ['material','consumable'].includes(line.inventoryUse) ? 'material' : 'product');
   const productId = identifier(line.catalogItemId, 'producto');
   const operation = input.operation;
   if (!['reserve', 'release', 'deliver'].includes(operation)) conflict('unknown_operation', 'Movimiento de inventario inválido.');
@@ -205,21 +204,27 @@ function validatePurchaseBalances(record) {
       (raw && Object.keys(raw).length && !record.stock.verifiedAt))) {
     conflict('unverified_inventory', 'Confirma las existencias por ubicación antes de recibir esta compra.');
   }
+  const precision = stockQuantityKind(record);
   const balances = raw || (record.kind === 'material' ? { 'WH-MAIN': {
     onHand: record.stock.quantity ?? 0, minimum: record.stock.minimum, target: record.stock.target,
   } } : {});
   for (const value of Object.values(balances)) {
     if (!value || typeof value !== 'object') conflict('unverified_inventory', 'El saldo de inventario requiere revisión.');
-    const count = verifiedQuantity(value.onHand, record.kind, true);
-    const reserved = verifiedQuantity(value.reserved ?? 0, record.kind, true);
-    const minimum = verifiedQuantity(value.minimum ?? 0, record.kind, true);
-    const target = verifiedQuantity(value.target ?? minimum, record.kind, true);
+    const count = verifiedQuantity(value.onHand, precision, true);
+    const reserved = verifiedQuantity(value.reserved ?? 0, precision, true);
+    const minimum = verifiedQuantity(value.minimum ?? 0, precision, true);
+    const target = verifiedQuantity(value.target ?? minimum, precision, true);
     if (reserved > count || target < minimum) conflict('unverified_inventory', 'El saldo de inventario requiere revisión.');
   }
 }
 
-// A supplier receipt confirms physical units. Monetary amounts remain exclusively
-// on the existing expense, including its original account classification and version.
+function stockQuantityKind(record) {
+  return record.kind === 'material' || ['material','consumable'].includes(record.catalog.inventoryUse) ? 'material' : 'product';
+}
+
+// A bill can arrive in several shipments. Keep cumulative units per bill line and
+// retain the individual quantities, timestamps and actors in immutable movements.
+
 async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   const { stockRecordAccess } = require('./inventoryAuthority');
   const { resolveInventorySourceLocation } = require('./inventoryProductStockAuthority');
@@ -232,27 +237,50 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   const line = expense.lines.find(item => item.lineId === lineId);
   if (line?.account?.type !== 'inventory_asset') conflict('inventory_asset_required', 'Esta línea no es una compra para inventario.');
   const receipts = expense.stockReceipts || [];
-  if (!Array.isArray(receipts) || receipts.some(item => item.lineId === lineId)) {
+  const purchase = expense.type === 'supplier_bill' ? line.purchase : null;
+  if (expense.type === 'supplier_bill' && !purchase) conflict('purchase_line_missing', 'Revisa la ficha de esta línea de compra.');
+  if (!Array.isArray(receipts) || (!purchase && receipts.some(item => item.lineId === lineId))) {
     conflict('expense_already_received', 'Esta línea ya tiene una recepción registrada.');
   }
   const itemId = identifier(input.itemId, 'artículo');
   const itemKind = input.itemKind;
   if (itemKind !== 'product' && itemKind !== 'material') conflict('stock_item_required', 'Elige un producto físico o un insumo.');
-  const quantity = verifiedQuantity(input.quantity, itemKind);
   const locationId = identifier(input.locationId, 'ubicación');
+  if (purchase && (purchase.itemId !== itemId || purchase.itemKind !== itemKind || locationId !== 'WH-MAIN'))
+    conflict('purchase_identity', 'Recibe el artículo que figura en la factura en el depósito principal.');
   const location = await resolveInventorySourceLocation({ db, reader: tx, sourceLocationId: locationId });
   const inventory = stockRecordAccess(db);
   const [record] = await inventory.readStockRecords(tx, [{ itemId, itemKind }]);
   validatePurchaseBalances(record);
-  const movementId = 'IM-' + createHash('sha256').update(JSON.stringify(['expense-receipt', expenseId, lineId])).digest('hex').slice(0, 32);
+  const kind = stockQuantityKind(record);
+  const quantity = verifiedQuantity(input.quantity, kind);
+  const previousMillis = receipts.filter(receipt => receipt.lineId === lineId)
+    .reduce((sum, receipt) => sum + Math.round(verifiedQuantity(receipt.quantity, kind) * 1000), 0);
+  const totalReceived = (previousMillis + Math.round(quantity * 1000)) / 1000;
+  if (purchase && (record.kind === 'product' && record.catalog.inventoryUse !== purchase.use ||
+      totalReceived > verifiedQuantity(purchase.quantity, kind)))
+    conflict('purchase_quantity', 'La recepción excede el saldo pendiente o cambió la ficha del artículo.');
+  const identity = ['expense-receipt', expenseId, lineId];
+  if (purchase) identity.push(previousMillis);
+  const movementId = 'IM-' + createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 32);
   const movementRef = db.collection('inventoryMovements').doc(movementId);
   if ((await tx.get(movementRef)).exists) conflict('movement_reconciliation', 'Ya hay un movimiento para esta línea. Revisa la recepción.');
   const before = record.balances[locationId] || { onHand: 0, reserved: 0, minimum: 0, target: 0 };
   const millis = Math.round(before.onHand * 1000) + Math.round(quantity * 1000);
-  const after = verifiedQuantity(millis / 1000, itemKind);
+  const after = verifiedQuantity(millis / 1000, kind);
   const balances = { ...record.balances, [locationId]: { ...before, onHand: after } };
   const stockReceipt = { lineId, itemId, itemKind, quantity, locationId, movementId, receivedAt: now, receivedBy: actor.uid };
-  const next = { ...expense, version: expense.version + 1, updatedAt: now, updatedBy: actor.uid, stockReceipts: [...receipts, stockReceipt] };
+  const summaries = purchase ? [...receipts.filter(row => row.lineId !== lineId), { ...stockReceipt, quantity:totalReceived }] : [...receipts, stockReceipt];
+  const next = { ...expense, version: expense.version + 1, updatedAt: now, updatedBy: actor.uid, stockReceipts:summaries };
+  if (purchase) {
+    const complete = expense.lines.every(row => summaries.find(entry => entry.lineId === row.lineId)?.quantity === row.purchase.quantity);
+    next.receiptStatus = complete ? 'received' : 'partial';
+    const { planStockReplacementCost } = require('./commercialSupplierBills');
+    const cost = planStockReplacementCost({ db, itemKind, itemId, unitCostCents:purchase.unitLandedCostCents,
+      bucket:{equipment:'equipment',material:'materials',consumable:'consumables',internal:'consumables'}[purchase.use],
+      unit:purchase.unit, actor, now, source:{ type:'supplier_receipt', sourceExpenseId:expenseId, sourceLineId:lineId, movementId } });
+    tx.set(cost.ref, cost.value);
+  }
   const expenseRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('expenses').doc(expenseId);
   inventory.writeStockRecord(tx, record, balances, actor, now);
   tx.set(movementRef, { id: movementId, version: 1, itemId, itemKind, itemName: record.catalog.name || itemId,

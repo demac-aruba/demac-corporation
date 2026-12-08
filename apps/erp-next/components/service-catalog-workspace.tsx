@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { commercialRequest, commercialWorkspaceEnabled } from '@/lib/commercial-workspace';
 import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft } from '@/lib/catalog-allocation';
 import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
@@ -330,6 +331,8 @@ export function ServiceCatalogWorkspace() {
         </div>
         <div className={styles.actions}>
           <button className={styles.button} type="button" onClick={() => void refresh()} disabled={loading || saving}>Refresh</button>
+          {commercialWorkspaceEnabled && principal && ['super_admin', 'finance'].includes(principal.role) &&
+            <Link className={styles.button} href="/expenses/new-internal-stock-item/">Crear insumo de uso interno</Link>}
           {editable ? <button className={`${styles.button} ${styles.primary}`} type="button" onClick={() => openNew('Servicio')}>+ Service</button> : null}
           {editable ? <button className={styles.button} type="button" onClick={() => openNew('Producto')}>+ Product</button> : null}
         </div>
@@ -402,7 +405,16 @@ export function ServiceCatalogWorkspace() {
                 </section>
               ) : null}
 
-              {catalogItemType(selected) === 'Producto' ? <section className={styles.section}><h3>Inventory boundary</h3><p>This record owns product identity and selling price only. On-hand, reserved and physical location stock are managed by Inventory / commercial product stock so quantities are not duplicated here.</p></section> : null}
+              {catalogItemType(selected) === 'Producto' ? <section className={styles.section}>
+                <h3>Existencias por ubicación</h3>
+                <p>La ficha guarda el artículo y su precio. Inventario muestra las unidades físicas, reservadas y disponibles en el depósito y en cada van.</p>
+                <div className={styles.actions}>
+                  {principal && ['super_admin', 'operations', 'warehouse'].includes(principal.role) &&
+                    <Link className={styles.button} href={'/inventory/?inventoryView=warehouse&itemKind=product&itemId=' + encodeURIComponent(selected.id)}>Ver existencias</Link>}
+                  {commercialWorkspaceEnabled && principal && ['super_admin', 'operations', 'office_operator', 'finance'].includes(principal.role) &&
+                    <Link className={styles.button} href="/expenses/?view=supplier-bills">Facturas de proveedor</Link>}
+                </div>
+              </section> : null}
             </div>
           ) : <div className={styles.empty}>Select or create a catalog item.</div>}
         </article>
@@ -424,6 +436,21 @@ export function ServiceCatalogWorkspace() {
                   <label className={styles.field}><span>Name</span><input className={styles.input} value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
                   <label className={styles.field}><span>Type</span><select className={styles.select} value={draft.itemType} onChange={(event) => updateItemType(event.target.value as CatalogItemType)} disabled={Boolean(editingId)}><option value="Servicio">Service</option><option value="Producto">Product</option></select><small>{editingId ? 'Type is fixed after creation to protect catalog references.' : 'Choose whether this record is a service or sellable product.'}</small></label>
                   <label className={styles.field}><span>SKU</span><input className={styles.input} value={draft.sku} onChange={(event) => setDraft((current) => ({ ...current, sku: event.target.value }))} /></label>
+                  {draft.itemType === 'Producto' && <>
+                    <label className={styles.field}><span>Tipo de inventario</span>
+                      <select className={styles.select} disabled={Boolean(editingBase?.inventoryUse)} value={draft.inventoryUse || 'equipment'}
+                        onChange={event => setDraft(current => ({ ...current, inventoryUse: event.target.value as CatalogItem['inventoryUse'] }))}>
+                        <option value="equipment">Equipo o producto por pieza</option>
+                        <option value="material">Material para la venta</option>
+                        <option value="consumable">Insumo para la venta</option>
+                      </select>
+                    </label>
+                    <label className={styles.field}><span>Unidad de inventario y venta</span>
+                      <input className={styles.input} disabled={Boolean(editingBase?.inventoryUnit)} maxLength={80}
+                        placeholder="unidad" value={draft.inventoryUnit ?? ''} onChange={event => setDraft(current => ({ ...current, inventoryUnit: event.target.value }))} />
+                      <small>Usa la misma unidad al comprar, despachar y facturar.</small>
+                    </label>
+                  </>}
                   <label className={styles.field}><span>Category</span><input className={styles.input} value={draft.category} onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))} /></label>
                 </div>
                 <div style={{ display: 'flex', gap: 18, marginTop: 9 }}><label className={styles.checkbox}><input type="checkbox" checked={draft.active} onChange={(event) => setDraft((current) => ({ ...current, active: event.target.checked }))} />Active</label></div>

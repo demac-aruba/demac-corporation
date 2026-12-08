@@ -223,4 +223,4 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
     unallocatedCashInPeriodCents: cash.cashInPeriodCents - coveredInPeriod };
 }
 
-module.exports = { buildAllocationSnapshot, invoiceCashAllocation };
+module.exports = { buildAllocationSnapshot, invoiceCashAllocation, apportion };

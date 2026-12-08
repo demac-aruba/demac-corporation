@@ -408,6 +408,8 @@ export function DocumentEditor({
                 ))
               : rows.map((row, index) => {
                   const selected = dirs.catalog.find((item) => item.id === row.catalogItemId);
+                  const wholeUnits = selected?.itemType === 'Producto'
+                    && selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable';
                   return (
                     <div key={row.key} className={styles.entry}>
                       <div className={styles.grid}>
@@ -440,11 +442,11 @@ export function DocumentEditor({
                         </label>
                         {accountSelect(row.accountId, (accountId) => updateRow(index, { accountId }))}
                         <label>
-                          Cantidad
+                          Cantidad{selected?.inventoryUnit ? ' (' + selected.inventoryUnit + ')' : ''}
                           <input
                             type="number"
-                            min={selected?.itemType === 'Producto' ? '1' : '0.001'}
-                            step={selected?.itemType === 'Producto' ? '1' : '0.001'}
+                            min={wholeUnits ? '1' : '0.001'}
+                            step={wholeUnits ? '1' : '0.001'}
                             required
                             value={row.quantity}
                             onChange={(e) => updateRow(index, { quantity: e.target.value })}

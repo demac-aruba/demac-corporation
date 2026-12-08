@@ -29,3 +29,7 @@ A catalog administrator can save the selling price, unit replacement costs and i
 The owner clarified that the 7% sales-tax reserve is company-wide. Verify two different air-conditioning models and two services on one invoice, each with its own marketing, profit and operating percentages. The purchase calculator, item registration, invoice issuance and partial collection must agree on the applicable tax. Prevent individual overrides through the UI and the backend. Preserve the tax already recorded on an issued invoice.
 
 For the treasury close, show only Cash and Accrued as monetary columns. Keep invoice and receipt details available for internal reconciliation and outside the printout. Test 30 November through 5 December 2026, including collections on older invoices and current-period sales with no receipt. Equipment, materials and consumables each have their own replacement row.
+
+## Supplier intake and weekly physical replenishment
+
+Cover stock already on hand, purchases pending receipt, partial receiving, warehouse-to-van dispatch and delivery/consumption for whole equipment, measurable materials and internal supplies. Route Purchasing, the catalog and Inventory to the same item identity and warehouse balances. Provide Finance a dated, reconcilable decision for each replenishment account, including prior transfers and amounts still to be funded from operations. Keep historical issued customer lines frozen and supplier purchases distinct from payments.

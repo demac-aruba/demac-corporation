@@ -1,3 +1,4 @@
+const { validPhysicalQuantity } = require("./inventoryReplenishmentValuation");
 const crypto = require("node:crypto");
 const { canonicalMoney } = require('./servicePricingAuthority');
 const {
@@ -122,10 +123,10 @@ function normalizeCreateRequest({ productId, customerId, sourceLocationId, quant
       { field: "sourceLocationId" },
     );
   }
-  if (!Number.isSafeInteger(request.quantity) || request.quantity <= 0) {
+  if (!validPhysicalQuantity(request.quantity) || request.quantity <= 0) {
     throw new CommercialSalesAuthorityError(
       COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
-      "quantity must be a positive integer.",
+      "Quantity must be positive and have at most three decimal places.",
       { field: "quantity" },
     );
   }
@@ -167,6 +168,7 @@ function productSnapshot(product = {}, id = "") {
     name: cleanText(product.name, 220),
     category: cleanText(product.category, 160),
     sku: cleanText(product.sku, 120),
+    inventoryUse: product.inventoryUse || "equipment",
     basePrice,
     currency: "Afl.",
   };
@@ -381,6 +383,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: request.productId,
         productName: productSnap.data()?.name,
+        inventoryUse: productSnap.data()?.inventoryUse || "equipment",
         sourceLocationId: request.sourceLocationId,
         quantity: request.quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RESERVE,
@@ -485,7 +488,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely release this reservation.",
@@ -502,6 +505,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: reservation.productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RELEASE,
@@ -609,7 +613,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely commit this reservation.",
@@ -626,6 +630,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.COMMIT,

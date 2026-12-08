@@ -1,11 +1,12 @@
 'use strict';
 
 const { createHash, randomUUID } = require('node:crypto');
+const { normalizedSku, skuClaim, planSku } = require('./inventoryCatalogSku');
 const { normalizeCatalogService } = require('./serviceCatalog');
 const SAVE_WITH_POLICY = 'save_catalog_item_with_policy';
 const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', SAVE_WITH_POLICY, 'delete_catalog_item']);
 const WRITERS = new Set(['admin', 'office', 'supervisor']); // Same existing Firestore operationsRole.
-const FIELDS = ['name','itemType','category','description','sku','active','featured','basePrice','durationMinutes','pricingDefinition','serviceDefinition'];
+const FIELDS = ['name','itemType','category','description','sku','inventoryUse','inventoryUnit','active','featured','basePrice','durationMinutes','pricingDefinition','serviceDefinition'];
 const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
 const stable = value => value === undefined ? 'null' : !value || typeof value !== 'object' ? JSON.stringify(value)
   : Array.isArray(value) ? `[${value.map(stable).join(',')}]`
@@ -40,6 +41,13 @@ function patchInput(value) {
   for (const field of FIELDS) if (Object.hasOwn(value, field) && value[field] !== undefined) patch[field] = value[field];
   for (const field of ['name','category','description','sku']) if (Object.hasOwn(patch, field)) patch[field] = text(patch[field], field === 'description' ? 4000 : 220);
   for (const field of ['active','featured']) if (Object.hasOwn(patch, field) && typeof patch[field] !== 'boolean') fail('catalog_input', 'Estado de catálogo no válido.');
+  if (Object.hasOwn(patch, 'inventoryUse') && !['equipment', 'material', 'consumable'].includes(patch.inventoryUse))
+    fail('catalog_type', 'Selecciona la clasificación de inventario del artículo.');
+  if (Object.hasOwn(patch, 'inventoryUnit')) {
+    if (typeof patch.inventoryUnit !== 'string' || !patch.inventoryUnit.trim() || patch.inventoryUnit.length > 80)
+      fail('catalog_unit', 'Indica una unidad de inventario de hasta 80 caracteres.');
+    patch.inventoryUnit = text(patch.inventoryUnit, 80);
+  }
   if (Object.hasOwn(patch,'basePrice')) {
     const price = patch.basePrice;
     // Null is intentionally unpriced. A blank input is never coerced into zero.
@@ -51,6 +59,12 @@ function validate(next, before, patch) {
   if (!next.name) fail('catalog_name', 'Escribe el nombre del artículo.');
   const kind = next.itemType || 'Servicio';
   if (!['Servicio','Producto'].includes(kind) || (before && (before.itemType || 'Servicio') !== kind)) fail('catalog_type', 'El tipo del artículo no se cambia después de crearlo.');
+  for (const field of ['inventoryUse', 'inventoryUnit']) {
+    if (!Object.hasOwn(patch, field)) continue;
+    if (kind !== 'Producto') fail('catalog_type', 'Las unidades de inventario corresponden a artículos físicos.');
+    if (before?.[field] && before[field] !== next[field])
+      fail('catalog_unit', 'La clasificación y unidad registradas se conservan para mantener el historial físico.', 409);
+  }
   if (!before || Object.hasOwn(patch,'durationMinutes')) {
     if (!Number.isSafeInteger(next.durationMinutes) || next.durationMinutes < 0 || next.durationMinutes > 720 || (kind === 'Servicio' && next.durationMinutes < 30)) fail('catalog_duration', 'Revisa la duración estimada del servicio.');
   }
@@ -150,6 +164,12 @@ function createServiceCatalogEditing({ db, clock = () => new Date(), commercialE
       const next = { ...before, ...patch, updatedAt: now, updatedById: uid, updatedByName: actor.name, catalogRevision: randomUUID() };
       if (!before) Object.assign(next, { createdAt: now, createdById: uid, createdByName: actor.name });
       if (saving) validate(next, before, patch);
+      // Legacy products with a stock history were counted in whole units. Never reinterpret those balances.
+      if (before && ((!before.inventoryUse && patch.inventoryUse && patch.inventoryUse !== 'equipment')
+        || (!before.inventoryUnit && patch.inventoryUnit && !['unidad', 'unit'].includes(patch.inventoryUnit)))) {
+        if ((await get(db.collection('commercialProductStock').doc(id))).exists)
+          fail('catalog_unit', 'Este producto ya tiene existencias históricas por unidad. Registra otro SKU para cambiar la unidad física.', 409);
+      }
       const oldCode = before ? bookingCode({ ...before, id }) : '', newCode = saving ? bookingCode({ ...next, id }) : '';
       const oldClaim = oldCode ? await get(claimRef(db, oldCode)) : null;
       const newClaim = newCode ? newCode === oldCode ? oldClaim : await get(claimRef(db, newCode)) : null;
@@ -166,14 +186,22 @@ function createServiceCatalogEditing({ db, clock = () => new Date(), commercialE
         }
       }
       if (action === 'delete_catalog_item') {
+        if (identitySnapshot.data()?.supplierLinked) fail('catalog_linked', 'El producto pertenece a una factura de proveedor. Puedes desactivarlo en el catálogo.', 409);
         for (const [collection, field] of [['workOrders','serviceId'],['fieldSaleLines','catalogItemId'],['workInterventions','serviceCatalogItemId']]) {
           if (!(await get(db.collection(collection).where(field,'==',id).limit(1))).empty) fail('catalog_linked', 'El artículo tiene trabajos o ventas vinculados. Desactívalo en vez de eliminarlo.', 409);
         }
         if ((await get(db.collection('commercialProductStock').doc(id))).exists) fail('catalog_linked', 'El producto tiene inventario vinculado. Desactívalo en vez de eliminarlo.', 409);
       }
+      const oldSku = before?.itemType === 'Producto' ? normalizedSku(before.sku || '') : '';
+      const newSku = saving && next.itemType === 'Producto' ? normalizedSku(next.sku || '') : '';
+      const claim = newSku && newSku !== oldSku ? await planSku({ db, tx: transaction, kind: 'product', sku: newSku, itemId: id }) : null;
+      const previousClaim = oldSku && oldSku !== newSku ? skuClaim(db, 'product', oldSku) : null;
+      const releasePrevious = previousClaim && (await get(previousClaim)).data()?.itemId === id;
       const policyWrites = withPolicy
         ? await planCatalogPolicy({ db, get, id, next, allocationPolicy: data.allocationPolicy, actor, now })
         : [];
+      if (releasePrevious) transaction.delete(previousClaim);
+      if (claim) transaction.set(claim.ref, claim.value);
       for (const write of policyWrites) transaction.set(write.ref, write.value);
       if (oldCode && oldCode !== newCode && oldClaim?.exists && oldClaim.data().serviceId === id) transaction.delete(claimRef(db, oldCode));
       if (newCode) transaction.set(claimRef(db, newCode), { serviceId: id, bookingCode: newCode });
@@ -186,4 +214,4 @@ function createServiceCatalogEditing({ db, clock = () => new Date(), commercialE
   }
   return { execute };
 }
-module.exports = { ACTIONS, createServiceCatalogEditing, bookingCode };
+module.exports = { ACTIONS, createServiceCatalogEditing, bookingCode, catalogToken:hash, validateCatalogPatch:validate, planCatalogPolicy };
