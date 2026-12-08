@@ -1,0 +1,67 @@
+name: Publish reviewed office reschedule route
+on:
+  push:
+    branches: [release/operator-reschedule-route-warning]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify release scope and live-source patch behavior
+        run: node --test scripts/operator-route-release.test.cjs scripts/internal-van-blocks-release.test.cjs scripts/appointment-finance-source-update.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Audit the running Office source and test the candidate
+        run: node scripts/operator-route-release.cjs audit
+      - name: Retain original immutable source and candidate digests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-route-audit
+          path: ${{ runner.temp }}/operator-route-audit/summary.json
+          if-no-files-found: warn
+          retention-days: 90
+  publish:
+    needs: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: operator-route-audit
+          path: ${{ runner.temp }}/prior-audit
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish only the audited Office source
+        run: node scripts/operator-route-release.cjs publish
+      - name: Retain sanitized revision, recovery and verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-route-release-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/operator-route-publish/summary.json
+          if-no-files-found: warn
+          retention-days: 90

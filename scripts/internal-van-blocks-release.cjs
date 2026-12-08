@@ -237,7 +237,8 @@ function privacy(sha) {
   };
   return evidence;
 }
-async function main() {
+// Other reviewed releases can reuse the same source-only update and recovery protocol.
+async function runRelease(plan) {
   const {
     GITHUB_REF_NAME: branch,
     GITHUB_REPOSITORY: repo,
@@ -245,25 +246,22 @@ async function main() {
     RUNNER_TEMP: tmp,
   } = process.env;
   assert.equal(repo, "demac-aruba/demac-corporation");
-  assert.ok(
-    ["audit/internal-van-blocks", "release/internal-van-blocks"].includes(
-      branch,
-    ),
-  );
+  assert.ok(plan.branches.includes(branch), "Unexpected release branch");
   assert.ok(path.isAbsolute(tmp));
   assert.equal(process.versions.node.split(".")[0], "22");
-  const deploy = branch.startsWith("release/");
+  const deploy = plan.isPublish(branch);
   const gate = () => {
     assert.equal(run("git", ["rev-parse", "HEAD"]).trim(), sha);
-    for (const ref of deploy ? [branch, "main"] : [branch])
+    for (const ref of plan.exactRefs(branch, deploy))
       assert.equal(
         run("git", ["ls-remote", "origin", "refs/heads/" + ref]).split(/\s/)[0],
         sha,
       );
+    plan.verifyProduct?.();
   };
   gate();
   const root = process.cwd(),
-    out = path.join(tmp, "internal-blocks");
+    out = path.join(tmp, plan.output(deploy));
   fs.mkdirSync(out);
   const tree = run("git", ["rev-parse", "HEAD^{tree}"]).trim();
   const summary = {
@@ -345,7 +343,7 @@ async function main() {
   };
   const prepared = [];
   summary.failures = [];
-  for (const [name, { files, tests }] of Object.entries(targets)) {
+  for (const [name, { files, tests }] of Object.entries(plan.targets)) {
     console.log("Checking " + name);
     let stage="inspect";
     try {
@@ -357,7 +355,7 @@ async function main() {
     const baseline = download(source);
     stage="prepare-source";
     const candidate = path.join(out, name);
-    const candidateHash = prepareSource(
+    const candidateHash = plan.prepareSource(
       root,
       baseline.directory,
       candidate,
@@ -461,7 +459,7 @@ async function main() {
       return response.json();
     };
     const prefix = "projects/" + PROJECT + "/locations/" + REGION;
-    // Retain all four recovery packages before publishing any function.
+    // Retain every recovery package before publishing any function.
     for (const item of prepared) {
       const { record, baseline, candidate } = item;
       const retain = (name, directory, sha256) =>
@@ -601,9 +599,17 @@ async function main() {
       " function packages.",
   );
 }
-module.exports = { applyHunks, prepareSource, targets };
+const internalBlocksPlan = {
+  branches: ["audit/internal-van-blocks", "release/internal-van-blocks"],
+  isPublish: branch => branch.startsWith("release/"),
+  exactRefs: (branch, deploy) => deploy ? [branch, "main"] : [branch],
+  output: () => "internal-blocks",
+  prepareSource,
+  targets,
+};
+module.exports = { applyHunks, prepareSource, targets, runRelease };
 if (require.main === module)
-  main().catch((e) => {
+  runRelease(internalBlocksPlan).catch((e) => {
     console.error(String(e.message).slice(0, 500));
     process.exitCode = 1;
   });
