@@ -80,10 +80,13 @@ function purchaseCost(bill, line) {
     const landed = converted + wire + shipping;
     return { cost, converted, wire, shipping, landed, supplierTotal: roundedRatio(cost, quantity, 1000n), landedTotal: roundedRatio(landed, quantity, 1000n) };
 }
+function draftSalesTaxBps(bill) {
+    return salesTaxBpsOn(bill?.version === 1 ? LEGACY_TAX_REFERENCE_DATE : bill?.salesTaxAsOf);
+}
 function saleQuote(landed, line, priceMode = 'final', bill) {
     if (!(0, exports.sellable)(line.use))
         return null;
-    const tax = BigInt(salesTaxBpsOn(bill?.version === 1 ? LEGACY_TAX_REFERENCE_DATE : bill?.salesTaxAsOf));
+    const tax = BigInt(draftSalesTaxBps(bill));
     const marketing = decimal(line.marketing, 2, 'marketing');
     const profit = decimal(line.profit, 2, 'ganancia');
     const operationsTarget = decimal(line.operations, 2, 'operaciones objetivo');
@@ -173,7 +176,7 @@ function summarizeBill(bill, projectedLines) {
         operationsTarget, operationsShortfall: operationsTarget > totals.operations ? operationsTarget - totals.operations : 0n,
         negativeOperationsLines,
     };
-    const salesTaxBps = salesTaxBpsOn(bill.version === 1 ? LEGACY_TAX_REFERENCE_DATE : bill.salesTaxAsOf);
+    const salesTaxBps = draftSalesTaxBps(bill);
     return { totals, analysis, finalCount, suggestedCount, pendingLines, internalCount, salesTaxBps };
 }
 function changeRate(bill, generalImport) {

@@ -21,16 +21,14 @@ export type BillLine = {
     market?: MarketReference;
 };
 export type BillDraft = {
-    version: 1 | 2;
     supplier: string;
     invoiceNumber: string;
     origin: string;
     currency: Currency;
-    salesTaxAsOf?: string;
     generalImport: string;
     wire: string;
     lines: BillLine[];
-};
+} & ({ version: 1; salesTaxAsOf?: undefined } | { version: 2; salesTaxAsOf: string });
 export declare const MAX_LINES = 100;
 export declare const sellable: (use: ItemUse) => use is "product" | "material";
 export declare const blankLine: () => BillLine;
