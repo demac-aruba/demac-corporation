@@ -1,3 +1,5 @@
+import { canonicalVanId } from './van-identity';
+import { vanHalfDayScheduleOnDate, type VanHalfDayVersion } from './van-half-day-history';
 import { listFirestoreCollection } from './firebase/firestore-rest';
 import { crewForDate, type CrewHistoryEntry } from './van-roster-history';
 import { normalizeWorkforceSkills, type WorkforceEmployee } from './workforce-readiness';
@@ -100,6 +102,9 @@ export type CanonicalStaffAbsence = {
 };
 
 export type CanonicalVanHalfDaySchedule = {
+  // Read projection, resolved against the complete fleet including retired profile IDs.
+  resolvedVanId?: string;
+  versions?: VanHalfDayVersion[];
   id: string;
   vanId?: string;
   weekday?: number;
@@ -143,31 +148,15 @@ function text(value: unknown) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function canonicalVanIdFromValue(value: unknown) {
-  const raw = text(value);
-  if (!raw) return '';
-  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const match = compact.match(/^(?:van|v)(\d+)$/);
-  return match ? `VAN-${Number(match[1])}` : raw;
-}
+export { canonicalVanId };
 
-/**
- * Resolve the operational Van lane without mistaking a legacy Firestore document ID
- * (for example VAN-1783801335935) for the canonical scheduling lane. When the value
- * is an actual Van document ID, the record's human/canonical name (Van 1, Van 2, ...)
- * owns the lane identity. Direct references such as VAN-1 or future VAN-5 remain valid.
- */
-export function canonicalVanId(value: unknown, vans: CanonicalVan[] = []) {
-  const raw = text(value);
-  if (!raw) return '';
-
-  const record = vans.find((van) => van.id === raw);
-  if (record) {
-    const fromName = canonicalVanIdFromValue(record.name);
-    if (/^VAN-\d+$/.test(fromName)) return fromName;
+export function activeVanHalfDayOnDate(schedules: CanonicalVanHalfDaySchedule[], vanId: string, vans: CanonicalVan[], date: string) {
+  for (const schedule of schedules) {
+    if ((schedule.resolvedVanId ?? canonicalVanId(schedule.vanId, vans)) !== vanId) continue;
+    const rule = vanHalfDayScheduleOnDate(schedule, date);
+    if (rule.active !== false) return rule;
   }
-
-  return canonicalVanIdFromValue(raw);
+  return undefined;
 }
 
 export function weekdayLabel(value: unknown) {
@@ -297,9 +286,9 @@ export async function loadCanonicalOperationsState(): Promise<CanonicalOperation
       .sort((a, b) => `${b.date ?? ''}-${a.vanId ?? ''}`.localeCompare(`${a.date ?? ''}-${b.vanId ?? ''}`)),
     vanMaintenanceLogs: [...vanMaintenanceLogs].sort((a, b) => `${b.date ?? ''}-${b.updatedAt ?? ''}`.localeCompare(`${a.date ?? ''}-${a.updatedAt ?? ''}`)),
     staffAbsences: [...staffAbsences].filter((absence) => absence.active !== false).sort((a, b) => String(b.fromDate ?? '').localeCompare(String(a.fromDate ?? ''))),
-    vanHalfDaySchedules: [...vanHalfDaySchedules]
-      .filter((schedule) => schedule.active !== false)
-      .sort((a, b) => canonicalVanId(a.vanId, vans).localeCompare(canonicalVanId(b.vanId, vans), undefined, { numeric: true })),
+    vanHalfDaySchedules: vanHalfDaySchedules
+      .map((schedule) => ({ ...schedule, resolvedVanId: canonicalVanId(schedule.vanId, vans) }))
+      .sort((a, b) => a.resolvedVanId.localeCompare(b.resolvedVanId, undefined, { numeric: true })),
     calendarClosures: [...calendarClosures].filter((closure) => closure.active !== false).sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))),
     businessCalendar,
   };

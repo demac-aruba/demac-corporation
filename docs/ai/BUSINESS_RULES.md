@@ -149,7 +149,11 @@ Production activation remains separately owner-approved through the server-side 
 - `OPS-VAN-PROFILE-003` — Technical recurring partial-day configuration belongs to
   `vanHalfDaySchedules` whenever the technical employee is part of a canonical regular Van crew;
   weekday plus exact Start/End are authoritative for worked time. Sunday remains governed by the
-  company calendar and is not a Van partial-day choice.
+  company calendar and is not a Van partial-day choice. Operations may schedule a change for the
+  current Aruba date or a future date. All dates preceding the first version use the existing
+  baseline. From each inclusive effective date, use the latest applicable version, including a
+  dated return to the usual weekday. Saving a rule changes the availability and expected-hour
+  calculation for that date range; it does not reschedule existing work or amend recorded hours.
 - `OPS-VAN-PROFILE-004` — Vehicle maintenance and repair history remains in the existing
   `vanMaintenanceLogs` collection. Current odometer/service/insurance/registration milestones may
   also be projected on the canonical `vans` profile; no duplicate maintenance authority is created.

@@ -1,9 +1,12 @@
 'use client';
 
+import { arubaDateKey as todayKey } from '../../lib/aruba-date';
+
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import {
   activeStaffAbsence,
+  activeVanHalfDayOnDate,
   canonicalVanId,
   staffDisplayName,
   weekdayLabel,
@@ -172,7 +175,7 @@ export function EmployeeProfileEditor({
   const technical = profile ? isTechnicalEmployee(profile) : draft.employeeType === 'Técnico';
   const selectedVan = profile ? employeeVan(profile, operations.vans) : null;
   const selectedVanId = selectedVan ? canonicalVanId(selectedVan.id, operations.vans) : '';
-  const selectedHalfDay = selectedVanId ? operations.vanHalfDaySchedules.find((rule) => canonicalVanId(rule.vanId, operations.vans) === selectedVanId) : undefined;
+  const selectedHalfDay = selectedVanId ? activeVanHalfDayOnDate(operations.vanHalfDaySchedules, selectedVanId, operations.vans, today) : undefined;
   const individualHalfDay = profile ? payrollSettingsForEmployee(payrollSettings, profile) : undefined;
   const selectedAbsences = profile ? operations.staffAbsences.filter((absence) => absence.staffId === profile.id && absence.active !== false).sort((a, b) => String(b.fromDate ?? '').localeCompare(String(a.fromDate ?? ''))).slice(0, 5) : [];
 
@@ -371,7 +374,6 @@ export function EmployeeProfileEditor({
 function Section({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) { return <section className={styles.section}><header className={styles.sectionHeader}><h3>{title}</h3><p>{subtitle}</p></header>{children}</section>; }
 function Field({ label, full, children }: { label: string; full?: boolean; children: ReactNode }) { return <label className={`${styles.field} ${full ? styles.fieldFull : ''}`}><span>{label}</span>{children}</label>; }
 function Summary({ label, value }: { label: string; value: string }) { return <div className={styles.summaryCard}><span>{label}</span><strong>{value}</strong></div>; }
-function todayKey() { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; }
 function normalizeName(value: string) { return value.trim().toLocaleLowerCase('es').replace(/\s+/g, ' '); }
 function normalizePhone(value: string) { return value.replace(/\D/g, ''); }
 function rolesForType(employeeType: string) { return employeeType === 'Técnico' ? TECHNICAL_ROLES : OFFICE_ROLES; }

@@ -95,6 +95,13 @@ export function jobsForDate(jobs: CalendarDispatchJob[], dateKey: string): Calen
   return jobs.filter((job) => job.dateKey === dateKey);
 }
 
+// A saved reservation or internal block may start outside the current ordinary grid.
+export function reservedLaneStarts(date: string, vanId: string, jobs: CalendarDispatchJob[], blocks: { date: string; vanId: string; slot: string }[]) {
+  const starts = jobs.filter((job) => job.dateKey === date && job.vanId === vanId && job.status !== 'cancelled')
+    .flatMap((job) => [job.start, ...(job.capacitySlotStarts ?? [])]);
+  return [...starts, ...blocks.filter((block) => block.date === date && block.vanId === vanId).map((block) => block.slot)];
+}
+
 export function jobOwnsCapacityStart(job: CalendarDispatchJob, slotStart: string) {
   if (job.status === 'cancelled') return false;
   if (job.capacitySlotStarts?.includes(slotStart)) return true;

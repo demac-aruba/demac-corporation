@@ -282,15 +282,15 @@ export async function mutateFirestoreDocument<T extends { id: string }>(
   const url = `${baseUrl()}/${collectionPath}/${encodeURIComponent(id)}`;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const read = await authenticatedFetch(url);
-    if (!read.ok && read.status !== 404) throw new Error(await readError(read, 'Unable to read the current payroll record.'));
+    if (!read.ok && read.status !== 404) throw new Error(await readError(read, 'Unable to read the current record.'));
     const raw = read.status === 404 ? null : await read.json() as FirestoreDocument;
-    if (raw && !raw.updateTime) throw new Error('The payroll record has no concurrency version. Refresh and retry.');
+    if (raw && !raw.updateTime) throw new Error('The record has no concurrency version. Refresh and retry.');
     const current = raw ? { ...decodeFirestoreFields(raw.fields ?? {}), id } as T : null;
     const changes = changesFor(current);
     if (!changes && current) return current;
-    if (!changes || !Object.keys(changes).length) throw new Error('No payroll changes to save.');
+    if (!changes || !Object.keys(changes).length) throw new Error('No changes to save.');
     const encoded = encodeFirestoreFields(changes);
-    if (!Object.keys(encoded).length) throw new Error('No serializable payroll changes to save.');
+    if (!Object.keys(encoded).length) throw new Error('No serializable changes to save.');
     const query = new URLSearchParams();
     for (const key of Object.keys(encoded)) query.append('updateMask.fieldPaths', key);
     query.set(raw ? 'currentDocument.updateTime' : 'currentDocument.exists', raw?.updateTime ?? 'false');
@@ -299,9 +299,9 @@ export async function mutateFirestoreDocument<T extends { id: string }>(
     const failure = await written.json().catch(() => null) as { error?: { status?: string; message?: string } } | null;
     // A fresh read fixes the failed document-version precondition before retrying.
     if (['FAILED_PRECONDITION', 'ABORTED', 'ALREADY_EXISTS'].includes(failure?.error?.status ?? '') && attempt < 2) continue;
-    throw new Error(failure?.error?.message ?? 'Unable to save payroll changes. Refresh and retry.');
+    throw new Error(failure?.error?.message ?? 'Unable to save the changes. Refresh and retry.');
   }
-  throw new Error('Payroll changed concurrently. Refresh and retry.');
+  throw new Error('The record changed concurrently. Refresh and retry.');
 }
 
 /** Web-compatible optimistic transaction: one masked write plus version checks

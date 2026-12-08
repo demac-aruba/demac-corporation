@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { type CanonicalVanHalfDaySchedule, weekdayLabel } from '../../lib/canonical-operations';
+import { arubaDateKey } from '../../lib/aruba-date';
+import { vanHalfDayScheduleOnDate } from '../../lib/van-half-day-history';
 import { listFirestoreCollection } from '../../lib/firebase/firestore-rest';
 
 function vanLabel(value: unknown) {
@@ -10,7 +12,7 @@ function vanLabel(value: unknown) {
   return match ? `Van ${match[1]}` : raw || 'Van';
 }
 
-export function VanHalfDayPolicyBanner() {
+export function VanHalfDayPolicyBanner({ date = arubaDateKey() }: { date?: string } = {}) {
   const [rules, setRules] = useState<CanonicalVanHalfDaySchedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -20,7 +22,7 @@ export function VanHalfDayPolicyBanner() {
     void listFirestoreCollection<CanonicalVanHalfDaySchedule>('vanHalfDaySchedules', 250)
       .then((items) => {
         if (cancelled) return;
-        setRules(items.filter((item) => item.active !== false));
+        setRules(items);
         setError('');
       })
       .catch((cause) => {
@@ -33,9 +35,11 @@ export function VanHalfDayPolicyBanner() {
     return () => { cancelled = true; };
   }, []);
 
-  const summary = useMemo(() => [...rules]
+  const summary = useMemo(() => rules
+    .map((rule) => vanHalfDayScheduleOnDate(rule, date))
+    .filter((rule) => rule.active !== false)
     .sort((left, right) => Number(left.weekday ?? 99) - Number(right.weekday ?? 99) || vanLabel(left.vanId).localeCompare(vanLabel(right.vanId)))
-    .map((rule) => `${vanLabel(rule.vanId)} · ${weekdayLabel(rule.weekday)} PM off`), [rules]);
+    .map((rule) => `${vanLabel(rule.vanId)} · ${weekdayLabel(rule.weekday)} PM off`), [rules, date]);
 
   return (
     <section

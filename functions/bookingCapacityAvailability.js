@@ -8,6 +8,7 @@ const {
   orderSlotCount,
   propertyZone,
   routeCompatibility,
+  weekday,
   vanCanReceiveAppointments,
 } = require("./bookingSchedulingPrimitives");
 
@@ -120,18 +121,39 @@ function assignmentCapacityInterval({ time, allocation, halfDay }) {
   };
 }
 
-function workOrderCapacityInterval(order, services, halfDay) {
+// A booking made before a weekly change can own anchors from the previous day pattern.
+function bookedCapacitySlots(order, services, halfDay, schedules) {
+  if (order.fullDaySingleProperty === true) return [...REGULAR_SLOTS];
+  const start = normalizeTime(order.time);
+  const count = orderSlotCount(order, services);
+  const current = capacitySlotsForOwnership(start, count, halfDay);
+  const day = weekday(order.date);
+  const matches = rule => rule.active !== false && Number(rule.weekday) === day;
+  const changed = schedules.some(rule => rule.vanId === order.vanId && Array.isArray(rule.versions)
+    && rule.versions.some(version => version?.effectiveFrom <= order.date)
+    && (matches(rule) !== halfDay || rule.versions.some(version => version?.effectiveFrom <= order.date && matches(version) !== halfDay)));
+  if (!changed) return current;
+  if (Array.isArray(order.scheduledSlots)) {
+    const saved = order.scheduledSlots.map(normalizeTime).filter(Boolean);
+    if (saved.length) return saved;
+  }
+  const previous = capacitySlotsForOwnership(start, count, !halfDay);
+  if (!previous.length) return current;
+  if (!current.length) return previous;
+  const savedEnd = normalizeTime(order.appointmentCapacityEndTime);
+  if (savedEnd === endTimeFromOccupiedSlots(current)) return current;
+  if (savedEnd === endTimeFromOccupiedSlots(previous)) return previous;
+  // With neither an anchor list nor a matching saved end, keep both possible allocations occupied.
+  return [...new Set([...current, ...previous])].sort();
+}
+
+function workOrderCapacityInterval(order, services, halfDay, schedules = []) {
   const normalizedStart = normalizeTime(order?.time);
   const start = clockMinutes(normalizedStart);
   if (start === null) return null;
   const durationMinutes = workOrderDurationMinutes(order, services);
   const end = start + durationMinutes;
-  const operationalEnd = operationalEndMinutes(halfDay);
-  const fullDay = order?.fullDaySingleProperty === true;
-  const ownedSlotCount = orderSlotCount(order, services);
-  const lockSlots = fullDay
-    ? (halfDay ? [] : [...REGULAR_SLOTS])
-    : capacitySlotsForOwnership(normalizedStart, ownedSlotCount, halfDay);
+  const lockSlots = bookedCapacitySlots(order, services, halfDay, schedules);
   const capacityEnd = clockMinutes(endTimeFromOccupiedSlots(lockSlots));
   const boundedMoveEnd = order?.operationalMoveOvertime?.accepted === true
     ? clockMinutes(order.operationalMoveOvertime.capacityEnd) : null;
@@ -140,7 +162,8 @@ function workOrderCapacityInterval(order, services, halfDay) {
   return {
     start,
     end,
-    capacityEnd: fullDay && operationalEnd !== null ? operationalEnd : Math.max(end, capacityEnd ?? end, boundedMoveEnd ?? end, scheduledOvertimeEnd ?? end),
+    capacityEnd: Math.max(end, capacityEnd ?? end, clockMinutes(order?.appointmentCapacityEndTime) ?? end,
+      boundedMoveEnd ?? end, scheduledOvertimeEnd ?? end),
     durationMinutes,
     lockSlots,
   };
@@ -202,7 +225,7 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
     .map((order) => ({
       ...order,
       time: normalizeOrderTime(order.time),
-      capacityInterval: workOrderCapacityInterval(order, data.services, halfDay),
+      capacityInterval: workOrderCapacityInterval(order, data.services, halfDay, data.vanHalfDaySchedules),
       zoneInfo: propertyZone(
         data.properties.find((property) => property.id === order.propertyId),
         `${order.zone ?? ""} ${order.address ?? ""}`,
@@ -246,6 +269,7 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
 }
 
 module.exports = {
+  bookedCapacitySlots,
   ROUTE_POLICIES,
   allocationDurationMinutes,
   assignmentCapacityInterval,

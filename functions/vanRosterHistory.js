@@ -8,6 +8,20 @@ function effectiveRecord(record, historyField, date) {
     !latest || item.effectiveFrom > latest.effectiveFrom || (item.effectiveFrom === latest.effectiveFrom && String(item.at) >= String(latest.at)) ? item : latest, null);
   return version ? { ...record, ...version.value } : record;
 }
+// The outer rule remains the historical baseline; choose the version before checking its weekday or active flag.
+function weeklyRuleForDate(rule, date) {
+  if (!Array.isArray(rule?.versions)) return rule;
+  let selected;
+  for (const version of rule.versions) {
+    if (typeof version?.effectiveFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(version.effectiveFrom)
+        && version.effectiveFrom <= date && (!selected || version.effectiveFrom >= selected.effectiveFrom)) {
+      selected = version;
+    }
+  }
+  if (!selected) return rule;
+  return { ...rule, weekday: selected.weekday, active: selected.active,
+    workdayStart: selected.workdayStart, workdayEnd: selected.workdayEnd, extraMorningSlot: selected.extraMorningSlot ?? rule.extraMorningSlot };
+}
 function crewForDate(van, date) { return effectiveRecord(van, 'crewHistory', date); }
 function crewFields(value = {}) {
   return { responsibleStaffId: value.responsibleStaffId || '', regularHelperId: value.regularHelperId || '',
@@ -23,4 +37,4 @@ function appendVersion(record, field, before, after, date, at, actorId) {
   // Multiple changes today keep their audit; the last version owns this business day's schedule.
   return [...history, { effectiveFrom: date, at, actorId, value: after }];
 }
-module.exports = { crewForDate, crewFields, scheduleFields, appendVersion };
+module.exports = { weeklyRuleForDate, crewForDate, crewFields, scheduleFields, appendVersion };

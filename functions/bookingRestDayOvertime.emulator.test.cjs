@@ -62,6 +62,23 @@ test('emergency and four-service rest booking share serialization and cannot ove
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1, JSON.stringify(results));
 });
 
+test('a future weekly version preserves already prepared overtime for the preceding week', async () => {
+  const request = await prepared();
+  await db.doc('vanHalfDaySchedules/REST-VAN-2').update({ versions: [
+    { effectiveFrom: '2099-01-01', active: true, weekday: 6, workdayStart: '08:00', workdayEnd: '13:00' },
+  ] });
+  assert.equal((await authority.createRestDayOvertime(request)).appointment.startTime, '13:30');
+});
+
+test('a newly effective Saturday rule invalidates pending consent for the former weekly rest without moving booked work or sending messages', async () => {
+  const request = await prepared();
+  const before = await snapshot();
+  const rule = db.doc('vanHalfDaySchedules/REST-VAN-2');
+  await rule.update({ versions: [{ effectiveFrom: date, active: true, weekday: 6, workdayStart: '08:00', workdayEnd: '13:00' }] });
+  await assert.rejects(() => authority.createRestDayOvertime(request), error => error.details?.reason === 'overtime-not-weekly-rest');
+  assert.deepEqual(await snapshot(), before);
+});
+
 test('dated schedule change and new reservation after consent fail without partial writes', async () => {
   const request = await prepared();
   await db.doc('vanHalfDaySchedules/REST-VAN-2').update({ workdayEnd: '12:30' });

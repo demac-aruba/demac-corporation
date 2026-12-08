@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from './auth/auth-provider';
 import {
   activeStaffAbsence,
+  activeVanHalfDayOnDate,
   canonicalVanId,
   loadCanonicalOperationsState,
   resolveCanonicalCrew,
@@ -155,7 +156,7 @@ export function CanonicalVansPanel() {
     <section className="fa-van-grid">{canonicalVans.map((van) => {
       const vanId = state ? canonicalVanId(van.id, state.vans) : van.id;
       const crew = state ? resolveCanonicalCrew(van, today, state) : null;
-      const halfDay = state?.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, state.vans) === vanId);
+      const halfDay = state ? activeVanHalfDayOnDate(state.vanHalfDaySchedules, vanId, state.vans, today) : undefined;
       const blocked = ['Mantenimiento', 'Fuera de servicio', 'Sin personal'].includes(crew?.daily?.status || van.status || '');
       const group = scheduleGroupByVan.get(vanId);
       return <article className="panel fa-van-card" key={vanId}>

@@ -50,7 +50,7 @@ import {
 import type { CandidateSlot, DispatchJob } from '../../lib/scheduling';
 import { getRuntimeSchedulingSettings, minutesToTime, timeToMinutes } from '../../lib/scheduling';
 import type { CalendarDispatchJob, OperationalDay } from '../../lib/scheduling-capacity';
-import { buildOperationalWeek, currentArubaDateKey, jobOwnsCapacityStart } from '../../lib/scheduling-capacity';
+import { buildOperationalWeek, currentArubaDateKey, jobOwnsCapacityStart, reservedLaneStarts } from '../../lib/scheduling-capacity';
 import { type AdhocSupportTarget } from './adhoc-support-drawer';
 import { AfterHoursEmergencyDrawer } from './after-hours-emergency-panel';
 import { DragMoveConfirmation, type PendingDragMove } from './drag-move-confirmation';
@@ -82,12 +82,12 @@ function formatTime(value: string) {
   return `${hour % 12 || 12}:${minute} ${hour >= 12 ? 'PM' : 'AM'}`;
 }
 
-function displaySlotsForVan(day: OperationalDay, vanId: string, capacityState: LiveOperationalCapacityState | null, jobs: CalendarDispatchJob[] = []): DisplaySlot[] {
+function displaySlotsForVan(day: OperationalDay, vanId: string, capacityState: LiveOperationalCapacityState | null, jobs: CalendarDispatchJob[] = [], blocks: InternalBlock[] = []): DisplaySlot[] {
   if (!day.isOpen) return [];
   const baseStarts = getRuntimeSchedulingSettings().serviceStartTimes;
   const ordinaryStarts = liveOperationalStartTimes(capacityState, vanId, day.dateKey, baseStarts);
-  const extension = jobs.filter((job) => job.possibleOvertime && job.vanId === vanId && job.dateKey === day.dateKey).flatMap((job) => job.capacitySlotStarts || []);
-  const starts = [...new Set([...ordinaryStarts, ...extension])].sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+  const reserved = reservedLaneStarts(day.dateKey, vanId, jobs, blocks);
+  const starts = [...new Set([...ordinaryStarts, ...reserved])].sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
   const halfDay = liveVanHalfDaySchedule(capacityState, vanId, day.dateKey);
   const capacityReady = Boolean(capacityState);
   const vanAvailable = capacityReady && liveVanOperationallyAvailable(capacityState, vanId, day.dateKey);
@@ -486,12 +486,12 @@ function LiveSchedulingSession() {
   const selectedAppointment = appointments.find((appointment) => appointment.id === selectedAppointmentId) ?? null;
   const activeConflictSlots = vans.reduce((total, van) => {
     const vanJobs = activeJobs.filter((job) => job.vanId === van.id);
-    return total + displaySlotsForVan(activeDay, van.id, capacityState).filter((slot) => activeJobsForSlot(vanJobs, slot).length > 1).length;
+    return total + displaySlotsForVan(activeDay, van.id, capacityState, vanJobs).filter((slot) => activeJobsForSlot(vanJobs, slot).length > 1).length;
   }, 0);
   const outsideCapacityJobs = activeJobs.filter((job) => {
     if (job.scheduledOvertime && activeDay.isOpen && !liveCompanyClosureReason(capacityState, activeDay.dateKey)
       && liveVanOperationallyAvailable(capacityState, job.vanId, activeDay.dateKey)) return false;
-    const slots = displaySlotsForVan(activeDay, job.vanId, capacityState);
+    const slots = displaySlotsForVan(activeDay, job.vanId, capacityState, [job]);
     return slots.some((slot) => !slot.operational && overlapsSlot(job, slot));
   });
   const armedLink = moveArmedJobId ? jobLinks.get(moveArmedJobId) : undefined;
@@ -931,7 +931,7 @@ function LiveSchedulingSession() {
           >
             {vans.map((van) => {
               const vanJobs = activeJobs.filter((job) => job.vanId === van.id);
-              const vanSlots = displaySlotsForVan(activeDay, van.id, capacityState, activeJobs);
+              const vanSlots = displaySlotsForVan(activeDay, van.id, capacityState, vanJobs, blocks);
               const vanHistory = history.items.filter(item => item.date === activeDay.dateKey && item.vanId === van.id);
               const outsideSlotHistory = vanHistory.filter(item => !historyForSlots([item], vanSlots.map(slot => slot.start)).length);
               const crew = liveVanCrew(capacityState, van.id, activeDay.dateKey);

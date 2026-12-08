@@ -104,7 +104,7 @@ async function loadSchedulingData(db, startDate, endDate) {
     services: snapshotItems(serviceSnapshot),
     properties: snapshotItems(propertySnapshot),
     clients: snapshotItems(clientSnapshot),
-    vans: snapshotItems(vanSnapshot).filter((van) => van.active !== false),
+    vans: snapshotItems(vanSnapshot),
     staffProfiles: snapshotItems(staffSnapshot),
     dailyVanAssignments: snapshotItems(assignmentSnapshot),
     staffAbsences: snapshotItems(absenceSnapshot),
@@ -1003,7 +1003,7 @@ function createSchedulingProvider({ db }) {
           if (order.vanId !== assignment.vanId && !(option.workloadSupport
             && (order.technicianIds || []).some(id => assignment.technicianIds.includes(id)))) return false;
           return intervalsOverlap(requestedInterval, workOrderCapacityInterval(order, services,
-            isHalfDay(order.vanId, option.date, halfDaySchedules)));
+            isHalfDay(order.vanId, option.date, halfDaySchedules), halfDaySchedules));
         });
         if (conflict) {
           return { available: false, reason: "work-order-conflict", vanId: assignment.vanId };

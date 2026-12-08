@@ -1,3 +1,4 @@
+import { vanHalfDayScheduleOnDate, type VanHalfDayVersion } from './van-half-day-history';
 import { canonicalVanId } from './canonical-operations';
 import { crewForDate, type CrewHistoryEntry } from './van-roster-history';
 import {
@@ -17,6 +18,7 @@ export type LiveDailyVanAssignment = {
 };
 
 export type LiveVanHalfDaySchedule = {
+  versions?: VanHalfDayVersion[];
   id: string;
   active?: boolean;
   vanId?: string;
@@ -175,12 +177,10 @@ async function loadCapacityState(startDate?: string, endDate?: string): Promise<
     ...assignment,
     vanId: canonicalVanId(assignment.vanId, rawVans),
   }));
-  const halfDaySchedules = rawHalfDays
-    .filter((schedule) => schedule.active !== false)
-    .map((schedule) => ({
-      ...schedule,
-      vanId: canonicalVanId(schedule.vanId, rawVans),
-    }));
+  const halfDaySchedules = rawHalfDays.map((schedule) => ({
+    ...schedule,
+    vanId: canonicalVanId(schedule.vanId, rawVans),
+  }));
 
   return {
     vans: canonicalVans,
@@ -229,9 +229,12 @@ export function liveCompanyClosureReason(state: LiveOperationalCapacityState | n
 export function liveVanHalfDaySchedule(state: LiveOperationalCapacityState | null, vanId: string, dateKey: string) {
   if (!state) return undefined;
   const day = weekday(dateKey);
-  return state.halfDaySchedules.find((schedule) => schedule.active !== false
-    && schedule.vanId === vanId
-    && Number(schedule.weekday) === day);
+  for (const schedule of state.halfDaySchedules) {
+    if (schedule.vanId !== vanId) continue;
+    const rule = vanHalfDayScheduleOnDate(schedule, dateKey);
+    if (rule.active !== false && Number(rule.weekday) === day) return rule;
+  }
+  return undefined;
 }
 
 export function liveVanIsHalfDay(state: LiveOperationalCapacityState | null, vanId: string, dateKey: string) {

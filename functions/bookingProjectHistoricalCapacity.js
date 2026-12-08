@@ -1,5 +1,6 @@
 'use strict';
 
+const { scheduleVanAliases } = require('./bookingVanIdentity');
 const { hashKey } = require('./bookingAuthorityCore');
 const { arubaDateParts, capacitySlotsForOwnership, isHalfDay, minutesTime, timeMinutes,
   orderBlocksCapacity } = require('./bookingSchedulingPrimitives');
@@ -29,10 +30,11 @@ function inputValue(value) {
 
 async function readContext({ db, get, project, projectId, appointmentId, now }) {
   if (!project || project.id !== projectId) fail('Published Project is required.');
-  const [appointmentSnap, claimSnap, halfDaySnapshot] = await Promise.all([
+  const [appointmentSnap, claimSnap, halfDaySnapshot, vanSnapshot] = await Promise.all([
     get(db.collection('appointments').doc(appointmentId)),
     get(db.collection('projectBookingClaims').doc(appointmentId)),
     get(db.collection('vanHalfDaySchedules')),
+    get(db.collection('vans')),
   ]);
   const appointment = appointmentSnap.exists ? appointmentSnap.data() : null;
   const claim = claimSnap.exists ? claimSnap.data() : null;
@@ -78,7 +80,8 @@ async function readContext({ db, get, project, projectId, appointmentId, now }) 
   if (!Number.isSafeInteger(currentSlots) || currentSlots < 1 || currentSlots > 6
     || Number(order.scheduledSlots) !== currentSlots) fail('Current Project slots disagree with the Work Order.');
   if (!Array.isArray(halfDaySnapshot.docs)) fail('Historical Van capacity policy could not be read.');
-  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()));
+  const aliases = scheduleVanAliases(vanSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })));
+  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()), aliases);
   const currentAnchors = capacitySlotsForOwnership(appointment.startTime, currentSlots, halfDay);
   if (currentAnchors.length !== currentSlots) fail('Current slots do not fit the canonical Van day.');
   const currentCapacityEnd = minutesTime(timeMinutes(currentAnchors.at(-1)) + 60);

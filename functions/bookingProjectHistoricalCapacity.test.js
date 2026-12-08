@@ -86,6 +86,18 @@ function fixture({ slots = 3, budget = 6, backdated = false } = {}) {
 function input(overrides = {}) { return { projectId: 'PROJECT-1', appointmentId: 'APT-1', requestId: 'capacity-request-1',
   expectedVersion: 1, slots: 4, reason: 'Correct unexecuted historical capacity', noBillingAcknowledged: true, ...overrides }; }
 
+test('historical capacity resolves the rule on the booked date through the original fleet document ID', async () => {
+  const { db, authority } = fixture();
+  db.write('vans/legacy-101', { name: 'Van 1', active: false });
+  db.write('vanHalfDaySchedules/weekly', { vanId: 'legacy-101', active: true, weekday: 6, versions: [
+    { effectiveFrom: date, weekday: 1, active: true, workdayStart: '08:00', workdayEnd: '13:00' },
+    { effectiveFrom: '2026-09-22', weekday: 6, active: true, workdayStart: '08:00', workdayEnd: '13:00' },
+  ] });
+  await authority.adjust('owner-1', input());
+  assert.equal(db.read('workOrders/WO-1').appointmentCapacityEndTime, '12:30');
+  assert.ok(db.read('bookingCapacityLocks/' + lockId(date, 'VAN-1', '11:30')).active);
+});
+
 test('in-place increase crosses lunch with canonical anchors, exact elapsed duration and Project delta', async () => {
   const { db, authority } = fixture();
   const sources = await authority.sources('owner-1', 'PROJECT-1');

@@ -1,4 +1,6 @@
 const crypto = require("node:crypto");
+const { resolveCanonicalVanId } = require("./bookingVanIdentity");
+const { weeklyRuleForDate } = require("./vanRosterHistory");
 
 const ARUBA_TIME_ZONE = "America/Aruba";
 const MORNING_SLOTS = ["08:30", "09:30", "10:30"];
@@ -157,10 +159,21 @@ function orderSlotCount(order, services) {
   return Math.max(1, Math.min(6, Math.ceil(Number(service?.durationMinutes ?? 60) / 60)));
 }
 
-function isHalfDay(vanId, date, schedules) {
-  if (date < HALF_DAY_EFFECTIVE_FROM) return false;
+function halfDayScheduleFor(vanId, date, schedules, aliases) {
+  if (date < HALF_DAY_EFFECTIVE_FROM) return null;
   const day = weekday(date);
-  return schedules.some((schedule) => schedule.active !== false && schedule.vanId === vanId && Number(schedule.weekday) === day);
+  const laneId = aliases ? resolveCanonicalVanId(vanId, aliases) || vanId : vanId;
+  for (const rule of schedules) {
+    const ruleVanId = aliases ? resolveCanonicalVanId(rule?.vanId, aliases) || rule?.vanId : rule?.vanId;
+    if (ruleVanId !== laneId) continue;
+    const schedule = weeklyRuleForDate(rule, date);
+    if (schedule.active !== false && Number(schedule.weekday) === day) return schedule;
+  }
+  return null;
+}
+
+function isHalfDay(vanId, date, schedules, aliases) {
+  return Boolean(halfDayScheduleFor(vanId, date, schedules, aliases));
 }
 
 function bookingSlots(halfDay) {
@@ -398,6 +411,7 @@ module.exports = {
   dateDistanceInDays,
   endTime,
   hashId,
+  halfDayScheduleFor,
   isHalfDay,
   minutesTime,
   timeMinutes,

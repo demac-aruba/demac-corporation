@@ -1,9 +1,9 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { canonicalizeVanCatalog, resolveCanonicalVanId } = require('./bookingVanIdentity');
+const { canonicalizeVanCatalog, scheduleVanAliases, resolveCanonicalVanId } = require('./bookingVanIdentity');
 const { arubaDateParts, resolveCrewMembership, staffUnavailable } = require('./bookingSchedulingPrimitives');
-const { crewFields, scheduleFields, appendVersion } = require('./vanRosterHistory');
+const { weeklyRuleForDate, crewFields, scheduleFields, appendVersion } = require('./vanRosterHistory');
 const { initialVisitDocumentId } = require('./fieldOperationsAuthorityWorkVisit');
 const { assertNoProjectAssignmentExecution, executionMarker } = require('./projectCommercialGuard');
 const ACTIONS = new Set(['get_van_roster', 'save_van_roster']);
@@ -22,10 +22,12 @@ const technical = staff => staff && staff.active !== false && staff.availability
 const id = value => typeof value === 'string' && value.length <= 180 && !/[/\\\x00-\x1f]/.test(value);
 const eventRef = (db, uid, requestId) => db.collection('businessSettings').doc('van-roster').collection('events').doc(hash({ uid, requestId }));
 
-function snapshotProjection(vans, schedules, staff) {
+function snapshotProjection(vans, schedules, staff, date) {
   const catalog = canonicalizeVanCatalog(vans);
+  const ruleAliases = scheduleVanAliases(vans);
+  const dated = schedules.map(rule => weeklyRuleForDate(rule, date));
   const rows = catalog.vans.map(van => {
-    const rules = schedules.filter(rule => rule.active !== false && resolveCanonicalVanId(rule.vanId, catalog.aliases) === van.id);
+    const rules = dated.filter(rule => rule.active !== false && resolveCanonicalVanId(rule.vanId, ruleAliases) === van.id);
     if (rules.length > 1) fail('roster_ambiguous_schedule', `${van.name} tiene más de una regla semanal; requiere revisión.`);
     return { id: van.sourceVanId, vanId: van.id, name: van.name, status: van.status || 'Disponible',
       ...crewFields(van), schedule: rules.length ? { ...scheduleFields(rules[0]), id: rules[0].id } : null };
@@ -78,8 +80,8 @@ function createVanRosterAuthority({ db, clock = () => new Date() }) {
       }
       const [vanSnap, ruleSnap, staffSnap] = await Promise.all(['vans', 'vanHalfDaySchedules', 'staffProfiles'].map(name => tx.get(db.collection(name))));
       const vans = items(vanSnap), schedules = items(ruleSnap), staff = items(staffSnap);
-      const current = snapshotProjection(vans, schedules, staff);
       const at = clock().toISOString(), today = arubaDateParts(new Date(at)).date;
+      const current = snapshotProjection(vans, schedules, staff, today);
       if (action === 'get_van_roster') return { success: true, rows: current.rows, staff: current.staff, token: current.token, effectiveDate: today };
       if (data.expectedToken !== current.token) fail('roster_conflict', 'Otro operador cambió la flota o su horario. Tu borrador se conserva; recarga y revisa.');
       if (data.effectiveDate !== today) fail('roster_date', 'Cambió el día de trabajo. Recarga la flota antes de guardar.');

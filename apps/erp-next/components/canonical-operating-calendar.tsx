@@ -1,18 +1,18 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  activeVanHalfDayOnDate,
   canonicalVanId,
   loadCanonicalOperationsState,
   weekdayLabel,
   type CanonicalOperationsState,
-  type CanonicalVanHalfDaySchedule,
 } from '../lib/canonical-operations';
 import {
   reopenCanonicalCalendarClosure,
   saveCanonicalBusinessCalendar,
   saveCanonicalCalendarClosure,
-  saveCanonicalVanHalfDaySchedule,
 } from '../lib/canonical-operations-mutations';
 
 const weekdayOptions = [
@@ -34,51 +34,6 @@ function arubaDateKey() {
   }).formatToParts(new Date());
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
-}
-
-function HalfDayEditor({ vanId, schedule, onSaved }: {
-  vanId: string;
-  schedule?: CanonicalVanHalfDaySchedule;
-  onSaved: () => Promise<void>;
-}) {
-  const [weekday, setWeekday] = useState(Number(schedule?.weekday ?? 1));
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
-
-  useEffect(() => setWeekday(Number(schedule?.weekday ?? 1)), [schedule?.id, schedule?.weekday]);
-
-  const save = async () => {
-    setSaving(true);
-    setMessage('');
-    try {
-      await saveCanonicalVanHalfDaySchedule({
-        id: schedule?.id || `half-day-${vanId}`,
-        vanId,
-        weekday,
-        active: true,
-        workdayStart: schedule?.workdayStart || '08:00',
-        workdayEnd: schedule?.workdayEnd || '13:00',
-        extraMorningSlot: schedule?.extraMorningSlot || '11:30',
-        notes: schedule?.notes || 'Weekly van/team afternoon off managed from ERP Next Settings.',
-      });
-      setMessage('Saved');
-      await onSaved();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return <div>
-    <strong>{vanId}</strong>
-    <select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>
-      {weekdayOptions.filter((day) => day.value !== 0).map((day) => <option key={day.value} value={day.value}>{day.label}</option>)}
-    </select>
-    <small>{schedule ? `${schedule.workdayStart || '08:00'}–${schedule.workdayEnd || '13:00'} · extra morning slot ${schedule.extraMorningSlot || '11:30'}` : 'Creates the canonical weekly half-day record used by Booking Authority.'}</small>
-    <button className="btn" type="button" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save half-day'}</button>
-    {message ? <small>{message}</small> : null}
-  </div>;
 }
 
 export function CanonicalOperatingCalendar() {
@@ -111,15 +66,10 @@ export function CanonicalOperatingCalendar() {
 
   const halfDays = useMemo(() => {
     if (!state) return [];
-    const byVan = new Map<string, CanonicalVanHalfDaySchedule>();
-    for (const schedule of state.vanHalfDaySchedules) {
-      const id = canonicalVanId(schedule.vanId, state.vans);
-      if (!byVan.has(id)) byVan.set(id, schedule);
-    }
     return [...new Set(state.vans.map((van) => canonicalVanId(van.id, state.vans)))]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      .map((vanId) => ({ vanId, schedule: byVan.get(vanId) }));
-  }, [state]);
+      .map((vanId) => ({ vanId, schedule: activeVanHalfDayOnDate(state.vanHalfDaySchedules, vanId, state.vans, today) }));
+  }, [state, today]);
 
   const duplicateVans = useMemo(() => {
     if (!state) return [];
@@ -198,7 +148,12 @@ export function CanonicalOperatingCalendar() {
         <header><div><span>Canonical Operations</span><h2>Weekly Van Half-Days</h2></div><b>Live Firestore · Editable</b></header>
         {error ? <div className="sg-runtime-note"><strong>Unable to read canonical calendar</strong><p>{error}</p></div> : null}
         <div className="sg-rule-table">
-          {halfDays.map(({ vanId, schedule }) => <HalfDayEditor key={vanId} vanId={vanId} schedule={schedule} onSaved={refresh} />)}
+          {halfDays.map(({ vanId, schedule }) => <div key={vanId}>
+            <strong>{vanId}</strong>
+            <span>{schedule ? weekdayLabel(schedule.weekday) : 'Not configured'}</span>
+            <small>{schedule ? `${schedule.workdayStart || '08:00'}–${schedule.workdayEnd || '13:00'}` : ''}</small>
+            <Link className="btn" href={`/vans/?vanId=${encodeURIComponent(vanId)}`}>Edit weekly schedule</Link>
+          </div>)}
         </div>
         <div className="sg-runtime-note"><strong>Booking behavior</strong><p>The selected weekday is the team's recurring afternoon off. The canonical Legacy behavior is preserved: 08:00–13:00 with the additional 11:30 morning slot; afternoon booking capacity is closed. Manual office drag remains a separate intentional override path.</p></div>
         <div className="page-actions"><button className="btn" type="button" onClick={() => void refresh()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh canonical schedule'}</button></div>

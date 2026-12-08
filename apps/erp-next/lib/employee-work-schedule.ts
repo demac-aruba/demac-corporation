@@ -1,4 +1,5 @@
 import {
+  activeVanHalfDayOnDate,
   canonicalVanId,
   type CanonicalStaffProfile,
   type CanonicalVan,
@@ -184,11 +185,11 @@ export function resolveEmployeeSchedule(input: {
   const technical = isTechnicalEmployee(profile);
   const van = employeeVan(profile, vans, date);
   const vanId = van ? canonicalVanId(van.id, vans) : '';
-  const vanHalfDay = halfDaySchedules.find((rule) => vanId && canonicalVanId(rule.vanId, vans) === vanId);
 
   // Technical staff assigned to a canonical Van inherit the recurring schedule from that Van/team.
   // Their individual employee schedule remains preserved but is not active while the Van owns the schedule.
   if (technical && van) {
+    const vanHalfDay = activeVanHalfDayOnDate(halfDaySchedules, vanId, vans, date);
     const dateWeekday = new Date(`${date}T12:00:00Z`).getUTCDay();
     if (vanHalfDay?.weekday === undefined || vanHalfDay.weekday !== dateWeekday) return companySchedule;
     const startTime = vanHalfDay.workdayStart ?? companySchedule.startTime;

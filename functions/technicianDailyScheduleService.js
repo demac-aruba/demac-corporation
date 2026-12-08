@@ -1,8 +1,8 @@
 const { referenceMessageParts } = require('./bookingVisitReferences');
 const { bookingLocationLabel, bookingMessageAddressLines } = require('./bookingLocationDisplay');
-const { canonicalizeVanCatalog, resolveCanonicalVanId } = require("./bookingVanIdentity");
-const { endTimeFromOccupiedSlots } = require("./bookingCapacityAvailability");
-const { AFTERNOON_SLOTS, isHalfDay, occupiedSlots } = require("./bookingSchedulingPrimitives");
+const { canonicalizeVanCatalog, scheduleVanAliases, resolveCanonicalVanId } = require("./bookingVanIdentity");
+const { bookedCapacitySlots, endTimeFromOccupiedSlots } = require("./bookingCapacityAvailability");
+const { AFTERNOON_SLOTS, isHalfDay } = require("./bookingSchedulingPrimitives");
 const { pendingPeriod, pendingSlotsForVan } = require("./technicianScheduleAvailability");
 const { createWhatsAppTransactionalService, safeDocumentId, validWacliRecipient } = require("./whatsappTransactionalService");
 
@@ -140,9 +140,8 @@ function canonicalReservedEndTime(order, halfDaySchedules = []) {
     const end = endTimeFromOccupiedSlots(stored);
     if (end) return end;
   } else {
-    const slotCount = Math.max(1, Math.round(Number(order?.scheduledSlots) || 0));
     const halfDay = isHalfDay(normalizedText(order?.vanId), normalizedText(order?.date), halfDaySchedules);
-    const stored = occupiedSlots(normalizedText(order?.time), slotCount, halfDay);
+    const stored = bookedCapacitySlots(order, [], halfDay, halfDaySchedules);
     const end = endTimeFromOccupiedSlots(stored);
     if (end) return end;
   }
@@ -527,10 +526,11 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       vanId: resolveCanonicalVanId(document.data()?.vanId, catalog.aliases) || normalizedText(document.data()?.vanId),
     }));
     const staffAbsences = absenceSnapshot.docs.map((document) => ({ id: document.id, ...document.data() }));
+    const ruleAliases = scheduleVanAliases(rawVans);
     const halfDaySchedules = halfDaySnapshot.docs.map((document) => ({
       id: document.id,
       ...document.data(),
-      vanId: resolveCanonicalVanId(document.data()?.vanId, catalog.aliases) || normalizedText(document.data()?.vanId),
+      vanId: resolveCanonicalVanId(document.data()?.vanId, ruleAliases) || normalizedText(document.data()?.vanId),
     }));
     const clientsById = await loadDocuments("clients", workOrders.map((order) => order.clientId));
     const propertiesById = await loadDocuments("properties", workOrders.map((order) => order.propertyId));
