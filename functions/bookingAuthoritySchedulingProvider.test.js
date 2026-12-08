@@ -113,6 +113,12 @@ function schedulingDb(data, whereCalls = []) {
   return {
     collection(name) {
       const query = {
+        doc(id) {
+          return { async get() {
+            const record = data[name]?.find(row => row.id === id);
+            return { id, exists: Boolean(record), data: () => record };
+          } };
+        },
         where(field, operator, value) {
           whereCalls.push({ collection: name, field, operator, value });
           return query;
@@ -427,6 +433,52 @@ test("explicit office policy survives confirm-time revalidation through option i
   }), "advisory");
   assert.equal(routeConfigForPolicy([], "advisory").routePolicy, "advisory");
   assert.equal(routeConfigForPolicy([], "enforced").routePolicy, "enforced");
+});
+
+test("office reschedule offers both half-day spots across Aruba with a warning and rechecks the route at commit", async () => {
+  const date = "2026-12-09";
+  const data = multiSupportData();
+  data.properties = [{ id: "p1", clientId: "c1", address: "Noord" }, { id: "anchor", address: "San Nicolas" }];
+  data.vanHalfDaySchedules = [{ id: "half3", vanId: "VAN-3", weekday: 3, active: true }];
+  data.workOrders = [{ id: "prior", appointmentId: "other", vanId: "VAN-3", date, time: "08:30",
+    propertyId: "anchor", status: "Confirmada", scheduledSlots: 1 }];
+  const db = schedulingDb(data);
+  const provider = createSchedulingProvider({ db });
+  const input = { request: { ...request(), constraints: { requestedDate: date } },
+    context: { channel: "office", changeKind: "customer_reschedule", excludeAppointmentId: "original", includeRequestedDateAlternatives: true },
+    now: new Date("2026-12-08T14:00:00Z") };
+  const offered = await provider.checkAvailability(input);
+  const van3 = result => result.options.find(opt => opt.assignments[0].vanId === "VAN-3" && opt.time === "09:30");
+  const selected = van3(offered);
+  assert.equal(selected.endTime, "11:30");
+  assert.deepEqual(selected.assignments[0].routeWarning,
+    { fromZone: "San Nicolas", fromTime: "08:30", toZone: "Noord / Palm Beach" });
+  assert.equal(offered.metadata.routeRescheduleAppointmentId, "original");
+  assert.deepEqual(offered.metadata.internalBlockedSlots, []);
+  assert.equal(offered.options.find(opt => opt.assignments[0].vanId === "VAN-2").assignments[0].routeWarning, undefined);
+  const query = { ...input, offer: { metadata: offered.metadata }, option: selected };
+  assert.equal((await provider.revalidateSelection(query)).available, true);
+  const tx = { ...query, transaction: { get: ref => ref.get() }, db, appointmentId: "original" };
+  assert.equal((await provider.validateTransaction(tx)).available, true);
+  for (const context of [{ channel: "office" }, { ...input.context, excludeAppointmentId: "other" }]) {
+    assert.equal((await provider.revalidateSelection({ ...query, context })).reason, "reschedule-offer-mismatch");
+    assert.equal((await provider.validateTransaction({ ...tx, context })).reason, "reschedule-offer-mismatch");
+  }
+  data.properties[1].address = "Seroe Colorado";
+  assert.equal((await provider.revalidateSelection(query)).option.assignments[0].routeWarning.fromZone, "Seroe Colorado");
+  assert.equal((await provider.validateTransaction(tx)).reason, "route-warning-changed");
+  data.calendarClosures = [{ id: "dated-closure", active: true, date }];
+  assert.equal((await provider.revalidateSelection(query)).reason, "company-calendar-closed");
+  assert.equal((await provider.validateTransaction(tx)).reason, "company-calendar-closed");
+  data.calendarClosures = [];
+  data.properties[1].address = "Noord";
+  assert.equal(van3(await provider.checkAvailability(input)).assignments[0].routeWarning, undefined);
+  data.bookingCapacityLocks = [{ id: "internal", kind: "internal", active: true, date, slot: "10:30", vanId: "VAN-3",
+    internalSlotDate: date, reason: "private internal detail" }];
+  const blocked = await provider.checkAvailability(input);
+  assert.deepEqual(blocked.metadata.internalBlockedSlots, [{ vanId: "VAN-3", time: "10:30" }]);
+  assert.equal(van3(blocked), undefined);
+  assert.equal((await provider.revalidateSelection(query)).available, false);
 });
 
 test("provider verifies the exact ERP customer/property relationship", () => {

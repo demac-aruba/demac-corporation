@@ -318,6 +318,19 @@ function propertyZone(property, fallbackAddress, routeConfig) {
   ].filter(Boolean).join(" "), routeConfig);
 }
 
+function rescheduleRouteWarning(candidateZone, existingOrders, candidateTime, maximumAnchorDistance) {
+  if (!candidateZone) return null;
+  const visits = existingOrders.filter(order => order.zoneInfo)
+    .sort((a, b) => a.time.localeCompare(b.time) || String(a.id).localeCompare(String(b.id)));
+  const previous = visits.filter(order => order.time < candidateTime).pop();
+  const next = visits.find(order => order.time > candidateTime);
+  const isAfternoon = AFTERNOON_SLOTS.includes(candidateTime);
+  const firstInBlock = visits.find(order => AFTERNOON_SLOTS.includes(order.time) === isAfternoon);
+  const distant = [previous, next, firstInBlock].find(order =>
+    order && Math.abs(candidateZone.position - order.zoneInfo.position) > maximumAnchorDistance);
+  return distant ? { fromZone: distant.zoneInfo.label, fromTime: distant.time, toZone: candidateZone.label } : null;
+}
+
 function routeCompatibility({ candidateZone, existingOrders, candidateTime, officePosition, maximumAnchorDistance }) {
   if (!candidateZone) return { allowed: true, score: 0, reason: "unknown-zone" };
   const blockSlots = AFTERNOON_SLOTS.includes(candidateTime) ? AFTERNOON_SLOTS : [...MORNING_SLOTS, EXTRA_MORNING_SLOT];
@@ -412,6 +425,7 @@ module.exports = {
   resolveAssignment,
   resolveCrewMembership,
   routeCompatibility,
+  rescheduleRouteWarning,
   snapshotItems,
   staffUnavailable,
   vanCanReceiveAppointments,

@@ -19,6 +19,10 @@ engineering index; it does not replace that registry.
 - `OPS-VAN-PROFILE-*`: canonical Van ownership of regular crew, date-scoped override separation,
   optional third-helper semantics, Van profile lifecycle, and vehicle maintenance/repair history.
 - `OPS-ROUTE-*`: route anchors and calculated availability precede customer preference.
+- When office staff reschedule an existing appointment, they may choose any Van and time
+  that satisfy operational capacity rules. A distant scheduled visit on that Van prompts
+  the operator to review both zones and explicitly confirm the route. Booking Authority
+  rechecks the selected allocation and route when saving.
 - `OPS-SCHED-INTERNAL-001`: Office schedulers may reserve consecutive operating spots on one van
   for internal, non-billable time. Calendar closures, breaks, crew availability and existing
   capacity ownership apply. The reservation is atomic across the selected spots. Releasing it

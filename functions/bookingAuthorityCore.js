@@ -124,6 +124,11 @@ function normalizeBookingRequest(value = {}) {
   };
 }
 
+function sameRouteWarning(left, right) {
+  if (!left || !right) return !left && !right;
+  return left.fromZone === right.fromZone && left.fromTime === right.fromTime && left.toZone === right.toZone;
+}
+
 function normalizeAssignment(value = {}, index = 0) {
   const quantity = positiveInteger(value.quantity);
   const slots = positiveInteger(value.slots);
@@ -147,6 +152,11 @@ function normalizeAssignment(value = {}, index = 0) {
     slots,
     durationMinutes: positiveInteger(value.durationMinutes) || slots * 60,
     fullDay: value.fullDay === true,
+    ...(value.routeWarning ? { routeWarning: {
+      fromZone: requireText(value.routeWarning.fromZone, "routeWarning.fromZone", 120),
+      fromTime: requireText(value.routeWarning.fromTime, "routeWarning.fromTime", 20),
+      toZone: requireText(value.routeWarning.toZone, "routeWarning.toZone", 120),
+    } } : {}),
     time: cleanText(value.time, 20),
     endTime: cleanText(value.endTime, 20),
     capacityEndTime: cleanText(value.capacityEndTime, 20),
@@ -362,5 +372,6 @@ module.exports = {
   normalizeOfferOption,
   normalizeWorkLines,
   positiveInteger,
+  sameRouteWarning,
   validateOfferSelection,
 };
