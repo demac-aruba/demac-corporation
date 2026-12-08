@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
-import { arubaDateKey } from '@/lib/aruba-date';
+import { formatArubaDateKey, lastCompletedArubaWorkweek } from '@/lib/aruba-date';
 import { commercialRequest } from '@/lib/commercial-workspace';
 import { money } from './accounting-model';
 import { AccountingShell, errorText, useAccountingMutation } from './accounting-shell';
@@ -20,6 +20,40 @@ import {
 } from './cash-distribution-model';
 import { DistributionPolicyEditor } from './cash-distribution-policy';
 import styles from './accounting.module.css';
+
+function PeriodComparison({ totals }: { totals: DistributionReport['totals'] }) {
+  const row = (label: string, cash: number, accrued: number, emphasis = false) => (
+    <tr key={label} data-total={emphasis || undefined}>
+      <th scope="row">{label}</th>
+      <td className={styles.number}>{money(cash)}</td>
+      <td className={styles.number}>{money(accrued)}</td>
+    </tr>
+  );
+  return (
+    <table className={`${styles.table} ${styles.periodComparison}`}>
+      <thead>
+        <tr>
+          <th scope="col">Concepto</th>
+          <th scope="col" className={styles.number}>Cash</th>
+          <th scope="col" className={styles.number}>Accrued</th>
+        </tr>
+      </thead>
+      <tbody>
+        {row('Total del período', totals.cash, totals.invoiced, true)}
+      </tbody>
+      <tbody>
+        <tr><th colSpan={3} scope="rowgroup">Distribución por destino</th></tr>
+        {destinationKeys.filter((key) => key !== 'operations').map((key) =>
+          row(destinations[key], totals.buckets[key].periodCents, totals.accruedByDestination[key]),
+        )}
+        {row('Total para reservas', totals.reserved, totals.accruedReserves, true)}
+        {row('Queda para operaciones', totals.buckets.operations.periodCents, totals.accruedByDestination.operations, true)}
+        {(totals.unallocated !== 0 || totals.unclassifiedAccrual !== 0) &&
+          row('Pendiente de asignar', totals.unallocated, totals.unclassifiedAccrual)}
+      </tbody>
+    </table>
+  );
+}
 
 function DestinationTable({ buckets, allocated }: { buckets: Distribution; allocated: number }) {
   const percent = new Intl.NumberFormat('es-AW', { style: 'percent', maximumFractionDigits: 2 });
@@ -194,17 +228,12 @@ function printReport(source: HTMLElement, report: DistributionReport) {
     doc.documentElement.lang = 'es';
     const style = doc.createElement('style');
     style.textContent =
-      '@page{size:letter landscape;margin:13mm}body{color:#133047;font:10pt Arial,sans-serif}h1{font-size:18pt}h2,h3,h4,summary{break-after:avoid}summary{font-weight:bold;margin:10pt 0}section,dl{margin-top:12pt}dl{display:flex;gap:12pt;flex-wrap:wrap}dd{margin:4pt 0;font-weight:bold}p{margin:6pt 0}table{border-collapse:collapse;width:100%;font-size:9pt;margin:8pt 0 12pt}th,td{text-align:left;border-bottom:1px solid #cbd7dc;padding:5pt;vertical-align:top}thead{display:table-header-group}th[scope=col]:not(:first-child),td:not(:first-child){font-variant-numeric:tabular-nums}tr{break-inside:avoid}small{display:block}';
+      '@page{size:letter portrait;margin:18mm}body{color:#133047;font:11pt/1.45 Arial,sans-serif}h1{font-size:20pt;margin:0 0 6pt}h2{font-size:13pt;margin:0}p{margin:5pt 0}table{border-collapse:collapse;width:100%;margin:16pt 0}th,td{border-bottom:1px solid #cbd7dc;padding:7pt 4pt;text-align:left}thead th{border-bottom:2px solid #164c73}th[scope=col]:not(:first-child),td{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}th[scope=row]{font-weight:400}th[scope=rowgroup]{color:#164c73;padding-top:14pt}tr[data-total]>*{font-weight:700}tr{break-inside:avoid}';
     doc.head.append(style);
     const heading = doc.createElement('h1');
     heading.textContent = 'DEMAC · Distribución de cobros';
     doc.body.append(heading);
-    const copy = source.cloneNode(true) as HTMLElement;
-    copy.querySelectorAll('button,[data-screen-only]').forEach((el) => el.remove());
-    copy.querySelectorAll('details').forEach((el) => {
-      el.open = true;
-    });
-    doc.body.append(copy);
+    doc.body.append(source.cloneNode(true));
     view.focus();
     view.print();
   } catch (error) {
@@ -327,9 +356,9 @@ function InvoiceDetails({
 function DistributionWorkspace() {
   const { principal } = useAuth();
   const canEdit = ['super_admin', 'finance'].includes(principal.role);
-  const [from, setFrom] = useState(() => arubaDateKey().slice(0, 8) + '01');
-  const [to, setTo] = useState(() => arubaDateKey());
+  const [{ from, to }, setPeriod] = useState(() => lastCompletedArubaWorkweek());
   const [report, setReport] = useState<DistributionReport | null>(null);
+  const [showAudit, setShowAudit] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const [editId, setEditId] = useState(''),
@@ -345,6 +374,7 @@ function DistributionWorkspace() {
   const generate = useCallback(async () => {
     const id = ++generation.current;
     setReport(null);
+    setShowAudit(false);
     setError('');
     if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
       setError('Selecciona un período de hasta 366 días consecutivos.');
@@ -423,7 +453,7 @@ function DistributionWorkspace() {
                 value={from}
                 max={to}
                 onChange={(e) => {
-                  setFrom(e.target.value);
+                  setPeriod({ from: e.target.value, to });
                   setReport(null);
                   setEditId('');
                 }}
@@ -437,7 +467,7 @@ function DistributionWorkspace() {
                 value={to}
                 min={from}
                 onChange={(e) => {
-                  setTo(e.target.value);
+                  setPeriod({ from, to: e.target.value });
                   setReport(null);
                   setEditId('');
                 }}
@@ -478,111 +508,71 @@ function DistributionWorkspace() {
             <header className={styles.head}>
               <div>
                 <h2>
-                  {report.from} al {report.to}
+                  {formatArubaDateKey(report.from, { year: 'numeric' })} al {formatArubaDateKey(report.to, { year: 'numeric' })}
                 </h2>
-                <p>
-                  Consulta en Aruba ·{' '}
-                  {new Date(report.asOf).toLocaleString('es-AW', { timeZone: 'America/Aruba' })}
-                </p>
+                <p>Cash incluye el dinero recibido en estas fechas. Accrued incluye las ventas facturadas en estas fechas.</p>
               </div>
             </header>
-            <dl className={styles.totals}>
-              <div>
-                <dt>Venta bruta facturada en el período</dt>
-                <dd>{money(report.totals.invoiced)}</dd>
-              </div>
-              <div>
-                <dt>Efectivo recibido en el período</dt>
-                <dd>{money(report.totals.cash)}</dd>
-              </div>
-              <div>
-                <dt>Cobros asignados por cálculo</dt>
-                <dd>{money(report.totals.allocated)}</dd>
-              </div>
-              <div>
-                <dt>Reservas de los cobros del período</dt>
-                <dd>{money(report.totals.reserved)}</dd>
-              </div>
-              <div>
-                <dt>Para operaciones en el período</dt>
-                <dd>{money(report.totals.buckets.operations.periodCents)}</dd>
-              </div>
-              <div>
-                <dt>Saldo pendiente de cobro al cierre</dt>
-                <dd>{money(report.totals.outstanding)}</dd>
-              </div>
-            </dl>
-            {report.totals.missing > 0 && (
-              <p className={styles.notice}>
-                Facturas pendientes de clasificación · {report.totals.missing}. Los subtotales por destino
-                incluyen únicamente facturas con reglas confirmadas.
-              </p>
-            )}
-            {report.totals.unallocated !== 0 && (
-              <p className={styles.notice}>
-                Efectivo del período pendiente de asignar · {money(report.totals.unallocated)}. Revisa las
-                facturas sin reglas, los anticipos y los excedentes.
-              </p>
+            <PeriodComparison totals={report.totals} />
+            <p className={styles.hint}>
+              Usa Cash para las transferencias. Descuenta los importes que ya transferiste por este período.
+            </p>
+            {(report.totals.unallocated !== 0 || report.totals.unclassifiedAccrual !== 0) && (
+              <p className={styles.notice}>Los importes pendientes de asignar requieren conciliación.</p>
             )}
             {report.rows.some((row) => row.reconciliationWarnings?.length) && (
-              <p className={styles.notice}>
-                Hay movimientos que requieren conciliación. Revisa su detalle por factura antes de transferir.
-              </p>
+              <p className={styles.notice}>Hay movimientos por conciliar. Revisa el detalle interno antes de transferir.</p>
             )}
-            <h3>Distribución por destino</h3>
-            <p className={styles.hint}>
-              El importe del período corresponde a los abonos recibidos, incluidos los de facturas anteriores.
-              Los montos previstos y pendientes corresponden a las facturas incluidas. Concilia el reparto con
-              tus transferencias bancarias antes de mover fondos.
-            </p>
-            <DestinationTable buckets={report.totals.buckets} allocated={report.totals.allocated} />
-            {report.totals.operationsBreakdown && <OperationsDetail {...report.totals.operationsBreakdown} />}
             {report.totals.buckets.operations.periodCents < 0 && (
-              <p className={styles.error}>
-                Los apartados del período superan el efectivo asignado. Operaciones presenta un déficit.
-              </p>
+              <p className={styles.error}>Los apartados superan el efectivo asignado. Hay un déficit en operaciones.</p>
             )}
-            {report.unapplied.length > 0 && (
-              <>
-                <h3>Cobros sin factura aplicable al cierre</h3>
-                <p className={styles.hint}>Vincula los cobros a su factura para asignarlos por destino.</p>
-                <div className={styles.scroll}>
-                  <table className={styles.table}>
-                    <thead>
-                      <tr>
-                        <th>Fecha</th>
-                        <th>Recibo</th>
-                        <th>Motivo</th>
-                        <th className={styles.number}>Importe</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.unapplied.map((r) => (
-                        <tr key={r.id}>
-                          <td>{r.date}</td>
-                          <td>{r.id}</td>
-                          <td>{r.reason}</td>
-                          <td className={styles.number}>{money(r.amountCents)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-            <h3>Detalle por factura</h3>
-            {report.rows.length === 0 && <p>Sin facturas para este período.</p>}
-            {report.rows.map((row) => (
-              <InvoiceDetails
-                key={row.id}
-                row={row}
-                canEdit={canEdit}
-                onEdit={() => {
-                  setEditId(row.id);
-                }}
-              />
-            ))}
           </div>
+          <details className={styles.distributionInvoice} onToggle={(e) => setShowAudit(e.currentTarget.open)}>
+            <summary>Detalle interno y conciliación</summary>
+            {showAudit && <div className={styles.distributionBody}>
+              {report.totals.operationsBreakdown && <OperationsDetail {...report.totals.operationsBreakdown} />}
+              {report.unapplied.length > 0 && (
+                <>
+                  <h3>Cobros sin factura aplicable al cierre</h3>
+                  <p className={styles.hint}>Vincula los cobros a su factura para asignarlos por destino.</p>
+                  <div className={styles.scroll}>
+                    <table className={styles.table}>
+                      <thead>
+                        <tr>
+                          <th>Fecha</th>
+                          <th>Recibo</th>
+                          <th>Motivo</th>
+                          <th className={styles.number}>Importe</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.unapplied.map((r) => (
+                          <tr key={r.id}>
+                            <td>{r.date}</td>
+                            <td>{r.id}</td>
+                            <td>{r.reason}</td>
+                            <td className={styles.number}>{money(r.amountCents)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+              <h3>Detalle por factura</h3>
+              {report.rows.length === 0 && <p>Sin facturas para este período.</p>}
+              {report.rows.map((row) => (
+                <InvoiceDetails
+                  key={row.id}
+                  row={row}
+                  canEdit={canEdit}
+                  onEdit={() => {
+                    setEditId(row.id);
+                  }}
+                />
+              ))}
+            </div>}
+          </details>
         </section>
       )}
       {canEdit && editId && (

@@ -70,6 +70,30 @@ async function collect(ctx, p = period) {
   } while(cursor);
   return { rows, unapplied };
 }
+test('Cash follows collections and Accrued follows issuance for each destination across report pages', async () => {
+  const old = inv('OLD', '2026-11-28'), monday = inv('MON', from), saturday = inv('SAT', to);
+  const sunday = inv('SUN', '2026-12-06');
+  const ctx = fixture({
+    invoices: [old, monday, saturday, sunday],
+    histories: {
+      OLD: [receipt('prior', '2026-11-28', 500000), receipt('remaining', from, 500000)],
+      MON: [receipt('half', to, 500000), receipt('after', sunday.date, 500000)],
+    },
+    policies: Object.fromEntries([old, monday, saturday, sunday].map(i => [i.id, { ...policy, invoiceId: i.id }])),
+  });
+  const { rows } = await collect(ctx);
+  const summary = (key, column) => rows.reduce((sum, row) => sum + row.buckets[key][column], 0);
+  assert.deepEqual(rows.map(row => [row.id, row.cashInPeriodCents, row.accrualInPeriodCents]), [
+    ['OLD', 500000, 0], ['MON', 500000, 1000000], ['SAT', 0, 1000000],
+  ]);
+  for (const [key, planned] of Object.entries({
+    tax: 70000, profit: 160000, marketing: 78000, equipment: 400000, materials: 100000,
+    consumables: 0, operations: 192000,
+  })) {
+    assert.equal(summary(key, 'periodCents'), planned, key + ' Cash');
+    assert.equal(summary(key, 'accrualInPeriodCents'), 2 * planned, key + ' Accrued');
+  }
+});
 test('two successive periods conserve the classified invoice, independent of its current paid balance', async () => {
   const i = inv('I-1', '2026-12-02');
   const ctx = fixture({invoices:[i], histories:{'I-1': [receipt('a', '2026-12-05', 500000),receipt('b','2026-12-16',500000)]},

@@ -1,8 +1,8 @@
 export const destinations = {
-  tax: 'Impuestos',
-  profit: 'Reserva de ganancia',
+  tax: 'Impuestos sobre ventas (BBO y relacionados)',
   marketing: 'Marketing',
-  equipment: 'Reposición de equipos',
+  profit: 'Reserva de ganancia',
+  equipment: 'Reposición de inventario (equipos y productos)',
   materials: 'Reposición de materiales',
   consumables: 'Reposición de insumos',
   operations: 'Operaciones',
@@ -18,7 +18,7 @@ export const allocationColumns = [
   'pendingCents',
 ] as const;
 export type Amounts = Record<(typeof allocationColumns)[number], number>;
-export type Distribution = Record<Destination, Amounts>;
+export type Distribution = Record<Destination, Amounts & { accrualInPeriodCents?: number }>;
 export type OperationsBreakdown = {
   target: Amounts;
   variance: Amounts;
@@ -85,7 +85,9 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     outstanding = 0,
     allocated = 0,
     missing = 0,
+    unclassifiedAccrual = 0,
     unappliedCash = 0;
+  const accruedByDestination = Object.fromEntries(destinationKeys.map((key) => [key, 0])) as Record<Destination, number>;
   const target = { plannedCents: 0, beforeCents: 0, periodCents: 0, throughCents: 0, pendingCents: 0 };
   let hasTargets = false,
     includesResidualRules = false;
@@ -112,6 +114,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     allocated = sumCents(allocated, row.allocatedCashInPeriodCents);
     if (!row.buckets) {
       missing++;
+      unclassifiedAccrual = sumCents(unclassifiedAccrual, row.accrualInPeriodCents);
       continue;
     }
     const breakdown = row.operationsBreakdown;
@@ -133,10 +136,19 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     } else {
       includesResidualRules = true;
     }
+    let invoiceAccrual = 0;
     for (const destination of destinationKeys) {
+      const bucket = row.buckets[destination];
+      if (!bucket) throw Error('La distribución por destinos está incompleta.');
+      // Older report servers supplied the invoice's in-period gross and its complete plan.
+      const accrual = bucket.accrualInPeriodCents ?? (row.accrualInPeriodCents > 0 ? bucket.plannedCents : 0);
+      invoiceAccrual = sumCents(invoiceAccrual, accrual);
+      accruedByDestination[destination] = sumCents(accruedByDestination[destination], accrual);
       for (const col of allocationColumns)
-        buckets[destination][col] = sumCents(buckets[destination][col], row.buckets[destination]?.[col]);
+        buckets[destination][col] = sumCents(buckets[destination][col], bucket[col]);
     }
+    if (invoiceAccrual !== row.accrualInPeriodCents)
+      throw Error('La distribución de una factura no concilia con lo facturado en el período.');
   }
   for (const receipt of unapplied) {
     if (!receipt.id || receiptIds.has(receipt.id))
@@ -150,6 +162,9 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
   const reserved = sumCents(allocated, -buckets.operations.periodCents);
   return {
     buckets,
+    accruedByDestination,
+    unclassifiedAccrual,
+    accruedReserves: sumCents(sumCents(invoiced, -unclassifiedAccrual), -accruedByDestination.operations),
     invoiced,
     cash,
     outstanding,

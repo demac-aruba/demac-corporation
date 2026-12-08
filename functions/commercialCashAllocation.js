@@ -120,14 +120,14 @@ function allocatedThrough(gross, planned, cash) {
   return { ...apportion(reserveDue, planned, RESERVES), operations: cash - reserveDue };
 }
 
-function amounts(plan, before, through) {
-  return { plannedCents: plan, beforeCents: before, periodCents: through - before,
+function amounts(plan, before, through, issuedInPeriod) {
+  return { plannedCents: plan, accrualInPeriodCents: issuedInPeriod ? plan : 0, beforeCents: before, periodCents: through - before,
     throughCents: through, pendingCents: plan - through };
 }
 
 // Operations is one signed cash destination. Its target and variance explain that
 // destination rather than adding two more instructions for the administrator.
-function operationsBreakdown(plan, actual, coveredBefore, coveredThrough) {
+function operationsBreakdown(plan, actual, coveredBefore, coveredThrough, issuedInPeriod) {
   if (plan.version === 1) return null;
   const explicit = plan.lines.filter(line => Object.hasOwn(line, 'operationsBps'));
   const weighted = explicit.reduce((sum, line) => sum + BigInt(line.saleCents) * BigInt(line.operationsBps), 0n);
@@ -145,8 +145,8 @@ function operationsBreakdown(plan, actual, coveredBefore, coveredThrough) {
   const before = targetThrough(coveredBefore, actual.beforeCents);
   const through = targetThrough(coveredThrough, actual.throughCents);
   return {
-    target: amounts(target, before, through),
-    variance: amounts(variance, actual.beforeCents - before, actual.throughCents - through),
+    target: amounts(target, before, through, issuedInPeriod),
+    variance: amounts(variance, actual.beforeCents - before, actual.throughCents - through, issuedInPeriod),
     targetLineCount: explicit.length, legacyLineCount: plan.lines.length - explicit.length,
   };
 }
@@ -191,8 +191,9 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
   const coveredBefore = Math.min(totalCents, cash.cashBeforeCents);
   const coveredThrough = Math.min(totalCents, cash.cashThroughCents);
   const coveredInPeriod = coveredThrough - coveredBefore;
+  const issuedInPeriod = invoiceDate >= from;
   const result = {
-    grossCents: totalCents, accrualInPeriodCents: invoiceDate >= from ? totalCents : 0, ...cash,
+    grossCents: totalCents, accrualInPeriodCents: issuedInPeriod ? totalCents : 0, ...cash,
     outstandingCents: totalCents - coveredThrough, overpaymentCents: cash.cashThroughCents - coveredThrough,
     overpaymentInPeriodCents: cash.cashInPeriodCents - coveredInPeriod,
     allocatedCashInPeriodCents: 0, unallocatedCashInPeriodCents: cash.cashInPeriodCents,
@@ -215,9 +216,9 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
   const through = allocatedThrough(totalCents, planned, coveredThrough);
   const buckets = {};
   for (const key of BUCKETS) {
-    buckets[key] = amounts(planned[key], before[key], through[key]);
+    buckets[key] = amounts(planned[key], before[key], through[key], issuedInPeriod);
   }
-  return { ...result, buckets, operationsBreakdown: operationsBreakdown(plan, buckets.operations, coveredBefore, coveredThrough),
+  return { ...result, buckets, operationsBreakdown: operationsBreakdown(plan, buckets.operations, coveredBefore, coveredThrough, issuedInPeriod),
     status: 'complete', allocatedCashInPeriodCents: coveredInPeriod,
     unallocatedCashInPeriodCents: cash.cashInPeriodCents - coveredInPeriod };
 }

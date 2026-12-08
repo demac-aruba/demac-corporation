@@ -25,6 +25,7 @@ function verifyBuckets(row, before, period, pending) {
   for (const [destination, half] of Object.entries(settlement)) {
     const bucket = row.buckets[destination];
     assert.equal(bucket.plannedCents, half * 2, destination + ' forecast');
+    assert.equal(bucket.accrualInPeriodCents, row.accrualInPeriodCents ? half * 2 : 0, destination + ' Accrued');
     assert.equal(bucket.beforeCents, before * half, destination + ' prior');
     assert.equal(bucket.periodCents, period * half, destination + ' selected');
     assert.equal(bucket.throughCents, (before + period) * half, destination + ' cumulative');
@@ -167,6 +168,22 @@ test('periods, receipts, private policies and stable pagination agree on the sam
     const fixed = await report(weekOne, head);
     assert.ok(!fixed.some(r => r.id === late.id), 'a later backdated invoice must not enter the in-progress report');
     assert.ok(find(await report(weekOne), late.id));
+
+    // One week may contain collections on an old sale and a new unpaid invoice
+    // for the same amount. The totals match, but the destination mix differs.
+    businessDay = weekTwo.to;
+    const labor = await issue({ customerId: 'demo', date: businessDay, lines: [baseInvoice.lines[2]] });
+    const mixed = await report(weekTwo);
+    const unpaid = find(mixed, labor.id);
+    assert.deepEqual([unpaid.cashInPeriodCents, unpaid.accrualInPeriodCents], [0, 500000]);
+    assert.deepEqual([find(mixed, invoice.id).cashInPeriodCents, find(mixed, invoice.id).accrualInPeriodCents], [500000, 0]);
+    const laborPlan = { tax: 35000, profit: 110000, marketing: 60000, equipment: 0, materials: 0,
+      consumables: 0, operations: 295000 };
+    for (const [destination, half] of Object.entries(settlement)) {
+      const cash = mixed.reduce((sum, item) => sum + (item.buckets?.[destination].periodCents ?? 0), 0);
+      const accrued = mixed.reduce((sum, item) => sum + (item.buckets?.[destination].accrualInPeriodCents ?? 0), 0);
+      assert.deepEqual([cash, accrued], [half, laborPlan[destination]], destination);
+    }
   } finally {
     await db.terminate();
   }

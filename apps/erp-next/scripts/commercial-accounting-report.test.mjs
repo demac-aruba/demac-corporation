@@ -83,6 +83,9 @@ test('cash distribution sums period receipts once across invoices, isolates miss
   assert.equal(total.cash, 525000);
   assert.equal(total.allocated, 500000);
   assert.equal(total.unallocated, 25000);
+  assert.equal(total.unclassifiedAccrual, 30000);
+  assert.equal(total.accruedByDestination.tax, 0);
+  assert.equal(total.accruedReserves, 0);
   assert.equal(total.reserved, 412500);
   assert.equal(total.invoiced, 30000);
   assert.equal(total.outstanding, 10000);
@@ -91,6 +94,40 @@ test('cash distribution sums period receipts once across invoices, isolates miss
   assert.throws(() => summarizeDistribution([row, row], []));
   assert.throws(() => summarizeDistribution([row], [{ id: 'P2', amountCents: 1 }]));
   assert.throws(() => summarizeDistribution([{ ...row, allocatedCashInPeriodCents: 490000 }], []));
+});
+
+test('weekly comparison assigns cash by receipt date and accrued by invoice date, including unpaid sales', async () => {
+  const { summarizeDistribution, destinationKeys } = await import('../components/commercial/cash-distribution-model.ts');
+  const source = (id, gross, accrued, cash, oldResponse = false) => ({
+    id, receipts: cash ? [{ id: 'receipt-' + id }] : [], status: 'complete', accrualInPeriodCents: accrued,
+    cashInPeriodCents: cash, allocatedCashInPeriodCents: cash, outstandingCents: gross - cash,
+    buckets: Object.fromEntries(destinationKeys.map(key => {
+      const rate = key === 'tax' ? 7 : key === 'operations' ? 93 : 0;
+      return [key, { plannedCents: gross * rate / 100, beforeCents: 0, periodCents: cash * rate / 100,
+        throughCents: cash * rate / 100, pendingCents: (gross - cash) * rate / 100,
+        ...(oldResponse ? {} : { accrualInPeriodCents: accrued * rate / 100 }) }];
+    })),
+  });
+  const old = source('old', 10000, 0, 4000), partial = source('partial', 20000, 20000, 10000);
+  const unpaid = source('unpaid', 10000, 10000, 0, true);
+  const totals = summarizeDistribution([old, partial, unpaid], []);
+  assert.equal(totals.cash, 14000);
+  assert.equal(totals.invoiced, 30000);
+  assert.equal(totals.buckets.tax.periodCents, 980);
+  assert.equal(totals.accruedByDestination.tax, 2100);
+  assert.equal(totals.accruedReserves, 2100);
+  assert.equal(totals.accruedByDestination.operations, 27900);
+  assert.equal(totals.unclassifiedAccrual, 0);
+  old.buckets.tax.accrualInPeriodCents = 700;
+  assert.throws(() => summarizeDistribution([old], []), /facturado/);
+});
+
+test('default dates span the last closed Monday to Saturday in Aruba', async () => {
+  const { lastCompletedArubaWorkweek } = await import('../lib/aruba-date.ts');
+  const week = { from: '2026-11-30', to: '2026-12-05' };
+  assert.deepEqual(lastCompletedArubaWorkweek(new Date('2026-12-08T14:00:00Z')), week);
+  assert.deepEqual(lastCompletedArubaWorkweek(new Date('2026-12-06T04:00:00Z')), week);
+  assert.deepEqual(lastCompletedArubaWorkweek(new Date('2026-12-06T03:59:59Z')), { from: '2026-11-23', to: '2026-11-28' });
 });
 
 test('period with mixed item targets retains historic residuals and counts the operations cash once', async () => {

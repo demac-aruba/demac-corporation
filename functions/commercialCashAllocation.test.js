@@ -34,6 +34,8 @@ test('Afl 10,000 invoice recovers equipment and materials only as the two paymen
   assert.equal(week.status, 'complete');
   assert.deepEqual([week.accrualInPeriodCents,week.cashInPeriodCents,week.outstandingCents], [1000000,500000,500000]);
   assert.deepEqual(destinations(week, 'periodCents'), expected);
+  assert.deepEqual(destinations(week, 'accrualInPeriodCents'), Object.fromEntries(
+    Object.entries(expected).map(([key, value]) => [key, value * 2])));
   assert.deepEqual(destinations(week, 'pendingCents'), expected);
   const idle = report({ from: '2026-12-06', to: '2026-12-12' });
   assert.equal(idle.accrualInPeriodCents, 0);
@@ -44,6 +46,7 @@ test('Afl 10,000 invoice recovers equipment and materials only as the two paymen
   assert.equal(later.accrualInPeriodCents, 0);
   assert.equal(later.outstandingCents, 0);
   assert.deepEqual(destinations(later, 'periodCents'), expected);
+  assert.ok(Object.values(later.buckets).every(bucket => bucket.accrualInPeriodCents === 0));
   assert.deepEqual(destinations(later, 'throughCents'), destinations(later, 'plannedCents'));
   assert.deepEqual(report(), week); // Previewing an earlier period neither mutates nor reassigns cash.
 });
