@@ -1,0 +1,275 @@
+.page {
+  display: grid;
+  gap: 1.1rem;
+  min-width: 0;
+  color: var(--text);
+}
+.page :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+.head h1 {
+  font-size: clamp(1.5rem, 3vw, 2.1rem);
+  letter-spacing: -0.035em;
+}
+.head p,
+.hint,
+.table small {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.head p {
+  margin-top: 0.25rem;
+}
+.tabs,
+.actions,
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.tabs {
+  border-bottom: 1px solid var(--border);
+  gap: 1rem;
+}
+.tabs a {
+  color: var(--muted);
+  padding: 9px 2px;
+  text-decoration: none;
+  font-weight: 650;
+  border-bottom: 2px solid transparent;
+}
+.tabs a[aria-current='page'] {
+  color: var(--brand);
+  border-bottom-color: var(--brand);
+}
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: clamp(0.8rem, 2vw, 1.35rem);
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.panel h2 {
+  font-size: 1.05rem;
+}
+.page button {
+  font: inherit;
+  font-weight: 620;
+  padding: 0.47rem 0.8rem;
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+}
+.page button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.page .primary {
+  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.page .danger {
+  color: var(--danger);
+}
+.actions {
+  justify-content: flex-end;
+}
+.page fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: 1rem;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 0.7rem 1rem;
+  align-items: end;
+}
+.page label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  font-size: 0.84rem;
+  font-weight: 620;
+}
+.page :is(input, select, textarea) {
+  font: inherit;
+  font-weight: 450;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+.page :is(input, select, button, a):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.line {
+  display: grid;
+  align-items: end;
+  gap: 0.65rem;
+  grid-template-columns: minmax(9rem, 1.2fr) minmax(8rem, 1.45fr) minmax(6rem, 0.5fr) auto;
+}
+.scroll {
+  overflow-x: auto;
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.table :is(td, th) {
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.table th {
+  font-size: 0.78rem;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.table small {
+  display: block;
+}
+.table .number {
+  text-align: right;
+  white-space: nowrap;
+}
+.periodComparison th[scope='row'] {
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 450;
+  background: transparent;
+}
+.periodComparison [data-total] > * {
+  font-weight: 700;
+  background: var(--surface-2);
+}
+.periodComparison th[scope='rowgroup'] {
+  padding-top: 1.05rem;
+  color: var(--brand);
+  background: transparent;
+}
+@media (max-width: 520px) {
+  .periodComparison :is(th, td) {
+    padding: 0.5rem 0.23rem;
+    font-size: 0.78rem;
+  }
+}
+.notice,
+.error,
+.ok {
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+}
+.error {
+  color: var(--danger);
+  border: 1px solid currentColor;
+}
+.ok {
+  background: var(--success-soft);
+  color: var(--text);
+}
+.totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 0.65rem;
+  margin: 0;
+}
+.totals div {
+  padding: 0.7rem 0.85rem;
+  background: var(--surface-2);
+  border-inline-start: 3px solid var(--brand);
+  border-radius: 6px;
+}
+.totals dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.totals dd {
+  margin: 0.2rem 0 0;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 760px) {
+  .line {
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.75rem;
+  }
+  .line label:first-child {
+    grid-column: 1/-1;
+  }
+  .actions {
+    justify-content: flex-start;
+  }
+  .table :is(td, th) {
+    padding: 0.45rem;
+  }
+  .filters label {
+    width: 100%;
+  }
+}
+
+.groupAccount {
+  background: var(--surface-2);
+}
+.groupAccount td:nth-child(-n + 2) {
+  font-weight: 700;
+}
+.accountStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.accountStatus::before {
+  content: '';
+  width: 0.45em;
+  height: 0.45em;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.accountStatus[data-active='true']::before {
+  background: var(--success);
+}
+.distributionBody {
+  display: grid;
+  gap: 0.9rem;
+  min-width: 0;
+}
+.distributionInvoice {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.7rem;
+}
+.distributionInvoice summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.distributionInvoice[open] summary {
+  margin-bottom: 0.8rem;
+}

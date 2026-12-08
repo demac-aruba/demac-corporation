@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { blankBill, blankLine, changeRate, compareMarket, percentOf, purchaseCost, saleQuote, openDraft, evaluateLine, summarizeBill } from '../lib/supplier-bill-draft.ts';
 import { totalSupplierCostInput } from '../lib/supplier-cost-input.ts';
 
-const bill = { ...blankBill(), generalImport: '50' };
+const bill = { ...blankBill('2026-12-07'), generalImport: '50' };
 const ac = { ...blankLine(), description: 'Split', quantity: '4', unitCost: '250', marketing: '5', profit: '15', operations: '22', finalPrice: '1199' };
 const bracket = { ...ac, description: 'Bracket', quantity: '10', unitCost: '20', importOverride: '30', marketing: '4', profit: '18', operations: '20', finalPrice: '110' };
 test('supplier price additions resolve exactly before currency conversion and preserve the final sale price', () => {
@@ -72,10 +72,50 @@ test('invalid or missing inputs remain distinct from explicit zero and from conf
 test('draft import validates version and types, keeps input and requires renewed confirmation', () => {
   const saved = { ...bill, lines: [{ ...bracket, confirmed: true }] };
   assert.deepEqual(openDraft(JSON.stringify(saved)), { ...bill, lines: [{ ...bracket, confirmed: false }] });
-  for (const data of [{ ...bill, version: 2 }, { ...bill, currency: ['USD'] }, { ...bill, lines: [{ ...ac, use: ['product'] }] }, { ...bill, lines: [] }, { ...bill, lines: Array(101).fill(ac) },
+  for (const data of [{ ...bill, version: 3 }, { ...bill, salesTaxAsOf: undefined }, { ...bill, currency: ['USD'] }, { ...bill, lines: [{ ...ac, use: ['product'] }] }, { ...bill, lines: [] }, { ...bill, lines: Array(101).fill(ac) },
     { ...bill, lines: [{ ...ac, unitCost: 12 }] }, { ...bill, lines: [{ ...ac, importOverride: {} }] }]) {
     assert.throws(() => openDraft(JSON.stringify(data)));
   }
+});
+
+test('one dated tax rate applies to every product while marketing, profit and operations follow each item', () => {
+  const line = { ...blankLine(), use: 'product', unitCost: '150', marketing: '10', profit: '20', operations: '15' };
+  const second = { ...line, marketing: '5', profit: '15', operations: '20', finalPrice: '1000' };
+  const draft = { ...bill, lines: [line, second] };
+  const first = evaluateLine(draft, line, 'projected');
+  assert.equal(first.cost.landed, 41310n);
+  assert.equal(first.quote.recommended, 86063n);
+  assert.deepEqual(first.quote.allocation, {
+    price: 86063n, taxes: 6024n, marketing: 8606n, profit: 17213n, restock: 41310n, operations: 12910n,
+  });
+  // A saved calculator file may contain extra UI fields; none can override its tax.
+  const restored = openDraft(JSON.stringify({ ...draft, taxBps: 0, lines: [line, { ...second, taxBps: 999 }] }));
+  assert.equal(restored.salesTaxAsOf, '2026-12-07');
+  const summary = summarizeBill(restored);
+  assert.equal(summary.salesTaxBps, 700);
+  assert.equal(summary.totals.taxes, 6024n + 7000n);
+  assert.equal(summary.totals.marketing, 8606n + 5000n);
+  assert.equal(summary.totals.profit, 17213n + 15000n);
+  assert.equal(summary.totals.operations, 12910n + 31690n);
+  const legacy = openDraft(JSON.stringify({ ...restored, version: 1, salesTaxAsOf: undefined }));
+  assert.equal(summarizeBill(legacy).salesTaxBps, 700);
+  assert.deepEqual(summarizeBill(legacy).totals, summary.totals);
+  for (const value of ['2026-02-30', '', null, 7]) {
+    assert.throws(() => openDraft(JSON.stringify({ ...draft, salesTaxAsOf: value })));
+  }
+});
+
+test('new calculations cover every individually rounded fund while old saved suggestions and manual prices survive reopening', () => {
+  const line = { ...blankLine(), unitCost: '10.02', marketing: '10', profit: '30', operations: '15' };
+  const current = { ...bill, currency: 'AWG', lines: [line] };
+  const old = openDraft(JSON.stringify({ ...current, version: 1, salesTaxAsOf: undefined }));
+  const quotation = (draft, row = draft.lines[0]) => evaluateLine(draft, row, 'projected').quote;
+  assert.equal(quotation(current).recommended, 2638n);
+  assert.equal(saleQuote(1002n, line).recommended, 2638n);
+  assert.equal(quotation(openDraft(JSON.stringify(current))).recommended, 2638n);
+  assert.equal(quotation(old).recommended, 2637n);
+  assert.equal(quotation(openDraft(JSON.stringify(old))).recommended, 2637n);
+  for (const draft of [current, old]) assert.equal(quotation(draft, { ...line, finalPrice: '25' }).allocation.price, 2500n);
 });
 
 function cassetteBill() {
@@ -88,7 +128,8 @@ function cassetteBill() {
     ...blankLine(), description, quantity, unitCost, marketing: '2', profit: '20', operations: '5',
   }));
   lines[0].importOverride = '50';
-  return { ...bill, invoiceNumber: 'Cassette y manejadoras', lines };
+  const { salesTaxAsOf, ...legacyBill } = bill;
+  return { ...legacyBill, version: 1, invoiceNumber: 'Cassette y manejadoras', lines };
 }
 
 test('batch projection for seven units matches the four supplier lines and survives reopening', () => {
@@ -247,3 +288,55 @@ test('version-one drafts round-trip old lines and real, simulated or unfinished 
   }
 });
 
+
+test('supplier registration keeps quantities and sale rules per SKU and distinguishes invoiced dollars from landed florins', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const header = { date: '2026-12-01', supplier: 'Clima', reference: 'A-32', currency: 'USD', wire: '2', generalImport: '50' };
+  const uses = ['equipment', 'material', 'consumable', 'internal'];
+  const rows = Array.from({ length: 10 }, (_, index) => {
+    const use = uses[index % uses.length];
+    return { ...newPurchaseLine(use), isNew: true, itemId: 'id-' + index, sku: 'AC-' + index, name: 'Artículo ' + index,
+      unit: use === 'equipment' ? 'unidad' : 'm', unitCost: '150', quantity: use === 'equipment' ? '2' : '1,25',
+      ...(use !== 'internal' && { marketing: String(10 + index), profit: '20', operations: '15' }) };
+  });
+  const command = supplierBillCommand(header, rows, '2026-12-08');
+  assert.equal(command.lines.length, 10);
+  assert.deepEqual(command.lines.map(x => x.marketing), ['10', '11', '12', '', '14', '15', '16', '', '18', '19']);
+  assert.equal(command.lines[0].key, undefined);
+  const preview = previewPurchaseLine(header, rows[0], '2026-12-08');
+  assert.equal(preview.cost.supplierTotal, 30000n);
+  assert.equal(preview.cost.landedTotal, 82620n);
+  assert.equal(preview.quote.recommended, 86063n);
+  assert.equal(preview.quote.allocation.taxes, 6024n);
+  assert.equal(previewPurchaseLine(header, rows[3], '2026-12-08').quote, null);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[1], operations: '' }], '2026-12-08'), /operaciones/i);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], isNew: false }], '2026-12-08'), /versión/);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], quantity: '1.5' }], '2026-12-08'), /cantidad/);
+  assert.throws(() => supplierBillCommand(header, [rows[1], { ...rows[1], quantity: '3' }], '2026-12-08'), /ya está/);
+});
+
+test('supplier receiving displays the exact remaining balance for each invoiced item across partial deliveries', async () => {
+  const { pendingUnits, receivedUnits } = await import('../components/commercial/supplier-bill-model.ts');
+  const expense = { stockReceipts: [
+    { lineId: 'l1', quantity: 0.1 }, { lineId: 'l1', quantity: 0.2 }, { lineId: 'l2', quantity: 5 },
+  ] };
+  assert.equal(receivedUnits(expense, 'l1'), 0.3);
+  assert.equal(pendingUnits(expense, { lineId: 'l1', purchase: { quantity: 0.5 } }), 0.2);
+  assert.equal(pendingUnits(expense, { lineId: 'l2', purchase: { quantity: 5 } }), 0);
+  assert.equal(pendingUnits(expense, { lineId: 'l3', purchase: { quantity: 1.25 } }), 1.25);
+});
+
+test('supplier pricing keeps other existing replacement costs out of physical purchase value', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const header = { date:'2026-12-01', supplier:'Clima', reference:'B-3', currency:'AWG', wire:'', generalImport:'' };
+  const row = { ...newPurchaseLine(), itemId:'old', name:'Equipo', unit:'unidad', expectedToken:'rev',
+    unitCost:'100', marketing:'10', profit:'20', operations:'13', otherReplacementCents:5000 };
+  const { cost, quote } = previewPurchaseLine(header,row,'2026-12-08');
+  assert.equal(cost.landed,10000n);
+  assert.equal(cost.landedTotal,10000n);
+  assert.equal(quote.allocation.restock,15000n);
+  assert.equal(quote.recommended,30000n);
+  assert.equal(supplierBillCommand(header,[row],'2026-12-08').lines[0].otherReplacementCents,undefined);
+});

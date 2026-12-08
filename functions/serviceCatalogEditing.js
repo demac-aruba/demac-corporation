@@ -1,10 +1,12 @@
 'use strict';
 
 const { createHash, randomUUID } = require('node:crypto');
+const { normalizedSku, skuClaim, planSku } = require('./inventoryCatalogSku');
 const { normalizeCatalogService } = require('./serviceCatalog');
-const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', 'delete_catalog_item']);
+const SAVE_WITH_POLICY = 'save_catalog_item_with_policy';
+const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', SAVE_WITH_POLICY, 'delete_catalog_item']);
 const WRITERS = new Set(['admin', 'office', 'supervisor']); // Same existing Firestore operationsRole.
-const FIELDS = ['name','itemType','category','description','sku','active','featured','basePrice','durationMinutes','pricingDefinition','serviceDefinition'];
+const FIELDS = ['name','itemType','category','description','sku','inventoryUse','inventoryUnit','active','featured','basePrice','durationMinutes','pricingDefinition','serviceDefinition'];
 const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
 const stable = value => value === undefined ? 'null' : !value || typeof value !== 'object' ? JSON.stringify(value)
   : Array.isArray(value) ? `[${value.map(stable).join(',')}]`
@@ -39,6 +41,13 @@ function patchInput(value) {
   for (const field of FIELDS) if (Object.hasOwn(value, field) && value[field] !== undefined) patch[field] = value[field];
   for (const field of ['name','category','description','sku']) if (Object.hasOwn(patch, field)) patch[field] = text(patch[field], field === 'description' ? 4000 : 220);
   for (const field of ['active','featured']) if (Object.hasOwn(patch, field) && typeof patch[field] !== 'boolean') fail('catalog_input', 'Estado de catálogo no válido.');
+  if (Object.hasOwn(patch, 'inventoryUse') && !['equipment', 'material', 'consumable'].includes(patch.inventoryUse))
+    fail('catalog_type', 'Selecciona la clasificación de inventario del artículo.');
+  if (Object.hasOwn(patch, 'inventoryUnit')) {
+    if (typeof patch.inventoryUnit !== 'string' || !patch.inventoryUnit.trim() || patch.inventoryUnit.length > 80)
+      fail('catalog_unit', 'Indica una unidad de inventario de hasta 80 caracteres.');
+    patch.inventoryUnit = text(patch.inventoryUnit, 80);
+  }
   if (Object.hasOwn(patch,'basePrice')) {
     const price = patch.basePrice;
     // Null is intentionally unpriced. A blank input is never coerced into zero.
@@ -50,6 +59,12 @@ function validate(next, before, patch) {
   if (!next.name) fail('catalog_name', 'Escribe el nombre del artículo.');
   const kind = next.itemType || 'Servicio';
   if (!['Servicio','Producto'].includes(kind) || (before && (before.itemType || 'Servicio') !== kind)) fail('catalog_type', 'El tipo del artículo no se cambia después de crearlo.');
+  for (const field of ['inventoryUse', 'inventoryUnit']) {
+    if (!Object.hasOwn(patch, field)) continue;
+    if (kind !== 'Producto') fail('catalog_type', 'Las unidades de inventario corresponden a artículos físicos.');
+    if (before?.[field] && before[field] !== next[field])
+      fail('catalog_unit', 'La clasificación y unidad registradas se conservan para mantener el historial físico.', 409);
+  }
   if (!before || Object.hasOwn(patch,'durationMinutes')) {
     if (!Number.isSafeInteger(next.durationMinutes) || next.durationMinutes < 0 || next.durationMinutes > 720 || (kind === 'Servicio' && next.durationMinutes < 30)) fail('catalog_duration', 'Revisa la duración estimada del servicio.');
   }
@@ -74,7 +89,41 @@ function validate(next, before, patch) {
     next.pricingDefinition = { ...before?.pricingDefinition, ...definition };
   }
 }
-function createServiceCatalogEditing({ db, clock = () => new Date() }) {
+// Both writers operate on independently versioned records. The finance planner sees the
+// validated catalog draft in this transaction, including on first creation.
+async function planCatalogPolicy({ db, get, id, next, allocationPolicy, actor, now }) {
+  if (!allocationPolicy || typeof allocationPolicy !== 'object' || Array.isArray(allocationPolicy) ||
+      !Number.isSafeInteger(allocationPolicy.expectedVersion) || allocationPolicy.expectedVersion < 0 ||
+      !Number.isSafeInteger(allocationPolicy.expectedVersion + 1) || !Object.hasOwn(allocationPolicy, 'operationsBps') ||
+      (allocationPolicy.operationsBps !== null && !Number.isInteger(allocationPolicy.operationsBps))) {
+    fail('catalog_policy_input', 'Indica la versión de la regla y el porcentaje de operaciones.');
+  }
+  const policyRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('allocationPolicies').doc('item-' + id);
+  const revisionRef = policyRef.collection('revisions').doc(String(allocationPolicy.expectedVersion + 1));
+  const allowed = new Map([[policyRef.path, policyRef], [revisionRef.path, revisionRef]]);
+  const policyReference = path => {
+    const ref = allowed.get(path);
+    if (!ref) throw new Error('Unexpected catalog allocation scope');
+    return ref;
+  };
+  const read = async path => {
+    if (path === 'services/' + id) return next;
+    return (await get(policyReference(path))).data() || null;
+  };
+  // Keep ordinary catalog operations compatible with isolated operational releases.
+  const { planAllocationSetting } = require('./commercialAllocationSettings');
+  try {
+    const plan = await planAllocationSetting({ action: 'save_allocation_policy', actorId: actor.id, now, read,
+      data: { ...allocationPolicy, catalogItemId: id, presetId: '' } });
+    return plan.writes.map(write => ({ ref: policyReference(write.path), value: write.value }));
+  } catch (error) {
+    const statuses = { 'invalid-argument': 400, aborted: 409, 'failed-precondition': 409 };
+    if (Object.hasOwn(statuses, error.code)) error.status = statuses[error.code];
+    throw error;
+  }
+}
+
+function createServiceCatalogEditing({ db, clock = () => new Date(), commercialEnabled = () => process.env.DEMAC_COMMERCIAL_ENABLED === 'true' }) {
   async function execute({ action, data = {}, uid }) {
     if (!ACTIONS.has(action)) fail('catalog_action', 'Acción de catálogo no válida.');
     if (action === 'list_managed_catalog') {
@@ -82,12 +131,21 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
       const snapshot = await catalogPage(db, data.cursor).get();
       return { success: true, items: snapshot.docs.map(doc => project(doc.id, doc.data())), nextCursor: snapshot.size === PAGE_SIZE ? snapshot.docs.at(-1).id : null };
     }
-    const id = identity(data.id), patch = action === 'save_catalog_item' ? patchInput(data.patch) : {};
+    const withPolicy = action === SAVE_WITH_POLICY;
+    const saving = action !== 'delete_catalog_item';
+    if ((!withPolicy && Object.hasOwn(data, 'allocationPolicy')) || Object.hasOwn(data.patch || {}, 'allocationPolicy'))
+      fail('catalog_policy_action', 'Usa el guardado conjunto para cambiar la distribución financiera.');
+    const id = identity(data.id), patch = saving ? patchInput(data.patch) : {};
     const expected = data.expectedToken;
     if (expected !== null && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))) fail('catalog_version', 'Recarga el catálogo y vuelve a abrir el artículo.', 409);
-    const fingerprint = hash({ action, id, expected, patch });
+    const fingerprint = hash({ action, id, expected, patch, ...(withPolicy ? { allocationPolicy: data.allocationPolicy } : {}) });
     return db.runTransaction(async transaction => {
       const get = ref => transaction.get(ref), actor = await actorFor(get, db, uid, true);
+      if (withPolicy) {
+        // admin is the intersection of the existing catalog writers and finance policy writers.
+        if (actor.role !== 'admin') fail('permission_denied', 'Tu cuenta no puede aprobar la política de distribución del catálogo.', 403);
+        if (commercialEnabled() !== true) fail('module_disabled', 'El módulo comercial de DEMAC aún no está habilitado.', 503);
+      }
       if (action === 'delete_catalog_item' && !['admin','supervisor'].includes(actor.role)) fail('permission_denied', 'Solo administración puede eliminar un artículo.', 403);
       const ref = db.collection('services').doc(id);
       // Stable per version: a lost response can be retried exactly, never replayed with a different patch.
@@ -105,8 +163,14 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
       const now = clock().toISOString();
       const next = { ...before, ...patch, updatedAt: now, updatedById: uid, updatedByName: actor.name, catalogRevision: randomUUID() };
       if (!before) Object.assign(next, { createdAt: now, createdById: uid, createdByName: actor.name });
-      if (action === 'save_catalog_item') validate(next, before, patch);
-      const oldCode = before ? bookingCode({ ...before, id }) : '', newCode = action === 'save_catalog_item' ? bookingCode({ ...next, id }) : '';
+      if (saving) validate(next, before, patch);
+      // Legacy products with a stock history were counted in whole units. Never reinterpret those balances.
+      if (before && ((!before.inventoryUse && patch.inventoryUse && patch.inventoryUse !== 'equipment')
+        || (!before.inventoryUnit && patch.inventoryUnit && !['unidad', 'unit'].includes(patch.inventoryUnit)))) {
+        if ((await get(db.collection('commercialProductStock').doc(id))).exists)
+          fail('catalog_unit', 'Este producto ya tiene existencias históricas por unidad. Registra otro SKU para cambiar la unidad física.', 409);
+      }
+      const oldCode = before ? bookingCode({ ...before, id }) : '', newCode = saving ? bookingCode({ ...next, id }) : '';
       const oldClaim = oldCode ? await get(claimRef(db, oldCode)) : null;
       const newClaim = newCode ? newCode === oldCode ? oldClaim : await get(claimRef(db, newCode)) : null;
       if (newCode) {
@@ -122,19 +186,32 @@ function createServiceCatalogEditing({ db, clock = () => new Date() }) {
         }
       }
       if (action === 'delete_catalog_item') {
+        if (identitySnapshot.data()?.supplierLinked) fail('catalog_linked', 'El producto pertenece a una factura de proveedor. Puedes desactivarlo en el catálogo.', 409);
         for (const [collection, field] of [['workOrders','serviceId'],['fieldSaleLines','catalogItemId'],['workInterventions','serviceCatalogItemId']]) {
           if (!(await get(db.collection(collection).where(field,'==',id).limit(1))).empty) fail('catalog_linked', 'El artículo tiene trabajos o ventas vinculados. Desactívalo en vez de eliminarlo.', 409);
         }
         if ((await get(db.collection('commercialProductStock').doc(id))).exists) fail('catalog_linked', 'El producto tiene inventario vinculado. Desactívalo en vez de eliminarlo.', 409);
       }
+      const oldSku = before?.itemType === 'Producto' ? normalizedSku(before.sku || '') : '';
+      const newSku = saving && next.itemType === 'Producto' ? normalizedSku(next.sku || '') : '';
+      const claim = newSku && newSku !== oldSku ? await planSku({ db, tx: transaction, kind: 'product', sku: newSku, itemId: id }) : null;
+      const previousClaim = oldSku && oldSku !== newSku ? skuClaim(db, 'product', oldSku) : null;
+      const releasePrevious = previousClaim && (await get(previousClaim)).data()?.itemId === id;
+      const policyWrites = withPolicy
+        ? await planCatalogPolicy({ db, get, id, next, allocationPolicy: data.allocationPolicy, actor, now })
+        : [];
+      if (releasePrevious) transaction.delete(previousClaim);
+      if (claim) transaction.set(claim.ref, claim.value);
+      for (const write of policyWrites) transaction.set(write.ref, write.value);
       if (oldCode && oldCode !== newCode && oldClaim?.exists && oldClaim.data().serviceId === id) transaction.delete(claimRef(db, oldCode));
       if (newCode) transaction.set(claimRef(db, newCode), { serviceId: id, bookingCode: newCode });
       if (!identitySnapshot.exists) transaction.set(identityRef, { createdAt: now, serviceId: id });
       if (action === 'delete_catalog_item') transaction.delete(ref); else transaction.set(ref, next);
-      transaction.set(auditRef, { action, fingerprint, at: now, actor, before, after: action === 'delete_catalog_item' ? null : next });
+      transaction.set(auditRef, { action, fingerprint, at: now, actor, before, after: saving ? next : null,
+        ...(withPolicy ? { allocationPolicyVersion: data.allocationPolicy.expectedVersion + 1 } : {}) });
       return { success: true, item: action === 'delete_catalog_item' ? null : project(id, next) };
     });
   }
   return { execute };
 }
-module.exports = { ACTIONS, createServiceCatalogEditing, bookingCode };
+module.exports = { ACTIONS, createServiceCatalogEditing, bookingCode, catalogToken:hash, validateCatalogPatch:validate, planCatalogPolicy };

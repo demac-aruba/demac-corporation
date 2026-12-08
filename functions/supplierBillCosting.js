@@ -10,7 +10,12 @@ exports.evaluateLine = evaluateLine;
 exports.summarizeBill = summarizeBill;
 exports.changeRate = changeRate;
 exports.openDraft = openDraft;
+const { arubaDate, salesTaxBpsOn } = require('./commercialSalesTax');
+const { suggestedPriceCents } = require('./commercialPriceSuggestion');
 exports.MAX_LINES = 100;
+// Older calculation files predate a stored tax date and used the fixed rate
+// in force on this release date. It is a policy reference, not a creation date.
+const LEGACY_TAX_REFERENCE_DATE = '2026-12-07';
 const sellable = (use) => use === 'product' || use === 'material';
 exports.sellable = sellable;
 const blankLine = () => ({
@@ -18,8 +23,8 @@ const blankLine = () => ({
     marketing: '', profit: '', operations: '', finalPrice: '', confirmed: false,
 });
 exports.blankLine = blankLine;
-const blankBill = () => ({
-    version: 1, supplier: '', invoiceNumber: '', origin: '', currency: 'USD',
+const blankBill = (salesTaxAsOf = arubaDate()) => ({
+    version: 2, supplier: '', invoiceNumber: '', origin: '', currency: 'USD', salesTaxAsOf,
     generalImport: '', wire: '2', lines: [(0, exports.blankLine)()],
 });
 exports.blankBill = blankBill;
@@ -75,17 +80,22 @@ function purchaseCost(bill, line) {
     const landed = converted + wire + shipping;
     return { cost, converted, wire, shipping, landed, supplierTotal: roundedRatio(cost, quantity, 1000n), landedTotal: roundedRatio(landed, quantity, 1000n) };
 }
-function saleQuote(landed, line, priceMode = 'final') {
+function draftSalesTaxBps(bill) {
+    return salesTaxBpsOn(bill?.version === 1 ? LEGACY_TAX_REFERENCE_DATE : bill?.salesTaxAsOf);
+}
+function saleQuote(landed, line, priceMode = 'final', bill) {
     if (!(0, exports.sellable)(line.use))
         return null;
-    const tax = 700n;
+    const tax = BigInt(draftSalesTaxBps(bill));
     const marketing = decimal(line.marketing, 2, 'marketing');
     const profit = decimal(line.profit, 2, 'ganancia');
     const operationsTarget = decimal(line.operations, 2, 'operaciones objetivo');
     const costShare = 10000n - tax - marketing - profit - operationsTarget;
     if (costShare <= 0n)
         throw new Error('Impuesto, marketing, ganancia y operaciones deben sumar menos de 100%.');
-    const recommended = roundedRatio(landed, 10000n, costShare);
+    const recommended = bill?.version === 1
+        ? roundedRatio(landed, 10000n, costShare)
+        : suggestedPriceCents(landed, [tax, marketing, profit, operationsTarget]);
     const hasFinalPrice = line.finalPrice.trim() !== '';
     if (!hasFinalPrice && priceMode !== 'projected')
         return { recommended, allocation: null };
@@ -100,7 +110,7 @@ function evaluateLine(bill, line, priceMode = 'final') {
     let cost = null;
     try {
         cost = purchaseCost(bill, line);
-        return { cost, quote: saleQuote(cost.landed, line, priceMode), error: '' };
+        return { cost, quote: saleQuote(cost.landed, line, priceMode, bill), error: '' };
     }
     catch (error) {
         return { cost, quote: null, error: error instanceof Error ? error.message : 'Revisa el artículo.' };
@@ -166,7 +176,8 @@ function summarizeBill(bill, projectedLines) {
         operationsTarget, operationsShortfall: operationsTarget > totals.operations ? operationsTarget - totals.operations : 0n,
         negativeOperationsLines,
     };
-    return { totals, analysis, finalCount, suggestedCount, pendingLines, internalCount };
+    const salesTaxBps = draftSalesTaxBps(bill);
+    return { totals, analysis, finalCount, suggestedCount, pendingLines, internalCount, salesTaxBps };
 }
 function changeRate(bill, generalImport) {
     if (generalImport === bill.generalImport)
@@ -183,8 +194,8 @@ function marketRecord(value) {
     return record(value) && [value.price, value.source, value.date].every(shortText)
         && (value.simulated === undefined || typeof value.simulated === 'boolean');
 }
-function validMarketDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+function validDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
     const parsed = new Date(value + 'T00:00:00Z');
     return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
@@ -204,7 +215,7 @@ function compareMarket(price, market) {
         }
         if (referencePrice === 0n) return { status: 'invalid' };
     }
-    if (date && !validMarketDate(date)) return { status: 'invalid' };
+    if (date && !validDate(date)) return { status: 'invalid' };
     if (!referenceText || !source || !date) return { status: 'incomplete' };
     const difference = price - referencePrice;
     return {
@@ -217,8 +228,9 @@ function compareMarket(price, market) {
 // for catalog pricing. The operator reviews sellable lines again after opening.
 function openDraft(json) {
     const data = JSON.parse(json);
-    if (!record(data) || data.version !== 1 || (data.currency !== 'USD' && data.currency !== 'AWG')
+    if (!record(data) || (data.version !== 1 && data.version !== 2) || (data.currency !== 'USD' && data.currency !== 'AWG')
         || ![data.supplier, data.invoiceNumber, data.origin, data.generalImport, data.wire].every(shortText)
+        || (data.version === 2 && !validDate(data.salesTaxAsOf))
         || !Array.isArray(data.lines) || !data.lines.length || data.lines.length > exports.MAX_LINES) {
         throw new Error('Archivo de borrador inválido.');
     }
@@ -242,7 +254,8 @@ function openDraft(json) {
         }
         return { ...line, use: row.use, importOverride: row.importOverride };
     });
-    return { version: 1, supplier: String(data.supplier), invoiceNumber: String(data.invoiceNumber),
-        origin: String(data.origin), currency: data.currency, generalImport: String(data.generalImport), wire: String(data.wire), lines };
+    return { version: data.version, ...(data.version === 2 ? { salesTaxAsOf: data.salesTaxAsOf } : {}), supplier: String(data.supplier), invoiceNumber: String(data.invoiceNumber),
+        origin: String(data.origin), currency: data.currency,
+        generalImport: String(data.generalImport), wire: String(data.wire), lines };
 }
 

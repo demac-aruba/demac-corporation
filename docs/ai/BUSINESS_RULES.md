@@ -513,3 +513,20 @@ Production activation remains separately owner-approved through the server-side 
 ### WhatsApp recovery
 
 - `WA-RECONNECT-001` — After a verified reconnection, wacli sends only eligible commands whose original action and queue creation occurred at or after the Firestore recovery timestamp. Automatic reprocessing preserves original event time. An ambiguous submission must not trigger another automatic send. See the [transport decision](adrs/20261207-whatsapp-operator-reconnect.md).
+
+## DEMAC native commerce (2026-12-07)
+
+- `COMM-NATIVE-001` — Only the gated commercial endpoint issues DEMAC estimates/invoices. Approval, conversion, physical delivery and collection are individually evidenced. A converted estimate cannot generate a second invoice. Preserve previous agreements and original customer/booking identities.
+- `COMM-CHART-001` — Classify revenue, operating expenses and stock purchases in editable account hierarchies. Source records preserve the account and its parents as they stood when issued. A service line can be sold, but it cannot consume stock.
+- `COMM-REPORT-001` — The accountant's report groups issued sales, collections and expenses by Aruba business date and historical classification. Estimates are excluded. Inventory acquisition is identified independently of an operating expense; an internal transfer is not a new supplier purchase.
+
+- `COMM-CASH-001` — A receipt creates an allocation only once in its effective Aruba period. Accrual, receipts, current assignment and remaining allocation are separately identifiable. Retain each invoice’s historical cost/rate basis. A cash advance without an applicable invoice, an overpayment, and unclassified amounts require reconciliation before distribution.
+
+The weekly treasury summary presents two monetary columns for the selected inclusive Aruba dates. Cash includes money received during the period, including collections on older invoices. Accrued includes the gross sale and its allocation only when the invoice was issued during the period. Sum the frozen invoice allocations by destination for each column. Cash funds the reserve transfers, after reconciling amounts already transferred.
+
+- `COMM-CASH-002` — Each billable catalog item or service has its own replacement costs, marketing percentage, profit reserve percentage and operating target. Two models or services in the same category may use different percentages. Apply each line’s terms to its share of every receipt before adding amounts by destination. A missing allocation requires review. A privately consumed supply stays an expense or a consumption record unless it is actually billed on an invoice.
+- `COMM-TAX-001` — DEMAC uses one sales-tax reserve rate across all billable items and services, initially 7%. The approved schedule selects the rate by Aruba business date. The item editor displays the company rate. Issuance fixes the applicable rate for the invoice, including payments received after a subsequent change. Existing issued allocations retain their recorded terms.
+
+- `COMM-SUPPLY-001` — A supplier bill identifies products, sellable materials and internal supplies by a stable item ID and unit. Capture original supplier consideration separately from wire/import charges and landed valuation. Confirmed partial or complete physical receipt is the event that increases available stock. An opening count does not create a purchase.
+- `INV-REPLACE-001` — A funded warehouse-to-van dispatch remains company stock in transit and then in the van. Consumption, customer delivery and returns use the movement history to prevent a second provision for the same unit. Missing valuation or an ambiguous sale link stays open for reconciliation.
+- `COMM-REPLACE-001` — The Monday report differentiates physical need, cash assigned per invoice line and documented bank transfers. Only matched deliveries offset those two sources of need. A confirmed opening and supported amounts are required before presenting a net recommendation. Published Cash and Accrued retain their independent period bases.

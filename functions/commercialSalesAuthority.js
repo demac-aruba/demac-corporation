@@ -1,3 +1,4 @@
+const { validPhysicalQuantity } = require("./inventoryReplenishmentValuation");
 const crypto = require("node:crypto");
 const { canonicalMoney } = require('./servicePricingAuthority');
 const {
@@ -122,10 +123,10 @@ function normalizeCreateRequest({ productId, customerId, sourceLocationId, quant
       { field: "sourceLocationId" },
     );
   }
-  if (!Number.isSafeInteger(request.quantity) || request.quantity <= 0) {
+  if (!validPhysicalQuantity(request.quantity) || request.quantity <= 0) {
     throw new CommercialSalesAuthorityError(
       COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
-      "quantity must be a positive integer.",
+      "Quantity must be positive and have at most three decimal places.",
       { field: "quantity" },
     );
   }
@@ -167,6 +168,7 @@ function productSnapshot(product = {}, id = "") {
     name: cleanText(product.name, 220),
     category: cleanText(product.category, 160),
     sku: cleanText(product.sku, 120),
+    inventoryUse: product.inventoryUse || "equipment",
     basePrice,
     currency: "Afl.",
   };
@@ -237,11 +239,14 @@ function createCommercialSalesAuthority({
   clock = () => new Date(),
   serverTimestamp = defaultServerTimestamp,
   collections = COMMERCIAL_SALES_COLLECTIONS,
+  transaction: callerTransaction,
 } = {}) {
   if (!db || typeof db.collection !== "function" || typeof db.runTransaction !== "function") {
     throw new Error("A Firestore-compatible db with transactions is required.");
   }
 
+  // Compose with a caller that binds the physical movement to an invoice in the same commit.
+  const transact = work => callerTransaction ? work(callerTransaction) : db.runTransaction(work);
   async function getReservation(reservationId) {
     const id = cleanText(reservationId, 180);
     if (!id) {
@@ -251,7 +256,8 @@ function createCommercialSalesAuthority({
         { field: "reservationId" },
       );
     }
-    const snapshot = await db.collection(collections.reservations).doc(id).get();
+    const ref = db.collection(collections.reservations).doc(id);
+    const snapshot = callerTransaction ? await callerTransaction.get(ref) : await ref.get();
     if (!snapshot.exists) {
       throw new CommercialSalesAuthorityError(
         COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
@@ -278,8 +284,8 @@ function createCommercialSalesAuthority({
     const reservationRef = db.collection(collections.reservations).doc(identity.reservationId);
     const idempotencyRef = db.collection(collections.idempotency).doc(identity.idempotencyKeyHash);
 
-    const existingIdempotency = await idempotencyRef.get();
-    if (existingIdempotency.exists) {
+    const existingIdempotency = callerTransaction ? null : await idempotencyRef.get();
+    if (existingIdempotency?.exists) {
       const record = existingIdempotency.data() || {};
       if (record.requestFingerprint !== fingerprint || record.reservationId !== identity.reservationId) {
         throw new CommercialSalesAuthorityError(
@@ -297,7 +303,7 @@ function createCommercialSalesAuthority({
       };
     }
 
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const policyRef = db.collection(collections.settings).doc(RESERVATION_POLICY_ID);
       const productRef = db.collection(collections.products).doc(request.productId);
       const customerRef = db.collection(collections.customers).doc(request.customerId);
@@ -377,6 +383,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: request.productId,
         productName: productSnap.data()?.name,
+        inventoryUse: productSnap.data()?.inventoryUse || "equipment",
         sourceLocationId: request.sourceLocationId,
         quantity: request.quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RESERVE,
@@ -449,7 +456,7 @@ function createCommercialSalesAuthority({
       );
     }
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {
@@ -481,7 +488,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely release this reservation.",
@@ -498,6 +505,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: reservation.productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RELEASE,
@@ -564,7 +572,7 @@ function createCommercialSalesAuthority({
     }
 
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {
@@ -605,7 +613,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely commit this reservation.",
@@ -622,6 +630,7 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.COMMIT,

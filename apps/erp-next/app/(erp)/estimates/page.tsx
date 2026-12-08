@@ -1,6 +1,9 @@
+import { commercialWorkspaceEnabled } from '@/lib/commercial-feature';
+import { CommercialDocuments } from '@/components/commercial/documents';
 import { estimates } from '@/lib/revenue-cycle';
 
 export default function EstimatesPage() {
+  if (commercialWorkspaceEnabled) return <CommercialDocuments type="estimate" />;
   return <div className="rc-stack">
     <section className="page-head"><div><div className="eyebrow">Sales · Controlled Pricing</div><h1>Estimates & Proposals</h1><p>Versioned scope, pricing and margin with controlled approvals and direct operational handoff when the customer accepts.</p></div><div className="page-actions"><button className="btn" type="button">Pricebook</button><button className="btn primary" type="button">+ Estimate</button></div></section>
     <section className="rc-metrics"><article><span>Open Value</span><strong>Afl. 135.8K</strong><small>Draft + sent + review</small></article><article><span>Accepted This Month</span><strong>Afl. 43.2K</strong><small className="rc-good">Feeds scheduling demand</small></article><article><span>Average Margin</span><strong>39%</strong><small>Across active estimates</small></article><article><span>Internal Review</span><strong>1</strong><small className="rc-warn">Pricing approval needed</small></article></section>

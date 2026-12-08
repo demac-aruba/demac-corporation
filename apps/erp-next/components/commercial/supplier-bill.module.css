@@ -1,0 +1,9 @@
+.purchaseLine { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+.lineHead { display: flex; align-items: center; justify-content: space-between; gap: .6rem; background: var(--surface-2); padding: .45rem .7rem; }
+.lineHead .lineToggle { border: none; background: transparent; color: var(--text); padding: .35rem 0; text-align: left; }
+.lineToggle small { color: var(--muted); }
+.lineBody { display: grid; gap: .8rem; padding: 1rem; }
+.lineBody h3 { font-size: .96rem; }
+.figure { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; background: var(--surface-2); border-radius: 6px; padding: .75rem; }
+.figure span { display: grid; gap: .15rem; font-size: .8rem; color: var(--muted); }
+.figure b { font-variant-numeric: tabular-nums; font-size: .96rem; color: var(--text); }

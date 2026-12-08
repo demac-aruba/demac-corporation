@@ -280,3 +280,42 @@ test("commit consumes exact reserved stock once and binds it to one canonical sa
 
   await expectCode(sales.commitReservation({ reservationId: created.reservationId, saleId: "SALE-OTHER", actor }), COMMERCIAL_SALES_ERROR_CODES.SALE_COMMIT_CONFLICT);
 });
+
+test("measured sellable material creates replacement evidence only on physical invoice delivery", async () => {
+  const data = seed();
+  data.services[0].inventoryUse = "material";
+  data.services[0].inventoryUnit = "m";
+  data["commercialWorkspaces/DEMAC/stockReplacementCosts"] = [{ id: "product-p12", bucket: "materials", unitCostCents: 247 }];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  const args = reservationArgs({ quantity: 1.25 });
+  const reserve = await sales.createReservation(args);
+  const events = db.map("commercialWorkspaces/DEMAC/stockReplenishmentEvents");
+  assert.equal(events.size, 0);
+  const commit = { reservationId: reserve.reservationId, saleId: "INV-21", actor };
+  await sales.commitReservation(commit);
+  await sales.commitReservation(commit);
+  const [event] = [...events.values()];
+  assert.deepEqual([events.size, event.amountCents, event.saleId, event.bucket], [1, 309, "INV-21", "materials"]);
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].onHand, 3.75);
+  const second = await sales.createReservation(reservationArgs({ quantity: 0.125, idempotencyKey: "cancel-material" }));
+  await sales.releaseReservation({ reservationId: second.reservationId, actor });
+  assert.equal(events.size, 1);
+  const equipment = new FakeDb(seed());
+  await expectCode(authority(equipment).createReservation({ ...args, inventoryUse: "material" }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+});
+
+test("invoice delivery from a previously valued van links its physical cost without adding a second funding need", async () => {
+  const { createHash } = require("node:crypto");
+  const data = seed();
+  const locationId = "VAN-1";
+  const traceId = createHash("sha256").update(JSON.stringify(["product", "p12", locationId])).digest("hex");
+  data["commercialWorkspaces/DEMAC/stockLocationCoverage"] = [{ id: traceId, millis: 3000, bucket: "equipment", amountCents: 120000 }];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  const reserved = await sales.createReservation(reservationArgs({ sourceLocationId: locationId }));
+  const committed = await sales.commitReservation({ reservationId: reserved.reservationId, saleId: "INV-FROM-VAN", actor });
+  const event = db.read("commercialWorkspaces/DEMAC/stockReplenishmentEvents", committed.movement.id);
+  assert.deepEqual([event.saleId, event.matchedPhysicalCents, event.amountCents], ["INV-FROM-VAN", 40000, 0]);
+  assert.equal(db.read("commercialWorkspaces/DEMAC/stockLocationCoverage", traceId).amountCents, 80000);
+});

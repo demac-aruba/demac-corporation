@@ -1,5 +1,6 @@
 import { firebaseClientConfig } from './firebase/client-config';
-import { requireFirebaseWebSession } from './firebase/session';
+import { loadFirebaseWebSession, requireFirebaseWebSession } from './firebase/session';
+import { firebaseTransportUrl } from './firebase/isolated-preview';
 
 export type InventoryLocationType = 'warehouse' | 'office' | 'van' | 'legacy';
 export type InventoryLocation = {
@@ -19,9 +20,12 @@ export type InventoryItem = {
   sku?: string;
   category: string;
   unit: string;
+  companyOnHand?: number;
+  inTransit?: number;
+  inventoryUse?: string;
   sellable: boolean;
   price?: number | null;
-  cost?: number;
+  cost?: number | null;
   active: boolean;
   balances: Record<string, InventoryBalance>;
 };
@@ -179,11 +183,27 @@ type ApiError = { error?: { code?: string; message?: string; details?: Record<st
 
 function endpoint() {
   if (!firebaseClientConfig.projectId) throw new Error('Firebase project is not configured for ERP Next.');
-  return `https://us-central1-${firebaseClientConfig.projectId}.cloudfunctions.net/inventoryAuthority`;
+  return firebaseTransportUrl(`https://us-central1-${firebaseClientConfig.projectId}.cloudfunctions.net/inventoryAuthority`);
 }
 
-async function callInventoryAuthority<T>(action: string, data: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+export function inventoryQuantityStep(item?: Pick<InventoryItem, 'itemKind' | 'inventoryUse'>) {
+  return item?.itemKind === 'material' || item?.inventoryUse === 'material' || item?.inventoryUse === 'consumable' ? 0.001 : 1;
+}
+
+export function parseStockQuantity(raw: string, step: number): number | null {
+  if (!/^\d+(?:[.,]\d{1,3})?$/.test(raw.trim())) return null;
+  const quantity = Number(raw.trim().replace(',', '.'));
+  const millis = Math.round(quantity * 1000);
+  return Number.isSafeInteger(millis) && millis / 1000 === quantity && (step !== 1 || Number.isInteger(quantity)) ? quantity : null;
+}
+
+export class InventoryRequestError extends Error {
+  constructor(message: string, readonly confirmedRejection: boolean) { super(message); }
+}
+
+async function callInventoryAuthority<T>(action: string, data: Record<string, unknown> = {}, timeoutMs = 15_000, expectedUid?: string): Promise<T> {
   const session = await requireFirebaseWebSession();
+  if (expectedUid && session.uid !== expectedUid) throw new Error('La sesión cambió. Vuelve a abrir la pantalla con el usuario que inició el movimiento.');
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -196,11 +216,12 @@ async function callInventoryAuthority<T>(action: string, data: Record<string, un
     const payload = await response.json().catch(() => ({})) as T & ApiError;
     if (!response.ok) {
       const code = payload.error?.code && payload.error.code !== 'internal_error' ? ` (${payload.error.code})` : '';
-      throw new Error(`${payload.error?.message ?? 'The inventory operation could not be completed.'}${code}`);
+      throw new InventoryRequestError(`${payload.error?.message ?? 'The inventory operation could not be completed.'}${code}`, Boolean(payload.error?.code) && response.status >= 400 && response.status < 500);
     }
+    if (expectedUid && loadFirebaseWebSession()?.uid !== expectedUid) throw new Error('La sesión cambió al comprobar el movimiento.');
     return payload;
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw new Error('Inventory Authority took too long to respond. Nothing was saved. Refresh and try again.');
+    if (error instanceof DOMException && error.name === 'AbortError') throw new Error('Se agotó el tiempo de espera. Actualiza el inventario para comprobar el resultado.');
     throw error;
   } finally {
     window.clearTimeout(timer);
@@ -219,14 +240,14 @@ export function setInventoryStockLevel(input: { requestId: string; itemKind: Inv
 export function setInventoryLocationPolicy(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; minimum: number; target: number }) {
   return callInventoryAuthority('set_location_policy', input, 12_000);
 }
-export function updateInventoryLocationState(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; minimum: number; target: number; reason?: string }) {
+export function updateInventoryLocationState(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; expectedOnHand?: number; minimum: number; target: number; reason?: string }) {
   return callInventoryAuthority('update_location_inventory_state', input, 12_000);
 }
 export function allocateLegacyProductStock(input: { requestId: string; itemId: string; allocations: Array<{ locationId: string; quantity: number }> }) {
   return callInventoryAuthority('allocate_legacy_product_stock', input, 12_000);
 }
-export function createInventoryTransfer(input: { requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number }> }) {
-  return callInventoryAuthority<{ success: true; transfer: InventoryTransfer; replayed?: boolean }>('create_transfer', input, 15_000);
+export function createInventoryTransfer(input: { requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number }> }, expectedUid?: string) {
+  return callInventoryAuthority<{ success: true; transfer: InventoryTransfer; replayed?: boolean }>('create_transfer', input, 15_000, expectedUid);
 }
 export function pickupInventoryTransfer(input: { requestId: string; transferId: string; note?: string; lines?: Array<{ lineId: string; pickedQuantity: number }> }) {
   return callInventoryAuthority<{ success: true; transfer: InventoryTransfer; replayed?: boolean }>('pickup_transfer', input, 15_000);
@@ -246,6 +267,6 @@ export function addInventoryToolToVan(input: AddInventoryToolToVanInput) {
 export function updateInventoryToolDetails(input: { requestId: string; assetId: string; condition?: string; notes?: string; purchaseCost?: number; quantityExpected?: number; quantityPresent?: number }) {
   return callInventoryAuthority<{ success: true; version: number; asset: InventoryToolAsset; movement?: InventoryMovement; replayed?: boolean }>('update_tool_asset_details', input, 12_000);
 }
-export function issueInventoryToWorkOrder(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; workOrderId: string; quantity: number; reason?: string }) {
-  return callInventoryAuthority('issue_to_work_order', input, 12_000);
+export function issueInventoryToWorkOrder(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; workOrderId: string; quantity: number; reason?: string }, expectedUid?: string) {
+  return callInventoryAuthority<{ success: true; movement: InventoryMovement }>('issue_to_work_order', input, 12_000, expectedUid);
 }
