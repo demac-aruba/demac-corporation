@@ -6,7 +6,7 @@ const funds = [
   ['marketing', 'Marketing'],
   ['profit', 'Ganancia prevista'],
   ['operations', 'Operaciones'],
-  ['taxes', 'Impuesto sobre venta · 7%'],
+  ['taxes', 'Impuesto sobre venta'],
   ['restock', 'Reposición de stock'],
 ] as const;
 
@@ -32,7 +32,7 @@ export function PriceCalculationSummary({ summary }: { summary: ReturnType<typeo
     <div className={s.summaryBody}>
       {hasSales && <dl className={s.summaryFunds}>
         {funds.map(([key, label]) => <div key={key} data-fund={key}>
-          <dt>{label}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
+          <dt>{label}{key === 'taxes' && ' · ' + (summary.salesTaxBps / 100).toLocaleString('es') + '%'}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
         </div>)}
       </dl>}
       {partial && <p className={s.pending}>

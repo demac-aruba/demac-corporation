@@ -77,7 +77,8 @@ test('partial and old invoices remain collectible, known policy stays locked, ne
   assert.equal(await w.read(ROOT+'/allocationSnapshots/'+invoice.id),null);
   await w.docAction('record_invoice_payment', { invoiceId: invoice.id, expectedVersion:1, amount:'5000.00', method:'cash',
     receivedDate:'2026-12-04', requestId:'native-test-1234' });
-  await w.save({ catalogItemId:'split' }, {...policy,taxBps:800},1,later);
+  await assert.rejects(w.save({ catalogItemId:'split' }, {...policy,taxBps:800},1,later),{code:'invalid-argument'});
+  await w.save({ catalogItemId:'split' }, {...policy,marketingBps:800},1,later);
   await w.save({ catalogItemId:'install' },labor,0,later);
   const { invoice: editable, snapshot }=await w.query('get_invoice_allocation',{invoiceId:invoice.id});
   assert.equal(snapshot,null);
@@ -87,6 +88,7 @@ test('partial and old invoices remain collectible, known policy stays locked, ne
     equipmentCostCents:0,materialsCostCents:100000,consumablesCostCents:0}];
   const freeze=(lines, explanation=reason)=>w.invoke('freeze_invoice_allocation',{invoiceId:invoice.id,reason:explanation,lines},later);
   await assert.rejects(freeze([{...rows[0],taxBps:800},rows[1]]),e=>e.code==='failed-precondition');
+  await assert.rejects(freeze([rows[0],{...rows[1],taxBps:800}]),{code:'invalid-argument'});
   await assert.rejects(freeze([rows[0],rows[0]]),e=>e.code==='invalid-argument');
   await assert.rejects(freeze([rows[0],{...rows[1],saleCents:10000000}]),e=>e.code==='invalid-argument');
   await assert.rejects(freeze(rows,''),e=>e.code==='invalid-argument');
@@ -195,4 +197,63 @@ test('only an explicit residual catalog decision clears a target; zero remains a
   assert.deepEqual((await w.query('get_invoice_allocation',{invoiceId:issuedResidual.id})).snapshot,residualSnapshot);
   w.db.get(ROOT+'/allocationPolicies/item-split').operationsBps=null;
   await assert.rejects(w.query('get_allocation_policy',item), {code:'invalid-argument'});
+});
+
+test('catalog writes omit per-item tax and legacy item taxes cannot change new invoice or preset terms', async () => {
+  const w = setup();
+  const item = { catalogItemId: 'split' };
+  const { taxBps: priorTax, ...editable } = policy;
+  const saved = await w.save(item, editable);
+  assert.equal(saved.policy.taxBps, 700);
+  const path = ROOT + '/allocationPolicies/item-split';
+  assert.equal(Object.hasOwn(await w.read(path), 'taxBps'), false);
+  assert.equal(Object.hasOwn(await w.read(path + '/revisions/1'), 'taxBps'), false);
+  await assert.rejects(w.save({presetId:'standard_service'}, {...labor, taxBps:0}), {code:'invalid-argument'});
+  w.db.get(path).taxBps = 250;
+  await w.save({catalogItemId:'install'}, labor);
+  const invoice = await w.issue();
+  const snapshot = (await w.query('get_invoice_allocation', {invoiceId:invoice.id})).snapshot;
+  assert.deepEqual(snapshot.lines.map(line=>line.taxBps), [700, 700]);
+  assert.deepEqual(snapshot.lines.map(line=>line.marketingBps), [500, 1200]);
+
+  // A former lower tax could have left the targets just under their old limit.
+  Object.assign(w.db.get(path), {taxBps:0, profitBps:8900, marketingBps:600});
+  assert.equal((await w.query('get_allocation_policy', item)).policy.taxBps, 700);
+  assert.deepEqual((await w.query('get_invoice_allocation', {invoiceId:invoice.id})).snapshot, snapshot);
+  const blocked = await w.issue();
+  const detail = (await w.query('get_invoice_allocation', {invoiceId:blocked.id})).invoice;
+  assert.equal(detail.lines[0].frozenLine, null);
+  assert.equal(detail.lines[1].frozenLine.taxBps, 700);
+  await w.save(item, editable, 1);
+  assert.equal((await w.read(path)).version, 2);
+});
+
+test('previously captured historical lines and stamped pending invoice rate survive confirmation', async () => {
+  const w = setup();
+  await w.save({ catalogItemId: 'split' }, policy);
+  const invoice = await w.issue();
+  const pending = w.db.get(ROOT + '/allocationPending/' + invoice.id);
+  assert.equal(pending.taxBps, 700);
+  // Simulate persisted historical invoices predating the current configured rate.
+  pending.lines[0].taxBps = 450;
+  pending.taxBps = 600;
+  const detail = (await w.query('get_invoice_allocation', {invoiceId:invoice.id})).invoice;
+  assert.equal(detail.taxBps, 600);
+  assert.equal(detail.lines[0].frozenLine.taxBps, 450);
+  const {taxBps, ...first} = detail.lines[0].frozenLine;
+  const second = {lineId:'line-2', profitBps:2000, marketingBps:1000,
+    equipmentCostCents:0, materialsCostCents:0, consumablesCostCents:0};
+  const confirm = (rows) => w.invoke('freeze_invoice_allocation',{invoiceId:invoice.id, reason, lines:rows}, later);
+  await assert.rejects(confirm([first, {...second,taxBps:700}]), {code:'invalid-argument'});
+  await assert.rejects(confirm([{...first,taxBps:600}, second]), {code:'failed-precondition'});
+  const confirmed = await confirm([first, second]);
+  assert.deepEqual(confirmed.snapshot.lines.map(line=>line.taxBps), [450,600]);
+});
+
+test('the global business-date helper follows Aruba midnight and rejects invalid calendar dates', () => {
+  const { salesTaxBpsOn, arubaDate } = require('./commercialSalesTax');
+  assert.equal(arubaDate(new Date('2026-12-08T03:59:59.999Z')), '2026-12-07');
+  assert.equal(arubaDate(new Date('2026-12-08T04:00:00.000Z')), '2026-12-08');
+  assert.equal(salesTaxBpsOn('2026-12-07'), 700);
+  assert.throws(()=>salesTaxBpsOn('2026-02-30'), RangeError);
 });

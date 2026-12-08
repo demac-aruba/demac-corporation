@@ -133,8 +133,8 @@ function LineRules({ lines }: { lines: InvoiceLineRule[] }) {
     <div>
       <h4>Condiciones originales por artículo</h4>
       <p className={styles.hint}>
-        Los porcentajes se aplican al precio facturado de cada línea. La reposición corresponde al costo de la
-        cantidad vendida.
+        Marketing, ganancia y operaciones corresponden a cada artículo. El impuesto es el que se conservó al
+        emitir la factura. La reposición cubre el costo de la cantidad vendida.
       </p>
       <div className={styles.scroll}>
         <table className={styles.table}>

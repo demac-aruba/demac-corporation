@@ -1,5 +1,9 @@
+import { salesTaxBpsOn } from '../../../functions/commercialSalesTax.js';
+import { suggestedPriceCents } from '../../../functions/commercialPriceSuggestion.js';
+
+export { salesTaxBpsOn };
+
 export type CatalogPolicyValues = {
-  taxBps: number;
   profitBps: number;
   marketingBps: number;
   operationsBps?: number | null;
@@ -10,7 +14,7 @@ export type CatalogPolicyValues = {
 export type CatalogPolicy = CatalogPolicyValues & { version: number };
 export type CatalogPolicyWrite = CatalogPolicyValues & { operationsBps: number | null; expectedVersion: number; reason: string };
 export type RuleDraft = {
-  tax: string; profit: string; marketing: string; operations: string;
+  profit: string; marketing: string; operations: string;
   equipment: string; materials: string; consumables: string;
   operationsMode: 'target' | 'residual'; reason: string; confirmedZeroCost: boolean;
 };
@@ -19,7 +23,7 @@ export function scaledText(value: number) {
 }
 export function draftFromPolicy(policy?: CatalogPolicy | null): RuleDraft {
   return {
-    tax: policy ? scaledText(policy.taxBps) : '7', profit: policy ? scaledText(policy.profitBps) : '',
+    profit: policy ? scaledText(policy.profitBps) : '',
     marketing: policy ? scaledText(policy.marketingBps) : '',
     operationsMode: policy?.operationsBps != null ? 'target' : 'residual',
     operations: policy?.operationsBps != null ? scaledText(policy.operationsBps) : '',
@@ -40,18 +44,18 @@ function scaled(value: string, label: string, max: number) {
 }
 export function policyValues(draft: RuleDraft): CatalogPolicyValues & { operationsBps: number | null } {
   const value = {
-    taxBps: scaled(draft.tax, 'impuestos', 10000), profitBps: scaled(draft.profit, 'ganancia', 10000),
+    profitBps: scaled(draft.profit, 'ganancia', 10000),
     marketingBps: scaled(draft.marketing, 'marketing', 10000),
     operationsBps: draft.operationsMode === 'residual' ? null : scaled(draft.operations, 'operaciones', 10000),
     unitEquipmentCostCents: scaled(draft.equipment, 'reposición de equipos o productos', 100000000),
     unitMaterialsCostCents: scaled(draft.materials, 'reposición de materiales', 100000000),
     unitConsumablesCostCents: scaled(draft.consumables, 'reposición de insumos', 100000000),
   };
-  if (totalRates(value) > 10000) throw Error('La suma de los porcentajes supera el 100 %.');
+  if (totalRates(value, salesTaxBpsOn()) > 10000) throw Error('La suma de los porcentajes, incluido el impuesto global, supera el 100 %.');
   return value;
 }
-function totalRates(rule: CatalogPolicyValues) {
-  return rule.taxBps + rule.profitBps + rule.marketingBps + (rule.operationsBps ?? 0);
+function totalRates(rule: CatalogPolicyValues, taxBps: number) {
+  return taxBps + rule.profitBps + rule.marketingBps + (rule.operationsBps ?? 0);
 }
 // Splitting off whole 100-Afl blocks keeps the product exact even for a suggestion
 // above the catalog price limit when the margin left for replacement is very small.
@@ -60,19 +64,14 @@ function roundedRate(cents: number, bps: number) {
 }
 export function catalogPricePreview(rule: CatalogPolicyValues, finalPrice: string) {
   const cost = rule.unitEquipmentCostCents + rule.unitMaterialsCostCents + rule.unitConsumablesCostCents;
-  const share = 10000 - totalRates(rule);
-  let suggestedCents = cost > 0 && share > 0 ? Math.ceil(cost * 10000 / share) : null;
-  if (suggestedCents !== null) {
-    // Each destination is rounded independently on the invoice. At +10,000 cents
-    // the covered cost grows by exactly 'share' cents, so this search is bounded.
-    const rates = [rule.taxBps, rule.profitBps, rule.marketingBps, rule.operationsBps ?? 0];
-    while (suggestedCents - rates.reduce((sum, rate) => sum + roundedRate(suggestedCents!, rate), 0) < cost)
-      suggestedCents++;
-  }
+  const taxBps = salesTaxBpsOn();
+  const share = 10000 - totalRates(rule, taxBps);
+  const rates = [taxBps, rule.profitBps, rule.marketingBps, rule.operationsBps ?? 0];
+  const suggestedCents = cost > 0 && share > 0 ? Number(suggestedPriceCents(BigInt(cost), rates.map(BigInt))) : null;
   if (!finalPrice.trim()) return { suggestedCents, cost, breakdown: null };
   const price = scaled(finalPrice, 'precio final', 100000000);
   const atRate = (bps: number) => roundedRate(price, bps);
-  const tax = atRate(rule.taxBps), marketing = atRate(rule.marketingBps), profit = atRate(rule.profitBps);
+  const tax = atRate(taxBps), marketing = atRate(rule.marketingBps), profit = atRate(rule.profitBps);
   const available = price - cost - tax - marketing - profit;
   const target = rule.operationsBps == null ? null : atRate(rule.operationsBps);
   return { suggestedCents, cost, breakdown: { price, tax, marketing, profit, available, target, difference: target === null ? null : available - target } };

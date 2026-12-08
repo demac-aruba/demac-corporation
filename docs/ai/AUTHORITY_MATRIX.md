@@ -189,3 +189,5 @@ is implied by this document. Catalog governance uses the same facade and canonic
 Native commercial cash distribution reads issued documents and the canonical linked receipts at one consistent report snapshot. Finance and authorized auditors may read it. Only Finance and privileged administrators may approve catalog policies or confirm missing invoice data with documented reasons. No payment or bank transfer is authored by this report.
 
 The commercial catalog command coordinates the existing catalog writer with the private allocation-policy planner in a single Firestore transaction. It rechecks catalog- and finance-write privileges and versions inside the transaction. Public catalog reads contain sale information; invoice profit, cost and operating targets are finance-only.
+
+The purchase calculator, catalog pricing and native invoice issuance read the same company sales-tax schedule. Finance defines marketing, profit, operating targets and replacement costs for each item. It cannot override the company tax rate through a catalog edit or when completing missing invoice allocations. Previously frozen invoice lines retain their historical rates.

@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import { commercialRequest } from '@/lib/commercial-workspace';
+import { salesTaxBpsOn } from '@/lib/catalog-allocation';
 import { decimalCents, money, parseAmount } from './accounting-model';
 import { errorText } from './accounting-shell';
 import styles from './accounting.module.css';
 
 const fields = [
-  ['taxBps', 'Impuestos (%)'],
   ['profitBps', 'Reserva de ganancia (%)'],
   ['marketingBps', 'Marketing (%)'],
   ['operationsBps', 'Objetivo de operaciones (%)'],
@@ -18,7 +18,7 @@ const fields = [
 type Field = (typeof fields)[number][0];
 type Values = Record<Field, string>;
 type Amounts = Record<Exclude<Field, 'operationsBps'>, number> & { operationsBps?: number };
-type Policy = Pick<Amounts, 'taxBps' | 'profitBps' | 'marketingBps' | 'operationsBps'> & {
+type Policy = Pick<Amounts, 'profitBps' | 'marketingBps' | 'operationsBps'> & {
   version: number;
   unitEquipmentCostCents: number;
   unitMaterialsCostCents: number;
@@ -31,11 +31,11 @@ type Item = {
   totalCents: number;
   catalogItemId?: string;
   presetId?: string;
-  frozenLine: Amounts | null;
+  frozenLine: (Amounts & { taxBps: number }) | null;
   policy: Policy | null;
   policyVersion: number;
 };
-type Invoice = { id: string; date: string; number: string; lines: Item[] };
+type Invoice = { id: string; date: string; number: string; taxBps?: number; lines: Item[] };
 type Read = { invoice: Invoice; snapshot: unknown | null; pendingReason?: string };
 const unitField = {
   equipmentCostCents: 'unitEquipmentCostCents',
@@ -136,7 +136,6 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
               ...(item.catalogItemId ? { catalogItemId: item.catalogItemId } : { presetId: item.presetId }),
               expectedVersion: item.policyVersion,
               reason: reason.trim(),
-              taxBps: a.taxBps,
               profitBps: a.profitBps,
               marketingBps: a.marketingBps,
               operationsBps: requireOperations ? a.operationsBps : null,
@@ -150,8 +149,8 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
         }}
       >
         <p className={styles.hint}>
-          Introduce costos de reposición por una unidad de este artículo. Las próximas facturas conservarán la
-          versión vigente al emitirse.
+          Introduce los costos de reposición por unidad y los porcentajes de este producto o servicio.
+          El impuesto global sobre ventas es del {(salesTaxBpsOn() / 100).toLocaleString('es-AW')} %.
         </p>
         <fieldset disabled={locked}>
           <label>
@@ -280,7 +279,7 @@ export function DistributionPolicyEditor({
               }}
             >
               <p className={styles.hint}>
-                Confirma los porcentajes sobre el precio de venta y los costos de reposición de la cantidad
+                Confirma marketing, ganancia y operaciones sobre el precio de venta y los costos de reposición de la cantidad
                 completa de cada línea. Si la regla histórica dejaba el remanente para operaciones, conserva
                 vacío ese objetivo. Un 0 % indica un objetivo explícito de cero. La clasificación queda fija
                 para todos los abonos.
@@ -292,6 +291,11 @@ export function DistributionPolicyEditor({
                       {item.label} · Cantidad {item.quantity} · {money(item.totalCents)}
                     </legend>
                     {item.frozenLine && <small>Reglas conservadas al emitir la factura.</small>}
+                    <p className={styles.hint}>
+                      {item.frozenLine ? 'Impuesto conservado al emitir' : 'Impuesto global a la fecha de la factura'}
+                      {' · '}
+                      {((item.frozenLine?.taxBps ?? result.invoice.taxBps ?? salesTaxBpsOn(result.invoice.date)) / 100).toLocaleString('es-AW')} %
+                    </p>
                     <AllocationFields
                       values={drafts[item.id]}
                       readOnly={Boolean(item.frozenLine)}

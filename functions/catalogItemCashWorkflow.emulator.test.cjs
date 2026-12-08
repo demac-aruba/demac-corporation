@@ -30,6 +30,81 @@ function assertPrivateTermsAbsent(record) {
   assert.doesNotMatch(JSON.stringify(record), keys, 'internal costs and rates must stay off customer and operational data');
 }
 
+test('two split models and two services use one tax and four independent commercial rules across two collections', async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^(127\.0\.0\.1|localhost):\d+$/);
+  const db = new Firestore({ projectId: 'demo-global-tax-' + randomUUID().slice(0, 8) });
+  let date = '2026-12-02';
+  const clock = () => new Date(date + 'T16:00:00Z');
+  const catalog = createServiceCatalogEditing({ db, clock, commercialEnabled: () => true });
+  const service = createCommercialWorkspace({ db, clock, getConfig: () => ({ enabled: true, startDate: '2026-11-01' }) });
+  const save = data => catalog.execute({ uid: 'admin', action: 'save_catalog_item_with_policy', data });
+  const read = (uid, action, data) => service.execute(uid, { action, data });
+  const change = (action, data) => service.execute('admin', { action, data, requestId: randomUUID() });
+  const cartLines = [];
+  async function issue(lines) {
+    const cart = { customerId: 'demo', date, lines };
+    const { quote } = await read('admin', 'quote_document', cart);
+    return (await change('create_invoice', { ...cart, quoteToken: quote.quoteToken })).document;
+  }
+  try {
+    await Promise.all([db.doc('users/admin').set({ role: 'admin', active: true }),
+      db.doc('users/audit').set({ role: 'auditor', active: true }), db.doc('clients/demo').set({ name: 'Prueba local', active: true })]);
+    const articles = [
+      product('compact', 'Split 12K de prueba', 1000, policy(2000, 500, 800, 60000, 0)),
+      product('large', 'Split 24K de prueba', 2000, policy(1500, 1000, 1800, 100000, 0)),
+      product('standard', 'Servicio estándar de prueba', 300, policy(2500, 800, 6000, 0, 0)),
+      product('deep', 'Servicio profundo de prueba', 700, policy(3200, 1200, 4900, 0, 0)),
+    ];
+    for (const item of articles) {
+      const isService = item.id === 'standard' || item.id === 'deep';
+      if (isService) Object.assign(item.patch, { itemType: 'Servicio', durationMinutes: 60 });
+      delete item.allocationPolicy.taxBps; // A new client sends only the percentages owned by the article.
+      await save(item);
+      cartLines.push({ catalogItemId: item.id, accountId: isService ? 'labor-split' : 'residential-split', quantity: 1 });
+    }
+    // Seed an old per-item override as it could have been persisted by the previous release.
+    const largePolicy = db.doc(`${root}/allocationPolicies/item-large`);
+    await largePolicy.update({ taxBps: 900 });
+    const invoice = await issue(cartLines);
+    assert.equal(invoice.totalCents, 400000);
+    const expectedRules = [[700, 500, 2000, 800], [700, 1000, 1500, 1800],
+      [700, 800, 2500, 6000], [700, 1200, 3200, 4900]];
+    const expectedHalf = { tax: 14000, profit: 39950, marketing: 17900, equipment: 80000, materials: 0,
+      consumables: 0, operations: 48150 };
+    assert.equal((await largePolicy.get()).data().taxBps, 900); // Issuing does not migrate catalog history.
+
+    const priorInvoice = await issue([cartLines[1]]);
+    const historicRef = db.doc(`${root}/allocationSnapshots/${priorInvoice.id}`);
+    const historicLines = (await historicRef.get()).data().lines.map(line => ({ ...line, taxBps: 900 }));
+    await historicRef.update({ lines: historicLines }); // Simulate a snapshot frozen under the previous version.
+
+    let version = invoice.version;
+    for (const [receiptNumber, period] of [firstWeek, secondWeek].entries()) {
+      date = period.to;
+      const paid = await change('record_invoice_payment', { invoiceId: invoice.id, expectedVersion: version,
+        method: 'transfer', reference: 'DEMO-' + receiptNumber, amount: '2000', receivedDate: date });
+      version = paid.document.version;
+      const row = await invoiceRow(read, period, invoice.id);
+      assert.equal(row.cashInPeriodCents, 200000);
+      assert.equal(row.outstandingCents, receiptNumber === 0 ? 200000 : 0);
+      assert.deepEqual(row.lineRules.map(rule => [rule.taxBps, rule.marketingBps, rule.profitBps, rule.operationsBps]), expectedRules);
+      assert.deepEqual(Object.fromEntries(Object.entries(row.buckets).map(([name, value]) => [name, value.periodCents])), expectedHalf);
+      assert.equal(row.operationsBreakdown.target.periodCents, 48150);
+      if (receiptNumber === 0) {
+        const revised = { ...articles[1].allocationPolicy, catalogItemId: 'large', expectedVersion: 1, marketingBps: 1300 };
+        await assert.rejects(change('save_allocation_policy', { ...revised, taxBps: 950 }), { code: 'invalid-argument' });
+        await change('save_allocation_policy', revised);
+        assert.equal((await largePolicy.get()).data().marketingBps, 1300);
+      }
+    }
+    const historic = await invoiceRow(read, firstWeek, priorInvoice.id);
+    assert.equal(historic.buckets.tax.plannedCents, 18000);
+    assert.deepEqual((await historicRef.get()).data().lines, historicLines);
+  } finally {
+    await db.terminate();
+  }
+});
+
 async function invoiceRow(read, period, invoiceId) {
   let cursor;
   const matches = [];

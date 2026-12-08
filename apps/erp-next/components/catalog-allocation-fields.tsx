@@ -1,6 +1,6 @@
 'use client';
 
-import { catalogPricePreview, policyValues, scaledText, type RuleDraft } from '@/lib/catalog-allocation';
+import { catalogPricePreview, policyValues, salesTaxBpsOn, scaledText, type RuleDraft } from '@/lib/catalog-allocation';
 import { money } from './commercial/accounting-model';
 import styles from './service-catalog-workspace.module.css';
 
@@ -11,7 +11,7 @@ export function CatalogAllocationFields({ draft, change, price, priceMode, physi
   let preview, error = '';
   try { preview = catalogPricePreview(policyValues(draft), fixed ? price : ''); }
   catch (cause) { error = cause instanceof Error ? cause.message : 'Revisa los importes.'; }
-  const input = (key: 'tax'|'profit'|'marketing'|'operations'|'equipment'|'materials'|'consumables', label: string) => (
+  const input = (key: 'profit'|'marketing'|'operations'|'equipment'|'materials'|'consumables', label: string) => (
     <label className={styles.field}><span>{label}</span>
       <input className={styles.input} inputMode="decimal" value={draft[key]} onChange={event => change({ ...draft, [key]: event.target.value })} />
     </label>
@@ -23,8 +23,9 @@ export function CatalogAllocationFields({ draft, change, price, priceMode, physi
     </div>
     {physicalProduct && ['equipment','materials','consumables'].every(k => /^0+(?:[.,]0+)?$/.test(String(draft[k as keyof RuleDraft]).trim())) && <label className={styles.checkbox}><input type="checkbox" checked={draft.confirmedZeroCost}
       onChange={e => change({ ...draft, confirmedZeroCost: e.target.checked })} />Confirmo que este producto tiene costo de reposición cero.</label>}
-    <div className={styles.grid3}>
-      {input('tax', 'Impuestos absorbidos (%)')}{input('profit', 'Reserva de ganancia (%)')}{input('marketing', 'Marketing (%)')}
+    <p>Impuesto global sobre ventas · <strong>{(salesTaxBpsOn() / 100).toLocaleString('es-AW')} %</strong></p>
+    <div className={styles.grid2}>
+      {input('profit', 'Reserva de ganancia (%)')}{input('marketing', 'Marketing (%)')}
     </div>
     <div className={styles.grid2}>
       <label className={styles.field}><span>Operaciones</span><select className={styles.select} value={draft.operationsMode}

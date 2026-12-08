@@ -25,3 +25,5 @@ For the same issued Afl 10,000 invoice, office records Afl 5,000 on 5 December a
 ## Commercial catalog setup
 
 A catalog administrator can save the selling price, unit replacement costs and individual allocations when creating or editing a billable product, material or service. Use the item's approved terms when the invoice is issued. Verify a mixed invoice whose equipment and material use different marketing, profit and operating targets, with a partial payment before and another after changing the current catalog policy.
+
+The owner clarified that the 7% sales-tax reserve is company-wide. Verify two different air-conditioning models and two services on one invoice, each with its own marketing, profit and operating percentages. The purchase calculator, item registration, invoice issuance and partial collection must agree on the applicable tax. Prevent individual overrides through the UI and the backend. Preserve the tax already recorded on an issued invoice.

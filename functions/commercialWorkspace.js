@@ -406,7 +406,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           },
         };
       else if (action === 'get_invoice_allocation' || action === 'get_allocation_policy')
-        output = await allocationPolicyRead({ action, data, read });
+        output = await allocationPolicyRead({ action, data, read, now: at });
       else if (action === 'get_item_accounts' || action === 'save_item_account')
         output = await catalogMapping({ action, data, tx, root, db, uid, at });
       else if (action === 'get_appointment_source') {

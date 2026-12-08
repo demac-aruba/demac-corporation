@@ -5,6 +5,7 @@ const { inputLines, paymentInput, catalogCapacity } = require('./appointmentChar
 const { resolveServicePriceSnapshot } = require('./servicePricingAuthority');
 const { defaultAccounts, snapshotAccount } = require('./commercialAccounting');
 const { captureOnIssue } = require('./commercialAllocationSettings');
+const { arubaDate } = require('./commercialSalesTax');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 const MAX_LINE_CENTS = 100_000_000;
@@ -262,7 +263,7 @@ async function planCommercialDocument({ action, data, actorId, now, read, readAp
   identity(actorId);
   const instant = new Date(now);
   const captured = instant.toISOString();
-  const today = new Date(instant.getTime() - 4 * 3600000).toISOString().slice(0, 10);
+  const today = arubaDate(instant);
   const context = { action, data, actorId, now: captured, today, read, readAppointmentForInvoice };
   if (['update_estimate', 'approve_estimate', 'convert_estimate'].includes(action)) return estimateTransition(context);
   if (action === 'record_invoice_payment') return recordInvoicePayment(context);

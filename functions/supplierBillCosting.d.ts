@@ -21,11 +21,12 @@ export type BillLine = {
     market?: MarketReference;
 };
 export type BillDraft = {
-    version: 1;
+    version: 1 | 2;
     supplier: string;
     invoiceNumber: string;
     origin: string;
     currency: Currency;
+    salesTaxAsOf?: string;
     generalImport: string;
     wire: string;
     lines: BillLine[];
@@ -33,7 +34,7 @@ export type BillDraft = {
 export declare const MAX_LINES = 100;
 export declare const sellable: (use: ItemUse) => use is "product" | "material";
 export declare const blankLine: () => BillLine;
-export declare const blankBill: () => BillDraft;
+export declare const blankBill: (salesTaxAsOf?: string) => BillDraft;
 export declare function amount(cents: bigint): string;
 export declare function percentOf(part: bigint, total: bigint): bigint | null;
 export declare function compareMarket(price: bigint, market?: MarketReference): {
@@ -54,7 +55,7 @@ export declare function purchaseCost(bill: BillDraft, line: BillLine): {
     supplierTotal: bigint;
     landedTotal: bigint;
 };
-export declare function saleQuote(landed: bigint, line: BillLine, priceMode?: PriceMode): {
+export declare function saleQuote(landed: bigint, line: BillLine, priceMode?: PriceMode, bill?: BillDraft): {
     recommended: bigint;
     allocation: null;
 } | {
@@ -136,6 +137,7 @@ export declare function summarizeBill(bill: BillDraft, projectedLines?: Readonly
     };
     finalCount: number;
     suggestedCount: number;
+    salesTaxBps: number;
     pendingLines: number[];
     internalCount: number;
 };

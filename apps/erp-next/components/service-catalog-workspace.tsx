@@ -440,7 +440,7 @@ export function ServiceCatalogWorkspace() {
               </section>
 
               {canApprove && policyEditor && policyEditor.owner === principal?.userId && policyEditor.id === (editingId ?? draftId) && <section className={styles.formSection}>
-                <header><strong>Distribución y precio por artículo</strong><span>Los porcentajes se aplican al importe de venta de cada línea. Para un insumo de uso interno, registra el gasto o consumo correspondiente.</span></header>
+                <header><strong>Distribución y precio por artículo</strong><span>Define marketing, ganancia y operaciones para este producto o servicio. Para un insumo de uso interno, registra el gasto o consumo correspondiente.</span></header>
                 {policyEditor.status === 'loading' ? <p role="status">Consultando la regla de este artículo…</p>
                   : policyEditor.status === 'error' ? <div className={styles.notice} role="alert">{policyEditor.error} El guardado básico conserva la distribución vigente.
                     <button className={styles.button} onClick={() => preparePolicy(policyEditor.id, true)}>Volver a consultar</button></div>
