@@ -1,0 +1,154 @@
+name: Verify and release dated Van schedules
+on:
+  push:
+    branches: [audit/van-weekly-schedule, release/van-weekly-schedule]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [processCustomerAgentInbound, processCustomerAgentReactivation, sendDailyTechnicianSchedules, queueAppointmentConfirmation, notifyBookingReferenceUpdate, projectAuthority, workOrderApplication, rules, officeBookingAuthority]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate publication, source scope and Rules controls
+        run: node --test scripts/internal-van-blocks-release.test.cjs scripts/appointment-finance-source-update.test.cjs scripts/weekly-rules.test.cjs scripts/weekly-release.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Test the exact live package with only the reviewed changes
+        run: |
+          if [ "${{ matrix.target }}" = rules ]; then
+            node scripts/weekly-rules.cjs audit
+          else
+            node scripts/weekly-release.cjs audit "${{ matrix.target }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-audit-${{ matrix.target }}
+          path: ${{ runner.temp }}/weekly-audit/*.json
+          if-no-files-found: error
+          retention-days: 90
+  readers:
+    needs: audit
+    if: github.ref == 'refs/heads/release/van-weekly-schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: [processCustomerAgentInbound, processCustomerAgentReactivation, sendDailyTechnicianSchedules, queueAppointmentConfirmation, notifyBookingReferenceUpdate, projectAuthority, workOrderApplication]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate publication, source scope and Rules controls
+        run: node --test scripts/internal-van-blocks-release.test.cjs scripts/appointment-finance-source-update.test.cjs scripts/weekly-rules.test.cjs scripts/weekly-release.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-audit-${{ matrix.target }}
+          path: ${{ runner.temp }}/prior-audit
+      - name: Publish verified source only and verify the active revision
+        run: node scripts/weekly-release.cjs publish ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-publication-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-publish/*.json
+          if-no-files-found: error
+          retention-days: 90
+  protect:
+    needs: readers
+    if: github.ref == 'refs/heads/release/van-weekly-schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate publication, source scope and Rules controls
+        run: node --test scripts/internal-van-blocks-release.test.cjs scripts/appointment-finance-source-update.test.cjs scripts/weekly-rules.test.cjs scripts/weekly-release.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-audit-rules
+          path: ${{ runner.temp }}/prior-audit
+      - name: Guard weekly rules against direct writes from older clients
+        run: |
+          node scripts/weekly-rules.cjs publish
+          node scripts/weekly-rules.cjs verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-publication-rules-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-publish/*.json
+          if-no-files-found: error
+          retention-days: 90
+  office:
+    needs: protect
+    if: github.ref == 'refs/heads/release/van-weekly-schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate publication, source scope and Rules controls
+        run: node --test scripts/internal-van-blocks-release.test.cjs scripts/appointment-finance-source-update.test.cjs scripts/weekly-rules.test.cjs scripts/weekly-release.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-audit-officeBookingAuthority
+          path: ${{ runner.temp }}/prior-audit
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-audit-rules
+          path: ${{ runner.temp }}/prior-audit
+      - run: node scripts/weekly-rules.cjs verify
+      - name: Publish verified source only and verify the active revision
+        run: node scripts/weekly-release.cjs publish officeBookingAuthority
+      - run: node scripts/weekly-rules.cjs verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-publication-officeBookingAuthority-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weekly-publish/*.json
+          if-no-files-found: error
+          retention-days: 90
