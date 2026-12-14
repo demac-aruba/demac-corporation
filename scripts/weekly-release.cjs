@@ -16,7 +16,7 @@ const target = (additional, tests, archived = []) => {
     tests:[...updatedTests,...archived.map(f=>f+'.test.js')],updatedTests};
 };
 const technician = target(['technicianScheduleAvailability'],['technicianScheduleAvailability']);
-const customer = target(['bookingAuthoritySchedulingProvider'],[],['bookingAuthoritySchedulingProvider','bookingCapacityAvailability','demacCustomerAgentTools']);
+const customer = target(['bookingAuthoritySchedulingProvider'],['bookingAuthoritySchedulingProvider'],['bookingCapacityAvailability','demacCustomerAgentTools']);
 const targets = {
   processCustomerAgentInbound:customer,
   processCustomerAgentReactivation:customer,
@@ -69,6 +69,8 @@ function prepareSource(root, baseline, candidate, files, name, base=BASE, produc
   const before=manifest(baseline), reverse=[];
   for(const file of files) {
     const src='functions/'+file, dest=path.join(candidate,file);
+    if (file==='bookingAuthoritySchedulingProvider.js' && name.startsWith('processCustomerAgent') && base===BASE)
+      assert.equal(git('hash-object',dest).trim(),'fc69cc7d53d6b2cf18d6514d17a605f8b2b959fa');
     const patch=(back=false,level=3)=>git('diff','--no-ext-diff','-U'+level,...(back?[product,base]:[base,product]),'--',src);
     assert.ok(patch(),'No approved edits for '+file);
     if(file==='vanRosterHistory.js' && !before[file]) {
@@ -103,6 +105,19 @@ if(require.main===module) {
   const [mode,name]=process.argv.slice(2);
   assert.ok(['audit','publish'].includes(mode) && Object.hasOwn(targets,name));
   const publish=mode==='publish';
+  // The customer archive ships v16 with an obsolete v15 test. Use its
+  // original v16 suite plus both new date-race tests in a validation copy only.
+  if (name.startsWith('processCustomerAgent')) {
+    const ref='8dbf5cb03e5ad39833f7ae6791a5e9ccdf796f1d';
+    const file='functions/bookingAuthoritySchedulingProvider.test.js';
+    const suite=git('show',ref+':'+file);
+    const tests=git('show',PRODUCT+':'+file);
+    const prior=git('show',BASE+':'+file);
+    assert.ok(tests.startsWith(prior));
+    assert.match(suite,/provider exposes canonical provider v16/);
+    assert.equal(git('rev-parse',ref+':functions/bookingAuthoritySchedulingProvider.js').trim(),'fc69cc7d53d6b2cf18d6514d17a605f8b2b959fa');
+    fs.writeFileSync(file,suite+tests.slice(prior.length));
+  }
   const plan={
     branches:publish?[RELEASE]:['audit/van-weekly-schedule',RELEASE],
     isPublish:()=>publish,exactRefs:branch=>[branch],verifyProduct:()=>verifyProduct(publish),
