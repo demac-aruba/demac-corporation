@@ -1,9 +1,9 @@
 import { commercialRequest } from '@/lib/commercial-workspace';
 import type { DocumentRead } from './documents-detail';
-import { discountTotal, documentLabel, methodLabel, money, saleQuantity, saleRate, type SourceReceipt } from './documents-types';
+import { adjustmentLabel, discountTotal, documentLabel, methodLabel, money, saleQuantity, saleRate, type SourceReceipt } from './documents-types';
 
 // Build the customer copy from selected persisted fields, without account classifications.
-export async function printCommercialDocument(id: string) {
+export async function printCommercialDocument(id: string, adjustmentId?: string) {
   const popup = window.open('', '_blank');
   if (!popup) throw Error('Permite abrir la vista de impresión en esta pestaña.');
   popup.opener = null;
@@ -24,6 +24,17 @@ export async function printCommercialDocument(id: string) {
       cursor = page.nextCursor;
     }
     const estimate = source.type === 'estimate';
+    const adjustment = source.adjustments?.find(event => event.id === adjustmentId);
+    if (adjustmentId && !adjustment) throw Error('El comprobante no pertenece a esta factura.');
+    const credited = source.creditedCents ?? 0, refunded = source.refundedCents ?? 0;
+    const due = source.refundDueCents ?? 0;
+    if (source.adjustments && (
+      source.adjustments.some(event => event.invoiceId !== id || !Number.isSafeInteger(event.amountCents) ||
+        event.amountCents <= 0 || (event.type === 'credit_note' &&
+          event.lines?.reduce((n, item) => n + item.amountCents, 0) !== event.amountCents)) ||
+      source.adjustments.reduce((n, item) => n + (item.type === 'credit_note' ? item.amountCents : 0), 0) !== credited ||
+      source.adjustments.reduce((n, item) => n + (item.type === 'refund' ? item.amountCents : 0), 0) !== refunded
+    )) throw Error('Revisa los ajustes antes de imprimir.');
     const summaryRequired = !estimate || source.status === 'approved' || source.status === 'converted';
     if (
       (summaryRequired || receipts.length > 0 || fresh.paymentSummary) &&
@@ -31,7 +42,7 @@ export async function printCommercialDocument(id: string) {
         new Set(receipts.map((r) => r.id)).size !== receipts.length ||
         receipts.filter((r) => r.status === 'recorded').reduce((sum, r) => sum + r.amountCents, 0) !==
           fresh.paymentSummary.receivedCents ||
-        fresh.paymentSummary.balanceCents !== source.totalCents - fresh.paymentSummary.receivedCents)
+        fresh.paymentSummary.balanceCents - due !== source.totalCents - credited - fresh.paymentSummary.receivedCents + refunded)
     ) {
       throw Error('Los pagos requieren conciliación. Actualiza el documento antes de imprimir.');
     }
@@ -66,6 +77,36 @@ export async function printCommercialDocument(id: string) {
       return el;
     }
     add('strong', 'DEMAC Professional Cooling Solutions V.B.A.');
+    if (adjustment) {
+      doc.title = 'DEMAC ' + adjustment.number;
+      add('h1', adjustmentLabel(adjustment) + ' ' + adjustment.number);
+      add('p', 'Factura original ' + source.number + ' · ' + source.date);
+      add('p', 'Fecha del ajuste ' + adjustment.date);
+      add('h2', 'Cliente');
+      add('p', source.customerName);
+      if (source.propertyName) add('p', source.propertyName);
+      if (adjustment.lines) {
+        const rows = doc.createElement('table');
+        doc.body.append(rows);
+        const head = rows.createTHead().insertRow();
+        add('th', 'Concepto', head);
+        add('th', 'Importe acreditado', head);
+        const body = rows.createTBody();
+        for (const item of adjustment.lines) {
+          const original = source.lines.find(line => line.id === item.lineId);
+          if (!original) throw Error('Revisa las líneas de la nota de crédito.');
+          const row = body.insertRow();
+          add('td', [original.label, original.description].filter(Boolean).join(' · '), row);
+          add('td', money(item.amountCents), row);
+        }
+      }
+      if (adjustment.method) add('p', methodLabel[adjustment.method]);
+      add('strong', (adjustment.type === 'credit_note' ? 'Total acreditado ' : 'Total reembolsado ') +
+        money(adjustment.amountCents));
+      popup.focus();
+      popup.print();
+      return;
+    }
     add('h1', documentLabel[source.type] + ' ' + source.number);
     add('p', 'Fecha de emisión: ' + source.date);
     if (source.dueDate)
@@ -94,10 +135,21 @@ export async function printCommercialDocument(id: string) {
     add('strong', 'Total ' + money(source.totalCents));
     if (fresh.paymentSummary) {
       const { receivedCents, balanceCents } = fresh.paymentSummary;
+      if (credited) {
+        add('p', 'Notas de crédito −' + money(credited));
+        add('strong', 'Venta neta ' + money(source.totalCents - credited));
+      }
       add('p', (estimate ? 'Anticipos ' : 'Recibido ') + money(receivedCents));
+      if (refunded) add('p', 'Reembolsado ' + money(refunded));
+      if (due) add('p', 'Por devolver ' + money(due));
       if (estimate && source.status === 'converted')
         add('p', 'Consulta el saldo actual en la factura ' + source.invoiceId + '.');
       else add('p', (balanceCents < 0 ? 'Crédito ' : 'Saldo ') + money(Math.abs(balanceCents)));
+      if (source.adjustments?.length) {
+        add('h2', 'Ajustes');
+        for (const item of source.adjustments)
+          add('p', [adjustmentLabel(item), item.number, item.date, money(item.amountCents)].join(' · '));
+      }
       if (receipts.length) add('h2', estimate ? 'Anticipos registrados' : 'Pagos');
       for (const receipt of receipts)
         add(

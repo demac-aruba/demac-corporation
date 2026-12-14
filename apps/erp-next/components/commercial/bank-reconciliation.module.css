@@ -1,0 +1,72 @@
+.manual {
+  display: grid;
+  gap: 0.7rem;
+  width: min(640px, 78vw);
+  overflow-wrap: anywhere;
+}
+.choices {
+  max-height: 15rem;
+  overflow-y: auto;
+}
+.choices label,
+label.toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.35rem;
+}
+.choices label input[type="checkbox"],
+label.toggle input[type="checkbox"] {
+  width: auto;
+}
+.exclusion {
+  min-width: 10rem;
+  display: grid;
+  gap: 0.4rem;
+}
+.period {
+  white-space: nowrap;
+}
+.rows td {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .rows,
+  .rows tbody,
+  .rows tr,
+  .rows td {
+    display: block;
+  }
+  .rows thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .rows tr {
+    padding-block: 0.6rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .rows tr td {
+    padding: 0.35rem 0;
+    border: none;
+  }
+  .rows td[data-heading] {
+    text-align: start;
+    padding-left: 7rem;
+    position: relative;
+  }
+  .rows td[data-heading]::before {
+    content: attr(data-heading);
+    color: var(--muted);
+    font-size: 0.78rem;
+    position: absolute;
+    left: 0;
+  }
+  .manual,
+  .exclusion {
+    width: 100%;
+    min-width: 0;
+  }
+}

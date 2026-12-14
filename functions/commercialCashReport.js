@@ -1,7 +1,8 @@
 'use strict';
 
 const { FieldPath } = require('firebase-admin/firestore');
-const { invoiceCashAllocation, apportion, discountedLineAmounts } = require('./commercialCashAllocation');
+const { netAllocation } = require('./commercialNetAllocation');
+const { apportion, discountedLineAmounts } = require('./commercialCashAllocation');
 const { advanceResolver } = require('./commercialAdvanceLink');
 const { readParams, encodeCursor } = require('./commercialAccountantReport');
 
@@ -95,8 +96,13 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
   const warnings = restatementWarnings(receipts, period);
   const periodReceipts = receipts.filter(r => r.date >= period.from && r.date <= period.to)
     .sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-  const metrics = { invoiceDate: invoice.date, totalCents: invoice.totalCents, receipts, from: period.from, to: period.to };
-  const unclassified = invoiceCashAllocation({ ...metrics, snapshot: null });
+  const metrics = { invoiceLines: invoice.lines, invoiceDate: invoice.date, totalCents: invoice.totalCents, receipts, from: period.from, to: period.to };
+  const adjustments = invoice.adjustments || [];
+  const allocate = (snapshot, from = period.from) => netAllocation({ ...metrics, from, snapshot }, adjustments);
+  const unclassified = allocate(null).allocation;
+  if (unclassified.adjustments?.length) {
+    warnings.push('Hay notas de crédito o reembolsos. Concilia los apartados anteriores con el importe neto.');
+  }
 
   if (invoice.date >= period.from && receipts.some(r => r.status === 'recorded' && r.date < period.from)) {
     warnings.push('La factura incorpora anticipos de un período anterior. Concilia sus apartados iniciales.');
@@ -117,13 +123,14 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
       unclassified.outstandingCents === 0 && unclassified.overpaymentCents === 0) return null;
   let allocation = unclassified;
   let lineRules = [];
-  let matchingPolicy = null;
+  let matchingPolicy = null, boundary;
   if (saved.exists) {
     const lines = new Map(invoice.lines.map(line => [line.id, line]));
     const matches = Array.isArray(policy.lines) && policy.lines.length === lines.size &&
       policy.lines.every(line => line && lines.has(line.lineId) && lines.get(line.lineId).totalCents === line.saleCents &&
         (lines.get(line.lineId).discountCents ?? 0) === (line.discountCents ?? 0));
-    allocation = matches ? invoiceCashAllocation({ ...metrics, snapshot: policy })
+    if (matches) boundary = allocate(policy);
+    allocation = matches ? boundary.allocation
       : { ...unclassified, policyIssue: 'invalid' };
     if (allocation.status === 'complete') {
       matchingPolicy = policy;
@@ -143,23 +150,34 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
     }
   }
   if (replacementPeriodFrom) {
-    const weekly = replacementPeriodFrom === period.from ? allocation : invoiceCashAllocation({ ...metrics, from: replacementPeriodFrom, snapshot: matchingPolicy });
+    const week = replacementPeriodFrom === period.from ? boundary : allocate(matchingPolicy, replacementPeriodFrom);
+    const weekly = week?.allocation;
+    if (matchingPolicy && !weekly?.buckets) {
+      return { id: invoice.id, cumulative: { ...allocation, buckets: null, policyIssue:'credit_margin' }, entries: [] };
+    }
     const entries = [];
     if (matchingPolicy) {
       const rules = new Map(matchingPolicy.lines.map(r => [r.lineId, r]));
       const ids = invoice.lines.map((_, i) => String(i));
       for (const [bucket, field] of Object.entries({equipment:'equipmentCostCents', materials:'materialsCostCents', consumables:'consumablesCostCents'})) {
         const totals = allocation.buckets[bucket];
-        if (!totals.periodCents) continue;
+        if (!totals.throughCents && !totals.beforeCents && !weekly.buckets[bucket].beforeCents) continue;
         // Split the exact bucket cents already assigned by finance. Subtract cumulative
         // apportionments so partial receipts across different closes always add back up.
-        const weights = Object.fromEntries(ids.map(i => [i, rules.get(invoice.lines[i].id)[field]]));
-        const through = apportion(totals.throughCents, weights, ids);
-        const before = apportion(totals.beforeCents, weights, ids);
-        const beforeWeek = apportion(weekly.buckets[bucket].beforeCents, weights, ids);
+        const split = (total, plan) => {
+          const costs = new Map(plan.lines.map(line => [line.lineId, line[field]]));
+          const weights = Object.fromEntries(ids.map(i => [i, costs.get(invoice.lines[i].id)]));
+          return apportion(total, weights, ids);
+        };
+        const through = split(totals.throughCents, boundary.through);
+        const before = split(totals.beforeCents, boundary.before);
+        const beforeWeek = split(weekly.buckets[bucket].beforeCents, week.before);
         for (const [i,line] of invoice.lines.entries()) {
-          const amountCents = through[i] - before[i];
-          if (!amountCents) continue;
+          // Deposits predating issuance enter the physical reconciliation
+          // once on conversion, without increasing the cash statement again.
+          const amountCents = through[i] - (invoice.date >= period.from ? 0 : before[i]);
+          const periodCents = through[i] - beforeWeek[i];
+          if (!amountCents && !periodCents) continue;
           const physicalBucket = {equipment:'equipment',material:'materials',consumable:'consumables'}[line.inventoryUse];
           const physicalItem = line.kind === 'product' && identifier(line.catalogItemId);
           const linked = physicalItem && physicalBucket === bucket;
@@ -167,7 +185,7 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
           const singleCost = ['equipmentCostCents','materialsCostCents','consumablesCostCents'].filter(k => lineRule[k] > 0).length === 1;
           const legacyId = physicalItem && !line.inventoryUse && singleCost ? line.catalogItemId : '';
           entries.push({key:JSON.stringify(['cash',invoice.id,line.id,bucket]), bucket,kind:'cash',amountCents,
-            periodCents:through[i]-beforeWeek[i], legacyId, itemKind:linked?'product':'', itemId:linked?line.catalogItemId:'',
+            periodCents, legacyId, itemKind:linked?'product':'', itemId:linked?line.catalogItemId:'',
             invoiceId:invoice.id,lineId:line.id,description:line.label || line.id});
         }
       }
@@ -283,7 +301,8 @@ async function readCashDistributionReport({ db, root, data, invoicePayments }) {
       const last = docs.at(-1);
       const next = page.size > limit ? encodeCursor(data, stage, time, [invoices ? last.id : last.data().receivedAt, last.id])
         : invoices ? encodeCursor(data, 2, time) : null;
-      return { asOf: time.toDate().toISOString(), rows, unapplied, nextCursor: next ? CURSOR_PREFIX + next : null };
+      return { asOf: time.toDate().toISOString(), rows, unapplied, nextCursor: next ? CURSOR_PREFIX + next : null,
+        ...(!next ? { replenishmentCursor: 'stock-funds-v1:' + encodeCursor(data, 0, time) } : {}) };
     }, readTime ? { readOnly: true, readTime } : { readOnly: true });
   } catch (err) {
     if (readTime && [9, 11].includes(err.code)) {

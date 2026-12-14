@@ -535,7 +535,11 @@ function Expenses({
                       <td>{line.description}{line.purchase && <small>
                         {line.purchase.rollLength
                           ? line.purchase.rollCount + ' × ' + line.purchase.rollLength + ' m = ' + line.purchase.quantity + ' m'
-                          : line.purchase.quantity + ' ' + line.purchase.unit}
+                          : line.purchase.packSize
+                            ? line.purchase.packCount + ' × ' + line.purchase.packSize + ' piezas = ' + line.purchase.quantity + ' piezas'
+                            : line.purchase.quantity + ' ' + line.purchase.unit}
+                        {line.purchase.packLandedCostCents != null && ' · ' + money(line.purchase.packLandedCostCents) + ' por empaque'}
+                        {line.purchase.presentationOf && ' · Otra presentación de la línea ' + line.purchase.presentationOf}
                         {' · '}{money(line.purchase.unitLandedCostCents)} puesto en Aruba por {line.purchase.rollLength ? 'metro' : 'unidad'}
                       </small>}</td>
                       <td className={styles.number}>{money(line.amountCents)}</td>

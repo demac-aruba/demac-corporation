@@ -18,6 +18,8 @@ import {
   type DistributionReport,
   type InvoiceDistribution,
 } from './cash-distribution-model';
+import { lastCompletedStockWeek } from '../../../../functions/commercialReplenishmentSummary.js';
+import { CashCoverage } from './cash-coverage';
 import { DistributionPolicyEditor } from './cash-distribution-policy';
 import styles from './accounting.module.css';
 
@@ -40,6 +42,8 @@ function PeriodComparison({ totals }: { totals: DistributionReport['totals'] }) 
       </thead>
       <tbody>
         {row('Total del período', totals.cash, totals.invoiced, true)}
+        {(totals.credits > 0 || totals.refunds > 0) &&
+          row('Ya descontado · reembolsos / notas de crédito', totals.refunds, totals.credits)}
       </tbody>
       <tbody>
         <tr><th colSpan={3} scope="rowgroup">Distribución por destino</th></tr>
@@ -49,7 +53,7 @@ function PeriodComparison({ totals }: { totals: DistributionReport['totals'] }) 
         {row('Total para reservas', totals.reserved, totals.accruedReserves, true)}
         {row('Queda para operaciones', totals.buckets.operations.periodCents, totals.accruedByDestination.operations, true)}
         {(totals.unallocated !== 0 || totals.unclassifiedAccrual !== 0) &&
-          row('Pendiente de asignar', totals.unallocated, totals.unclassifiedAccrual)}
+          row('Por conciliar', totals.unallocated, totals.unclassifiedAccrual)}
       </tbody>
     </table>
   );
@@ -147,8 +151,7 @@ function OperationsDetail({
       </div>
       {variance.periodCents < 0 && (
         <p className={styles.notice}>
-          En los cobros de este período faltan {money(-variance.periodCents)} para cubrir el objetivo de
-          operaciones.
+          La asignación neta del período está {money(-variance.periodCents)} por debajo del objetivo de operaciones. Revisa las correcciones y los importes por factura.
         </p>
       )}
     </div>
@@ -242,7 +245,9 @@ function printReport(source: HTMLElement, report: DistributionReport) {
     const heading = doc.createElement('h1');
     heading.textContent = 'DEMAC · Distribución de cobros';
     doc.body.append(heading);
-    doc.body.append(source.cloneNode(true));
+    const copy = source.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('[data-interactive]').forEach(node => node.remove());
+    doc.body.append(copy);
     view.focus();
     view.print();
   } catch (error) {
@@ -271,6 +276,7 @@ function InvoiceDetails({
         <dl className={styles.totals}>
           {[
             ['Venta bruta de la factura', row.grossCents],
+            ...(row.netSaleCents == null ? [] : [['Venta neta al cierre', row.netSaleCents] as const]),
             ['Cobrado antes', row.cashBeforeCents],
             ['Efectivo del período', row.cashInPeriodCents],
             ['Cobrado hasta el cierre', row.cashThroughCents],
@@ -282,6 +288,9 @@ function InvoiceDetails({
             </div>
           ))}
         </dl>
+        {row.adjustments?.map(event => <p key={event.number}>
+          {event.date} · {event.type === 'credit_note' ? 'Nota de crédito' : 'Reembolso'} · {event.number} · {money(event.amountCents)}
+        </p>)}
         {row.overpaymentCents > 0 && (
           <p className={styles.notice}>
             Excedente cobrado al cierre · {money(row.overpaymentCents)}. Requiere conciliación.
@@ -299,6 +308,8 @@ function InvoiceDetails({
         )}
         {row.buckets ? (
           <DestinationTable buckets={row.buckets} allocated={row.allocatedCashInPeriodCents} />
+        ) : row.policyIssue === 'credit_margin' ? (
+          <p className={styles.error}>El crédito deja la venta sin cobertura para impuestos y reposición. Finanzas debe conciliar el faltante antes de distribuir.</p>
         ) : policyMismatch ? (
           <p className={styles.error}>
             La versión o los importes de la clasificación guardada requieren conciliación antes de calcular el
@@ -317,7 +328,10 @@ function InvoiceDetails({
             includesResidualRules={row.operationsBreakdown.legacyLineCount > 0}
           />
         )}
-        {row.buckets && row.lineRules && row.lineRules.length > 0 && <LineRules lines={row.lineRules} />}
+        {row.buckets && row.lineRules && row.lineRules.length > 0 && <>
+          {row.netSaleCents !== undefined && <p className={styles.hint}>Estas reglas corresponden a la factura original. Los totales por destino ya incluyen los ajustes al cierre.</p>}
+          <LineRules lines={row.lineRules} />
+        </>}
         {row.receipts.length > 0 && (
           <div className={styles.scroll}>
             <table className={styles.table}>
@@ -392,7 +406,7 @@ function DistributionWorkspace() {
     setBusy(true);
     try {
       let cursor: string | null = null,
-        asOf = '';
+        asOf = '', replenishmentCursor: string | undefined;
       const rows: InvoiceDistribution[] = [],
         unapplied: DistributionPage['unapplied'] = [];
       const cursors = new Set<string>();
@@ -420,13 +434,14 @@ function DistributionWorkspace() {
         rows.push(...page.rows);
         unapplied.push(...page.unapplied);
         cursor = page.nextCursor;
+        if (!cursor) replenishmentCursor = page.replenishmentCursor;
         if (cursor !== null && (typeof cursor !== 'string' || !cursor || cursors.has(cursor)))
           throw Error('No se pudo verificar la siguiente página del reporte.');
         if (cursor) cursors.add(cursor);
       } while (cursor);
       const totals = summarizeDistribution(rows, unapplied);
       rows.sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
-      setReport({ from, to, rows, unapplied, asOf, totals });
+      setReport({ from, to, rows, unapplied, asOf, totals, replenishmentCursor });
     } catch (e) {
       if (generation.current === id) setError(errorText(e));
     } finally {
@@ -483,6 +498,11 @@ function DistributionWorkspace() {
               />
             </label>
             <button className={styles.primary}>Generar reporte</button>
+            <button type="button" onClick={() => {
+              setPeriod(lastCompletedStockWeek());
+              setReport(null);
+              setEditId('');
+            }}>Semana anterior con domingo</button>
           </div>
         </fieldset>
       </form>
@@ -519,22 +539,28 @@ function DistributionWorkspace() {
                 <h2>
                   {formatArubaDateKey(report.from, { year: 'numeric' })} al {formatArubaDateKey(report.to, { year: 'numeric' })}
                 </h2>
-                <p>Cash incluye el dinero recibido en estas fechas. Accrued incluye las ventas facturadas en estas fechas.</p>
+                <p>Cash muestra cobros menos reembolsos. Accrued muestra ventas menos notas de crédito. Cada movimiento se incluye en su propia fecha.</p>
               </div>
             </header>
             <PeriodComparison totals={report.totals} />
+            {report.totals.dueToCustomers > 0 && (
+              <p className={styles.notice}>Saldo a favor de clientes al cierre · {money(report.totals.dueToCustomers)}. Exclúyelo del dinero disponible.</p>
+            )}
             <p className={styles.hint}>
-              Usa Cash para las transferencias. Descuenta los importes que ya transferiste por este período.
+              Antes de transferir, concilia los apartados previos, el saldo del banco y las salidas físicas de inventario.
             </p>
             {(report.totals.unallocated !== 0 || report.totals.unclassifiedAccrual !== 0) && (
-              <p className={styles.notice}>Los importes pendientes de asignar requieren conciliación.</p>
+              <p className={styles.notice}>Revisa los importes sin asignar y los cambios del saldo a favor de clientes.</p>
             )}
             {report.rows.some((row) => row.reconciliationWarnings?.length) && (
               <p className={styles.notice}>Hay movimientos por conciliar. Revisa el detalle interno antes de transferir.</p>
             )}
             {report.totals.buckets.operations.periodCents < 0 && (
-              <p className={styles.error}>Los apartados superan el efectivo asignado. Hay un déficit en operaciones.</p>
+              report.totals.credits > 0
+                ? <p className={styles.notice}>El movimiento neto de operaciones es negativo. Revisa las notas de crédito y los apartados de períodos anteriores.</p>
+                : <p className={styles.error}>Los apartados superan el efectivo asignado. Hay un déficit en operaciones.</p>
             )}
+            <CashCoverage key={report.asOf} report={report} uid={principal.userId}/>
           </div>
           {report.totals.priorAdvances.total > 0 && (
             <details className={styles.distributionInvoice}>

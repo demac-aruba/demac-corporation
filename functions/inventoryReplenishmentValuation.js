@@ -65,6 +65,42 @@ function rollMillis(stock, locationId) {
   return (stock?.rolls || []).reduce((sum, roll) =>
     sum + (roll.locationId === locationId ? Math.round(roll.remaining * 1000) : 0), 0);
 }
+// Pricing uses a whole-cent reference per piece. Replenishment uses the
+// supplier's exact ratio. Persist only the position within a rounding cycle,
+// never an alternative stock balance. A matching rate resumes its cycle even
+// after another receipt, while each new event cites the current receipt.
+async function planPieceCost({ tx, cost, m, batchRef, writes, defaultBucket }) {
+  const { packSize, packLandedCostCents } = cost;
+  const valid = Number.isSafeInteger(packSize) && packSize >= 2 && packSize <= 100000 &&
+    Number.isSafeInteger(packLandedCostCents) && packLandedCostCents > 0 &&
+    Number.isSafeInteger(m.quantity) && m.quantity > 0 &&
+    cost.itemId === m.itemId && cost.itemKind === m.itemKind && cost.bucket === defaultBucket &&
+    cost.type === "supplier_receipt" && cost.sourceExpenseId && cost.sourceLineId && cost.movementId &&
+    cost.unitCostCents === scaled(packLandedCostCents, 1, packSize);
+  if (!valid) return null;
+  const evidence = { packSize, packLandedCostCents, receiptMovementId:cost.movementId, offset:0 };
+  const divisible = packLandedCostCents % packSize === 0;
+  let ref;
+  if (!divisible) {
+    const key = [m.itemKind,m.itemId,packSize,packLandedCostCents];
+    ref = batchRef("pack-" + createHash("sha256").update(JSON.stringify(key)).digest("hex"));
+    const progress = (await tx.get(ref)).data();
+    if (progress) {
+      if (progress.itemKind !== m.itemKind || progress.itemId !== m.itemId ||
+          progress.packSize !== packSize || progress.packLandedCostCents !== packLandedCostCents ||
+          !Number.isSafeInteger(progress.offset) || progress.offset < 0 || progress.offset >= packSize) return null;
+      evidence.offset = progress.offset;
+    }
+  }
+  const divisor = BigInt(packSize);
+  const at = n => (2n * BigInt(packLandedCostCents) * n + divisor) / (2n * divisor);
+  const first = BigInt(evidence.offset), end = first + BigInt(m.quantity);
+  const amountCents = Number(at(end) - at(first));
+  if (!Number.isSafeInteger(amountCents)) return null;
+  if (ref) writes.push([ref, { ...evidence, itemKind:m.itemKind, itemId:m.itemId,
+    offset:Number(end % divisor), lastMovementId:m.id }]);
+  return { amountCents, evidence };
+}
 // All reads precede any writes. Callers may prepare every line of a transfer before applying its plans.
 async function planPhysicalValuation({ db, tx, movement: m, stock, beforeOnHand, inventoryUse, pickupMovementId }) {
   if (!m.quantity) return [];
@@ -87,6 +123,7 @@ async function planPhysicalValuation({ db, tx, movement: m, stock, beforeOnHand,
       sourceLocationId: m.sourceLocationId || "", destinationLocationId: m.destinationLocationId || "",
       transferId: m.transferId || "", saleId: m.saleId || "", workOrderId: m.workOrderId || "",
       direction: sign === 1 ? "issue" : "return",
+      ...(m.billable === false || m.type === "issue_to_work_order" ? { costCents: basis.amountCents } : {}),
       ...(m.saleId ? { matchedPhysicalCents: basis.amountCents, reservationId: m.reservationId || "" } : {}),
       ...(basis.costEvidence ? { costEvidence: basis.costEvidence } : {}),
     };
@@ -140,10 +177,12 @@ async function planPhysicalValuation({ db, tx, movement: m, stock, beforeOnHand,
   let issued;
   if (sourceHub) {
     const cost = await physicalCost(db, tx, m, defaultBucket);
+    const byPack = cost && (Object.hasOwn(cost, "packSize") || Object.hasOwn(cost, "packLandedCostCents"));
+    const pack = byPack ? await planPieceCost({ tx, cost, m, batchRef, writes, defaultBucket }) : null;
     issued = {
       millis, bucket: buckets.has(cost?.bucket) ? cost.bucket : defaultBucket,
-      amountCents: buckets.has(cost?.bucket) ? scaled(cost.unitCostCents, millis, 1000) : null,
-      ...(cost ? { costEvidence: { unitCostCents: Number.isSafeInteger(cost.unitCostCents) ? cost.unitCostCents : null,
+      amountCents: byPack ? pack?.amountCents ?? null : buckets.has(cost?.bucket) ? scaled(cost.unitCostCents, millis, 1000) : null,
+      ...(cost ? { costEvidence: { ...(pack?.evidence || {}), unitCostCents: Number.isSafeInteger(cost.unitCostCents) ? cost.unitCostCents : null,
         sourceExpenseId: cost.sourceExpenseId || "", sourceLineId: cost.sourceLineId || "", policyVersion: cost.policyVersion || null } } : {}),
     };
     addEvent(issued, 1);
@@ -157,7 +196,13 @@ async function planPhysicalValuation({ db, tx, movement: m, stock, beforeOnHand,
     }]);
     // All units in a van may already have been funded. Unknown legacy stock requires reconciliation.
     if (!outgoing && issued.amountCents === null) addEvent(issued, 1);
-    else if (!outgoing && m.saleId) addEvent(issued, 1, 0);
+    else if (!outgoing && (m.saleId || m.billable === false)) addEvent(issued, 1, 0);
+    else if (m.type === "issue_to_work_order") {
+      // An already funded van issue has a consumption cost but no new replenishment event.
+      writes.push([batchRef(m.id), { movementId: m.id, type: m.type, date: arubaDate(new Date(m.occurredAt)),
+        itemKind: m.itemKind, itemId: m.itemId, quantity: m.quantity, sourceLocationId: m.sourceLocationId,
+        workOrderId: m.workOrderId, bucket: issued.bucket, costCents: issued.amountCents, amountCents: 0 }]);
+    }
   }
   if (outgoing) writes.push([batchRef(m.id), issued]);
   return writes;

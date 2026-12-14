@@ -1123,3 +1123,219 @@ test("an inactive operator cannot create a metered transfer via HTTP", async () 
   assert.equal(db.stores.get("inventoryTransfers").size,0);
   assert.equal(balance(db,"WH-MAIN").reserved,0);
 });
+
+test("individual roll lines share a single transfer, allow loose metres and retain independent movement identities", async () => {
+  const {db,api,cable,count,item,issue} = cableFixture(7.5);
+  await count([50,50,100],207.5);
+  const [a,b,c] = (await item()).rolls;
+  const dispatch = {requestId:"multi-ship",sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",rollLineMode:"individual",
+    lines:[{...cable,rollId:a.id,quantity:50},{...cable,quantity:2.5},{...cable,rollId:b.id,quantity:50},
+      {...cable,rollId:c.id,quantity:100}]};
+  const create = patch => api.createTransfer({...dispatch,...patch},actor);
+  await assert.rejects(create({lines:[dispatch.lines[0],dispatch.lines[0]]}),{code:"invalid_request"});
+  await assert.rejects(create({lines:[dispatch.lines[0],{...dispatch.lines[3],quantity:90}]}),{code:"invalid_request"});
+  await assert.rejects(create({lines:[dispatch.lines[0],{...cable,quantity:8}]}),{code:"insufficient_stock"});
+  assert.equal(stock(db).reserved,0);
+  const cancel = await create({requestId:"cancel-multi"});
+  assert.equal(stock(db).reserved,202.5);
+  await api.cancelTransfer({requestId:"cancel-pack",transferId:cancel.transfer.id},actor);
+  assert.equal(stock(db).reserved,0);
+  assert.ok((await item()).rolls.every(r => !r.reservationId));
+  const {transfer} = await create();
+  assert.equal((await create()).replayed,true);
+  await assert.rejects(create({lines:dispatch.lines.slice(0,-1)}),{code:"idempotency_conflict"});
+  await assert.rejects(create({assignedPickupName:"Otra persona"}),{code:"idempotency_conflict"});
+  assert.equal(new Set(transfer.lines.map(l => l.lineId)).size,4);
+  const leg = {requestId:"multi-leg",transferId:transfer.id,
+    lines:transfer.lines.map(l => ({lineId:l.lineId,quantity:l.requestedQuantity}))};
+  await assert.rejects(api.pickupTransfer({...leg,lines:undefined},actor),{code:"invalid_request"});
+  await assert.rejects(api.pickupTransfer({...leg,lines:leg.lines.slice(1)},actor),{code:"invalid_request"});
+  await api.pickupTransfer(leg,actor);
+  assert.equal((await api.pickupTransfer(leg,actor)).replayed,true);
+  assert.equal(stock(db).onHand,5);
+  assert.equal(stock(db).inTransitRollCount,3);
+  assert.equal((await item()).inTransit,202.5);
+  assert.equal((await item()).companyOnHand,207.5);
+  await assert.rejects(api.receiveTransfer({...leg,lines:[{...leg.lines[0],quantity:10},...leg.lines.slice(1)]},actor),
+    {code:"invalid_request"});
+  await api.receiveTransfer(leg,actor);
+  assert.equal((await api.receiveTransfer(leg,actor)).replayed,true);
+  assert.equal(stock(db).inTransitRollCount,0);
+  assert.equal(stock(db).balances["VAN-1"].onHand,202.5);
+  assert.deepEqual((await item()).rolls.map(r=>r.id),[a.id,b.id,c.id]);
+  assert.equal((await issue(a.id,10,"cut-after-multi")).movement.rollRemaining,40);
+  assert.deepEqual((await item()).rolls.map(r=>r.remaining),[40,50,100]);
+});
+
+function incidentApi(db, enabled = true) {
+  const api = createInventoryApi({ db, commercialEnabled: enabled, verifyIdToken: async () => ({uid:actor.uid}) });
+  const send = (data, actorOverride = actor) => api.execute({action:"record_inventory_incident", data, actor:actorOverride});
+  const lookup = data => api.execute({action:"lookup_inventory_reference", data, actor});
+  return { api, send, lookup };
+}
+const privateStockLedger = "commercialWorkspaces/DEMAC/stockReplenishmentEvents";
+const saleTrace = {
+  itemId:"prod-12k", itemKind:"product", locationId:"WH-MAIN", requestId:"incident-test-001",
+  quantity:1, expectedOnHand:3, reason:"Daño físico verificado", type:"stock_damage",
+};
+
+test("nonbillable incidents check current permissions, expected balances, reasons, units, and exact replay", async () => {
+  const seed = productSeed(3, 0);
+  seed.commercialProductStock["prod-12k"].balances["WH-MAIN"].reserved = 2;
+  const db = makeDb(seed);
+  const { send } = incidentApi(db);
+  await assert.rejects(incidentApi(db,false).send(saleTrace),{code:"permission_denied"});
+  await assert.rejects(send(saleTrace,{...actor, role:"admin"}),{code:"permission_denied"});
+  await assert.rejects(send({...saleTrace,expectedOnHand:4}),{code:"stock_changed"});
+  await assert.rejects(send({...saleTrace,quantity:2}),{code:"insufficient_stock"});
+  await assert.rejects(send({...saleTrace,reason:"  "}),{code:"invalid_request"});
+  await assert.rejects(send({...saleTrace,quantity:0.1}),{code:"invalid_request"});
+  assert.equal(db.stores.get("inventoryMovements").size,0);
+  const {movement} = await send(saleTrace);
+  assert.equal(movement.billable,false);
+  assert.equal(movement.previousOnHand,3);
+  assert.equal(movement.resultingOnHand,2);
+  assert.equal(movement.performedById,actor.uid);
+  assert.equal((await send(saleTrace)).replayed,true);
+  await assert.rejects(send({...saleTrace,type:"stock_waste"}),{code:"idempotency_conflict"});
+  await db.collection("users").doc(actor.uid).set({active:false,role:actor.role});
+  await assert.rejects(send(saleTrace),{code:"permission_denied"});
+  assert.equal(db.stores.get("inventoryMovements").size,1);
+  assert.equal(db.stores.get(privateStockLedger).get(movement.id).costCents,null);
+  assert.equal(balance(db,WAREHOUSE_LOCATION_ID).onHand,2);
+});
+
+test("audited count rejects changed payload and unexplained correction", async () => {
+  const db = makeDb(productSeed(3,0));
+  const { api } = incidentApi(db);
+  const input = { requestId:"verified-count-001",itemKind:"product",itemId:"prod-12k",locationId:"WH-MAIN",
+    expectedOnHand:3,onHand:4,minimum:0,target:0 };
+  await assert.rejects(api.updateLocationInventoryState(input,actor), {code:"invalid_request"});
+  const changed = {...input,reason:"Conteo de control con almacén"};
+  const event = (await api.updateLocationInventoryState(changed,actor)).movement;
+  assert.equal(event.reason,changed.reason);
+  assert.equal((await api.updateLocationInventoryState(changed,actor)).replayed,true);
+  await assert.rejects(api.updateLocationInventoryState({...changed,reason:"Otra razón"},actor),{code:"idempotency_conflict"});
+  await assert.rejects(api.updateLocationInventoryState({...changed,expectedOnHand:4},actor),{code:"idempotency_conflict"});
+});
+
+test("waste is an independent cut, never part of the 8 m customer delivery and never from reserved stock", async () => {
+  const { db, count, item, ship, move } = cableFixture();
+  await count([50],50);
+  const rollId = (await item()).rolls[0].id;
+  await move(rollId,50,"hold-test");
+  const { send } = incidentApi(db);
+  const waste = {...saleTrace,type:"stock_waste",rollId,quantity:2,expectedOnHand:50,reason:"Recorte de cable"};
+  await assert.rejects(send(waste),{code:"insufficient_stock"});
+  const transfer = [...db.stores.get("inventoryTransfers").values()][0];
+  const cancel = apiFor(db);
+  await cancel.cancelTransfer({requestId:"release-test",transferId:transfer.id}, actor);
+  await ship(rollId,50,"cable-on-van");
+  const sku = saleTrace.itemId;
+  const stock = db.stores.get("commercialProductStock").get(sku);
+  stock.balances["VAN-1"].onHand = stock.onHand = stock.rolls[0].remaining = 42;
+  await db.collection("commercialWorkspaces/DEMAC/stockReplacementCosts").doc("product-"+sku).set({unitCostCents:500,bucket:"materials"});
+  await db.collection("inventoryMovements").doc("demo-delivery").set({
+    type:"commercial_reservation_committed", id:"demo-delivery", itemKind:"product", itemId:sku, rollId,
+    sourceLocationId:"VAN-1", quantity:8, saleId:"INV-DEMO", occurredAt:"2026-12-14T14:00:00Z",
+  });
+  const cut = {...waste,locationId:"VAN-1",originalMovementId:"demo-delivery",expectedOnHand:42};
+  await assert.rejects(send({...cut,rollId:"wrong-roll"}),{code:"invalid_request"});
+  const {movement} = await send(cut);
+  assert.equal(movement.rollRemaining,40);
+  assert.equal((await send(cut)).replayed,true);
+  assert.equal((await item()).balances["VAN-1"].onHand,40);
+  const cost = db.stores.get(privateStockLedger).get(movement.id);
+  assert.deepEqual([cost.costCents,cost.amountCents],[1000,1000]);
+  assert.equal(movement.originalSaleId,"INV-DEMO");
+  assert.equal(db.stores.get("inventoryMovements").get("demo-delivery").quantity,8);
+});
+
+test("van losses preserve the dispatch cost without a second funding need", async () => {
+  const seed = productSeed(3,0);
+  const prefix = "commercialWorkspaces/DEMAC/";
+  seed[prefix+"stockReplacementCosts"] = {"product-prod-12k":{bucket:"equipment",unitCostCents:8950}};
+  const db = makeDb(seed);
+  const { api,send } = incidentApi(db);
+  const {transfer} = await api.createTransfer({requestId:"ship-van-001",sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",
+    lines:[{itemKind:"product",itemId:"prod-12k",quantity:2}]},actor);
+  await api.pickupTransfer({requestId:"ship-van-002",transferId:transfer.id},actor);
+  await api.receiveTransfer({requestId:"ship-van-003",transferId:transfer.id},actor);
+  const loss = await send({...saleTrace,type:"stock_loss",locationId:"VAN-1",expectedOnHand:2});
+  const ledger = db.stores.get(privateStockLedger);
+  assert.equal(ledger.get(loss.movement.id).costCents,8950);
+  assert.equal(ledger.get(loss.movement.id).amountCents,0);
+  const use = await api.issueToWorkOrder({requestId:"van-job-001",itemKind:"product",itemId:"prod-12k",locationId:"VAN-1",workOrderId:"WO-1",quantity:1},actor);
+  assert.equal(db.stores.get(prefix+"stockTransferValues").get(use.movement.id).costCents,8950);
+  assert.equal(ledger.size,2);
+  assert.equal([...ledger.values()].reduce((n,row) => n+row.amountCents,0),17900);
+});
+
+function traceableDelivery(quantity = 1, total = 10000) {
+  const seed = productSeed(3,0);
+  const original = {itemId:saleTrace.itemId,itemKind:"product",itemName:"Equipment",quantity,occurredAt:"2026-12-10T10:00:00Z"};
+  seed.inventoryMovements = {
+    receipt: {...original,id:"receipt",type:"supplier_purchase_receipt",expenseId:"BILL-001"},
+    delivery: {...original,id:"delivery",type:"commercial_reservation_committed",saleId:"INV-001",occurredAt:"2026-12-12T10:00:00Z"},
+  };
+  seed[privateStockLedger] = {delivery:{...original,type:"commercial_reservation_committed",movementId:"delivery",saleId:"INV-001",matchedPhysicalCents:total,bucket:"equipment"}};
+  return makeDb(seed);
+}
+test("equipment receipt, documented warranty, delivery and inspected return preserve the same serial", async () => {
+  const db = traceableDelivery();
+  const {send,lookup} = incidentApi(db);
+  const registration = {...saleTrace,serial:"ABC-001",type:"serial_registration",reason:"Factura proveedor verificada",
+    originalMovementId:"receipt",warrantyUntil:"2027-12-10"};
+  await assert.rejects(send({...registration,warrantyUntil:"2027-02-29"}), {code:"invalid_request"});
+  await send(registration);
+  await assert.rejects(send({...registration,requestId:"another-receipt"}), {code:"serial_conflict"});
+  const delivered = {...registration,serial:"abc-001",requestId:"serial-demo-delivery",originalMovementId:"delivery",warrantyUntil:"2028-12-12"};
+  await send(delivered);
+  assert.equal((await lookup({movementId:"delivery"})).movement.registeredSerials,1);
+  const traced = (await lookup({itemId:registration.itemId,serial:registration.serial})).serial;
+  assert.deepEqual([traced.status,traced.saleId,traced.receiptId,traced.supplierWarrantyUntil,traced.warrantyUntil],
+    ["delivered","INV-001","receipt","2027-12-10","2028-12-12"]);
+  assert.equal(balance(db,WAREHOUSE_LOCATION_ID).onHand,3);
+  const returned = {...saleTrace,requestId:"return-demo-01",type:"customer_return",originalMovementId:"delivery",inspected:true};
+  await assert.rejects(send(returned),{code:"quantity_conflict"});
+  await assert.rejects(send({...returned,serial:"OTHER"}),{code:"serial_conflict"});
+  const serialReturn = {...returned,serial:registration.serial};
+  await assert.rejects(send({...serialReturn,inspected:false}),{code:"invalid_request"});
+  const saved = await send(serialReturn);
+  assert.equal((await send(serialReturn)).replayed,true);
+  assert.equal((await lookup({itemId:registration.itemId,serial:registration.serial})).serial.status,"returned");
+  assert.equal(db.stores.get(privateStockLedger).get(saved.movement.id).costCents,-10000);
+  assert.equal((await lookup({movementId:"delivery"})).movement.lastReturnId,saved.movement.id);
+  assert.equal((await lookup({movementId:saved.movement.id})).movement.originalMovementId,"delivery");
+  assert.equal(balance(db,WAREHOUSE_LOCATION_ID).onHand,4);
+  assert.doesNotMatch(JSON.stringify(saved),/amountCents|costCents|matchedPhysicalCents/);
+  await assert.rejects(send({...returned,expectedOnHand:4,requestId:"return-demo-02"}),{code:"quantity_conflict"});
+});
+test("returns reverse cumulative historical cost to the cent across separate requests",async()=>{
+  const db = traceableDelivery(3,100);
+  const {send} = incidentApi(db);
+  const costs = [];
+  for (let index=0;index<3;index++) {
+    const row = await send({...saleTrace,expectedOnHand:3+index,requestId:"partial-00"+index,
+      type:"customer_return",originalMovementId:"delivery",inspected:true});
+    costs.push(db.stores.get(privateStockLedger).get(row.movement.id).amountCents);
+  }
+  assert.deepEqual(costs,[-33,-34,-33]);
+  await assert.rejects(send({...saleTrace,expectedOnHand:6,requestId:"over-return",
+    type:"customer_return",originalMovementId:"delivery",inspected:true}),{code:"quantity_conflict"});
+});
+
+test("a return cannot recreate a missing card, convert legacy stock or normalize corrupt reservations", async () => {
+  for(const broken of [null, {productId:saleTrace.itemId,onHand:3}, {version:2,balances:{"LEGACY-UNASSIGNED":{onHand:3}}},
+      {version:2,balances:{"WH-MAIN":{onHand:0,reserved:1}}}]) {
+    const db=traceableDelivery();
+    const store=db.stores.get("commercialProductStock");
+    if (broken) store.set(saleTrace.itemId,broken);
+    else store.delete(saleTrace.itemId);
+    const {send}=incidentApi(db);
+    await assert.rejects(send({...saleTrace,expectedOnHand:0,type:"customer_return",originalMovementId:"delivery",inspected:true}),
+      {code:"stock_changed"});
+    assert.equal(db.stores.get("inventoryMovements").size,2);
+    assert.equal(db.stores.get(privateStockLedger).size,1);
+  }
+});

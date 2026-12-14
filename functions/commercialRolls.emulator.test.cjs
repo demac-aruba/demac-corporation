@@ -217,3 +217,75 @@ test('commercial stock follows two rolls of one SKU to the van, then charges onl
     assert.deepEqual(final.rolls.map(r => r.id), [short.id]);
     await checkCableFunds(5000 + 49999, 5000);
   });
+
+test('one purchase with roll and box sizes, partial receipt, then one competing dispatch per physical roll',
+  { timeout:90000 }, async t => {
+    assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^(127\.0\.0\.1|localhost):\d+$/, 'Local emulator required');
+    const db = new Firestore({ projectId:'demo-packs-' + randomUUID().slice(0,8) });
+    t.after(() => db.terminate());
+    const actor = { uid:'tester', role:'admin', name:'Administrador de prueba' };
+    const today = arubaDate();
+    const workspace = createCommercialWorkspace({ db, getConfig:()=>({enabled:true,startDate:today}) });
+    const inventory = createInventoryApi({ db,verifyIdToken:async()=>({uid:actor.uid}) });
+    const call = (action,data,requestId=randomUUID()) => workspace.execute(actor.uid,{action,data,requestId});
+    const move = (action,data,requestId=randomUUID()) => inventory.execute({ action,actor,data:{...data,requestId} });
+    const stock = async itemId => (await db.doc('commercialProductStock/' + itemId).get()).data();
+    await Promise.all([
+      db.doc('users/tester').set({active:true,role:'admin'}),
+      db.doc('vans/' + van).set({active:true,name:'Van demo'}),
+    ]);
+    const line = { itemId:cable,sku:'TEST-A',name:'Cable',isNew:true,use:'material',unit:'m',rollLength:50,
+      quantity:'2',unitCost:'225',finalPrice:'12',expectedToken:null,expectedPolicyVersion:0,
+      accountId:'inventory-materials',importOverride:null,marketing:'10',profit:'20',operations:'13' };
+    const box = { ...line,itemId:bracket,sku:'TEST-B',name:'Soporte',unit:'unidad',packSize:6,unitCost:'18.60' };
+    delete box.rollLength;
+    const {expense} = await call('save_supplier_bill',{
+      date:today,supplier:'Proveedor de prueba',reference:'SIZES',currency:'AWG',wire:'0',generalImport:'0',
+      lines:[line,{...line,presentationOf:1,rollLength:100,unitCost:'400',quantity:'1'},box,
+        {...box,presentationOf:3,packSize:10,quantity:'1',unitCost:'31'}],
+    });
+    assert.equal(expense.totalCents,91820);
+    const receive = (index,quantity,version,key) => call('receive_expense_stock',{
+      expenseId:expense.id,expectedExpenseVersion:version,lineId:expense.lines[index].lineId,
+      itemId:expense.lines[index].purchase.itemId,itemKind:'product',locationId:warehouse,quantity,
+    },key);
+    const request = randomUUID();
+    const first = await receive(0,50,1,request);
+    assert.equal((await receive(0,50,1,request)).stockReceipt.movementId,first.stockReceipt.movementId);
+    assert.equal((await stock(cable)).onHand,50);
+    await assert.rejects(receive(2,5,2));
+    await receive(2,6,2);
+    await receive(1,100,3);
+    await receive(3,10,4);
+    await receive(2,6,5);
+    assert.equal((await receive(0,50,6)).expense.receiptStatus,'received');
+    const rolls = (await stock(cable)).rolls;
+    assert.deepEqual(rolls.map(r=>r.capacity),[50,100,50]);
+    assert.equal((await stock(bracket)).onHand,22);
+    const lines = [...rolls.map(r=>({itemKind:'product',itemId:cable,rollId:r.id,quantity:r.remaining})),
+      {itemKind:'product',itemId:bracket,quantity:5}];
+    const dispatch = () => move('create_transfer',{sourceLocationId:warehouse,destinationLocationId:van,
+      rollLineMode:'individual',lines});
+    const attempts = await Promise.allSettled([dispatch(),dispatch()]);
+    const winners = attempts.filter(result=>result.status==='fulfilled');
+    assert.equal(winners.length,1);
+    const {transfer} = winners[0].value;
+    const stage = {transferId:transfer.id,lines:transfer.lines.map(l=>({lineId:l.lineId,quantity:l.requestedQuantity}))};
+    assert.equal((await stock(cable)).reserved,200);
+    await move('pickup_transfer',stage);
+    assert.equal((await stock(cable)).inTransitRollCount,3);
+    assert.equal((await stock(bracket)).onHand,17);
+    await move('receive_transfer',stage);
+    assert.equal((await move('receive_transfer',stage)).replayed,true);
+    const result = await stock(cable);
+    assert.equal(result.inTransitRollCount,0);
+    assert.equal(result.balances[van].onHand,200);
+    assert.equal(result.balances[warehouse].onHand,0);
+    assert.deepEqual(result.rolls,rolls.map(r=>({...r,locationId:van})));
+    assert.equal((await stock(bracket)).balances[van].onHand,5);
+    const movements = await db.collection('inventoryMovements').where('transferId','==',transfer.id).get();
+    assert.equal(movements.size,8);
+    const events = await db.collection('commercialWorkspaces/DEMAC/stockReplenishmentEvents').get();
+    assert.equal(events.size,1);
+    assert.equal(events.docs[0].data().amountCents,1550);
+  });

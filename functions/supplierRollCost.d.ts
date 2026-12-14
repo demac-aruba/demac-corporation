@@ -6,3 +6,9 @@ export declare function evaluateRollPurchase(bill: BillDraft, line: BillLine & {
   quote: ReturnType<typeof saleQuote>;
   error: string;
 };
+export declare function evaluatePackPurchase(bill: BillDraft, line: BillLine & { unit: string }, packSize: number): {
+  cost: Cost | null;
+  pack: { count: number; units: number; full: Cost } | null;
+  quote: ReturnType<typeof saleQuote>;
+  error: string;
+};

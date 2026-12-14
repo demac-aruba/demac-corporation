@@ -35,7 +35,7 @@
     "test:van-roster": "tsc --ignoreConfig scripts/van-roster-payroll-acceptance.ts ../../functions/employeeAttendanceCalculation.js --allowJs --checkJs false --module commonjs --target ES2022 --moduleResolution node --ignoreDeprecations 6.0 --esModuleInterop --skipLibCheck --types node --outDir .van-roster-test --rootDir ../.. --lib ES2022,DOM && node .van-roster-test/apps/erp-next/scripts/van-roster-payroll-acceptance.js",
     "test:payroll-input-corrections": "node -e \"require('fs').rmSync('.payroll-input-corrections-test',{recursive:true,force:true})\" && tsc --ignoreConfig scripts/payroll-input-corrections-acceptance.ts ../../functions/employeeAttendanceCalculation.js --allowJs --checkJs false --module commonjs --target ES2022 --moduleResolution node --ignoreDeprecations 6.0 --esModuleInterop --skipLibCheck --types node --outDir .payroll-input-corrections-test --rootDir ../.. --lib ES2022,DOM && node .payroll-input-corrections-test/apps/erp-next/scripts/payroll-input-corrections-acceptance.js",
     "test:catalog-allocation": "node --test scripts/catalog-allocation.test.mjs",
-    "test:commercial-accountant-report": "node --test scripts/commercial-accounting-report.test.mjs",
+    "test:commercial-accountant-report": "node --test scripts/commercial-accounting-report.test.mjs scripts/commercial-cash-coverage.test.mjs scripts/commercial-opening-review.test.mjs scripts/commercial-bank-reconciliation.test.mjs",
     "test:supplier-bill-costing": "node --test scripts/supplier-bill-costing.test.mjs"
   },
   "dependencies": {

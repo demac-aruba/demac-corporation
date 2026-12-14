@@ -125,6 +125,17 @@ export type InventoryTransfer = {
   note?: string;
 };
 export type InventoryMovement = {
+  serial?: string;
+  warrantyUntil?: string;
+  originalMovementId?: string;
+  lastReturnId?: string;
+  previousReturnId?: string;
+  saleId?: string;
+  expenseId?: string;
+  previousOnHand?: number;
+  resultingOnHand?: number;
+  registeredSerials?: number;
+  returnedQuantity?: number;
   rollId?: string;
   id: string;
   itemKind: string;
@@ -260,7 +271,7 @@ export function updateInventoryLocationState(input: { requestId: string; itemKin
 export function allocateLegacyProductStock(input: { requestId: string; itemId: string; allocations: Array<{ locationId: string; quantity: number }> }) {
   return callInventoryAuthority('allocate_legacy_product_stock', input, 12_000);
 }
-export function createInventoryTransfer(input: { requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number; rollId?: string }> }, expectedUid?: string) {
+export function createInventoryTransfer(input: { rollLineMode?: 'individual'; requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number; rollId?: string }> }, expectedUid?: string) {
   return callInventoryAuthority<{ success: true; transfer: InventoryTransfer; replayed?: boolean }>('create_transfer', input, 15_000, expectedUid);
 }
 export function pickupInventoryTransfer(input: { requestId: string; transferId: string; note?: string; lines?: Array<{ lineId: string; pickedQuantity: number }> }) {
@@ -283,4 +294,30 @@ export function updateInventoryToolDetails(input: { requestId: string; assetId: 
 }
 export function issueInventoryToWorkOrder(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; workOrderId: string; quantity: number; reason?: string }, expectedUid?: string) {
   return callInventoryAuthority<{ success: true; movement: InventoryMovement }>('issue_to_work_order', input, 12_000, expectedUid);
+}
+
+export type InventoryIncident = {
+  requestId: string;
+  type: 'stock_damage' | 'stock_loss' | 'stock_waste' | 'stock_internal_use' | 'customer_return' | 'serial_registration';
+  itemKind: InventoryItemKind;
+  itemId: string;
+  locationId?: string;
+  expectedOnHand?: number;
+  quantity: number;
+  originalMovementId?: string;
+  rollId?: string;
+  serial?: string;
+  warrantyUntil?: string;
+  inspected?: boolean;
+  reason: string;
+};
+export type EquipmentReference = {
+  itemId: string; serial: string; status: string; receiptId?: string; deliveryId?: string;
+  supplierWarrantyUntil?: string; saleId?: string; warrantyUntil?: string; movementId: string;
+};
+export function recordInventoryIncident(input: InventoryIncident, expectedUid: string) {
+  return callInventoryAuthority<{ success: true; movement: InventoryMovement }>('record_inventory_incident', input, 15_000, expectedUid);
+}
+export function lookupInventoryReference(input: { itemId: string; serial: string } | { movementId: string }, expectedUid: string) {
+  return callInventoryAuthority<{ success: true; serial?: EquipmentReference; movement?: InventoryMovement }>('lookup_inventory_reference', input, 12_000, expectedUid);
 }

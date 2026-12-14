@@ -3,6 +3,7 @@
 const {
   candidateEvidence, legacyBlocker, paymentRecords, receiptBlocker, validateState,
 } = require('./appointmentCharges');
+const { fullyCredited } = require('./commercialAdjustments');
 const { createCommercialSalesAuthority } = require('./commercialSalesAuthority');
 const { createHash } = require('node:crypto');
 const { isMeterUnit, isPieceUnit } = require('./inventoryUnits');
@@ -133,6 +134,8 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
   const productId = identifier(line.catalogItemId, 'producto');
   const operation = input.operation;
   if (!['reserve', 'release', 'deliver'].includes(operation)) conflict('unknown_operation', 'Movimiento de inventario inválido.');
+  if (operation !== 'release' && fullyCredited(invoice, line))
+    conflict('line_credited', 'La línea ya fue acreditada por completo. Revisa el historial de la factura.');
   const ref = fulfillmentCollection(db, invoice.id).doc(lineId);
   const saved = await tx.get(ref);
   const previous = saved.exists ? saved.data() : null;
@@ -270,6 +273,16 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   if (purchase && (record.kind === 'product' && record.catalog.inventoryUse !== purchase.use ||
       totalReceived > verifiedQuantity(purchase.quantity, kind)))
     conflict('purchase_quantity', 'La recepción excede el saldo pendiente o cambió la ficha del artículo.');
+  if (purchase && Object.hasOwn(purchase, 'packSize')) {
+    const {packSize, packCount, packLandedCostCents} = purchase;
+    if (Object.hasOwn(purchase, 'rollLength') || !isPieceUnit(purchase.unit) ||
+        !isPieceUnit(record.kind === 'product' ? record.catalog.inventoryUnit : record.catalog.unit) ||
+        !Number.isSafeInteger(packSize) || packSize < 2 || packSize > 100000 ||
+        !Number.isSafeInteger(packCount) || packCount < 1 || purchase.quantity !== packSize * packCount ||
+        !Number.isSafeInteger(packLandedCostCents) || packLandedCostCents <= 0 ||
+        purchase.landedTotalCents !== packCount * packLandedCostCents || quantity % packSize || totalReceived % packSize)
+      conflict('pack_receipt', 'Recibe empaques completos con las piezas indicadas en esta línea.');
+  }
   const identity = ['expense-receipt', expenseId, lineId];
   if (purchase) identity.push(previousMillis);
   const movementId = 'IM-' + createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 32);
@@ -312,7 +325,8 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
     const { planStockReplacementCost } = require('./commercialSupplierBills');
     const cost = planStockReplacementCost({ db, itemKind, itemId, unitCostCents:purchase.unitLandedCostCents,
       bucket:{equipment:'equipment',material:'materials',consumable:'consumables',internal:'consumables'}[purchase.use],
-      unit:purchase.unit, actor, now, source:{ type:'supplier_receipt', sourceExpenseId:expenseId, sourceLineId:lineId, movementId } });
+      unit:purchase.unit, actor, now, source:{ type:'supplier_receipt', sourceExpenseId:expenseId, sourceLineId:lineId, movementId,
+        ...(purchase.packSize ? { packSize:purchase.packSize, packLandedCostCents:purchase.packLandedCostCents } : {}) } });
     tx.set(cost.ref, cost.value);
   }
   const expenseRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('expenses').doc(expenseId);

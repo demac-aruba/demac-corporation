@@ -3,7 +3,8 @@
 const { FieldPath, Timestamp } = require('firebase-admin/firestore');
 const { advanceResolver } = require('./commercialAdvanceLink');
 
-const SOURCES = ['documents', 'expenses', 'payments'];
+const { adjustmentRows, movementRows, verifyReportAdjustments } = require('./commercialOperatingStatement');
+const SOURCES = ['documents', 'expenses', 'payments', 'adjustments', 'inventoryMovements'];
 const DAY = 86_400_000;
 
 function fail(code, message, status = 400) {
@@ -16,7 +17,9 @@ function businessDate(value) {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value;
 }
 
-function readParams(data, now = Date.now()) {
+// Other commercial reports reuse the three-stage cursor. Their allowed stage
+// count remains independent of the accountant export.
+function readParams(data, now = Date.now(), stages = 3) {
   if (!businessDate(data.from) || !businessDate(data.to) || data.to < data.from ||
       Date.parse(data.to) - Date.parse(data.from) > 365 * DAY) {
     fail('report_period', 'Elige un período válido de hasta 366 días.');
@@ -29,7 +32,7 @@ function readParams(data, now = Date.now()) {
     if (typeof data.cursor !== 'string' || data.cursor.length > 2000) throw Error();
     cursor = JSON.parse(Buffer.from(data.cursor, 'base64url').toString('utf8'));
     if (!cursor || cursor.from !== data.from || cursor.to !== data.to ||
-        !Number.isInteger(cursor.stage) || !SOURCES[cursor.stage] ||
+        !Number.isInteger(cursor.stage) || cursor.stage < 0 || cursor.stage >= stages ||
         !Number.isSafeInteger(cursor.seconds) || cursor.seconds < 0 || cursor.seconds > 253402300799 || !Number.isInteger(cursor.nanos) ||
         cursor.nanos < 0 || cursor.nanos >= 1e9 || cursor.nanos % 1000 !== 0) throw Error();
     if (cursor.after != null && (!Array.isArray(cursor.after) || cursor.after.length !== 2 ||
@@ -45,8 +48,8 @@ function readParams(data, now = Date.now()) {
   return { stage: cursor.stage, after: cursor.after, limit, readTime };
 }
 
-function encodeCursor(period, stage, readTime, after = null) {
-  if (stage >= SOURCES.length) return null;
+function encodeCursor(period, stage, readTime, after = null, stages = 3) {
+  if (stage >= stages) return null;
   return Buffer.from(JSON.stringify({ from: period.from, to: period.to, stage, after,
     seconds: readTime.seconds, nanos: readTime.nanoseconds })).toString('base64url');
 }
@@ -73,6 +76,11 @@ function documentRows(source, id, rec) {
       Array.isArray(account.path) && account.path.length && account.path.every(a => a && typeof a.id === 'string' && typeof a.code === 'string' && typeof a.name === 'string') && account.path.at(-1).id === account.id &&
       (sale ? account.type === 'income' : ['expense','inventory_asset'].includes(account.type)));
     if (sale) requireRecord(['product','service'].includes(line.kind) && Number(line.quantity) > 0);
+    if (sale && Object.hasOwn(line, 'discountCents')) {
+      requireRecord(Number.isSafeInteger(line.discountCents) && line.discountCents >= 0 &&
+        Number.isSafeInteger(cents + line.discountCents) && Number.isSafeInteger(line.unitCents) &&
+        Math.round(line.unitCents * Math.round(line.quantity * 1000) / 1000) === cents + line.discountCents);
+    }
     sum += cents;
     if (account.type === 'inventory_asset') inventoryCents += cents;
     return { kind: sale ? 'invoice' : account.type === 'inventory_asset' ? 'inventory_purchase' : 'expense',
@@ -82,13 +90,42 @@ function documentRows(source, id, rec) {
       accountPath: account.path.map(parent => parent.name).join(' / '),
       description: line.description || line.label || '', amountCents: cents,
       party: sale ? rec.customerName || rec.customerId : rec.supplier || '',
-      itemKind: sale ? line.kind : '', quantity: sale ? line.quantity : null, sku: line.sku || '',
-      catalogItemId: line.catalogItemId || '', reference: rec.reference || '', method: '',
+      itemKind: sale ? line.kind : line.purchase?.itemKind || '', quantity: sale ? line.quantity : line.purchase?.quantity ?? null,
+      unit: line.inventoryUnit || line.purchase?.unit || '', sku: line.sku || '',
+      ...(sale ? { invoiceId: id, discountCents: line.discountCents || 0, appointmentId: rec.sourceAppointmentId || '' } : {}),
+      catalogItemId: line.catalogItemId || line.purchase?.itemId || '', reference: rec.reference || '', method: '',
       lineId: line.lineId || line.id || String(index + 1), currency: 'AWG' };
   });
   requireRecord(Number.isSafeInteger(sum) && sum === rec.totalCents);
   if (!sale) requireRecord(rec.inventoryCents === inventoryCents && rec.expenseCents === sum - inventoryCents);
   return rows;
+}
+
+// A receipt linked directly to an issued invoice must belong to the same
+// customer and property. An unbilled appointment or estimate has its own path.
+async function verifyDirectReceipts(reader, root, docs) {
+  const direct = docs.filter(doc => {
+    const r = doc.data();
+    return r.source === 'demac-commercial' && r.status === 'recorded' && !Object.hasOwn(r, 'estimateId');
+  });
+  if (!direct.length) return;
+  const ids = [...new Set(direct.map(doc => doc.data().invoiceId))];
+  requireRecord(ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,180}$/.test(id)));
+  const saved = await reader.getAll(...ids.map(id => root.collection('documents').doc(id)), {
+    fieldMask: ['id', 'type', 'status', 'currency', 'customerId', 'propertyId', 'sourceAppointmentId', 'receivedCents'],
+  });
+  const invoices = new Map(saved.map(doc => [doc.id, doc.data()]));
+  const paid = new Map();
+  for (const doc of direct) {
+    const r = doc.data(), invoice = invoices.get(r.invoiceId);
+    const amount = (paid.get(r.invoiceId) || 0) + r.amountCents;
+    requireRecord((!r.id || r.id === doc.id) && !r.appointmentId && invoice?.type === 'invoice' &&
+      invoice.id === r.invoiceId && invoice.status === 'issued' && invoice.currency === 'AWG' &&
+      !invoice.sourceAppointmentId && r.customerId && invoice.customerId === r.customerId &&
+      (invoice.propertyId || '') === (r.propertyId || '') && Number.isSafeInteger(invoice.receivedCents) &&
+      Number.isSafeInteger(amount) && invoice.receivedCents >= amount);
+    paid.set(r.invoiceId, amount);
+  }
 }
 
 async function receiptRows(reader, root, docs, cutoff) {
@@ -127,20 +164,21 @@ async function receiptRows(reader, root, docs, cutoff) {
       accountName: '', accountPath: '', accountHierarchy: [], description: r.number ? description + ' · ' + r.number : description,
       amountCents: r.amountCents, party: r.customerName || r.customerId || '', itemKind: '', quantity: null,
       sku: '', catalogItemId: '', reference: r.reference || '', method: r.method, lineId: doc.id,
-      currency: 'AWG', appointmentId: r.appointmentId || '' }];
+      currency: 'AWG', invoiceId: number && number !== r.estimateId ? number : '', appointmentId: r.appointmentId || '' }];
   }));
   return rows.flat();
 }
 
 async function readAccountantReport({ db, root, data }) {
-  const { stage, limit, readTime, after } = readParams(data);
+  const { stage, limit: requested, readTime, after } = readParams(data, Date.now(), SOURCES.length);
   const source = SOURCES[stage];
-  const cash = source === 'payments';
-  const dateField = cash ? 'receivedAt' : 'date';
-  const start = cash ? new Date(data.from + 'T00:00:00-04:00').toISOString() : data.from;
-  const end = cash ? new Date(Date.parse(data.to + 'T00:00:00-04:00') + DAY).toISOString() : data.to;
-  const collection = cash ? db.collection(source) : root.collection(source);
-  let query = collection.where(dateField, '>=', start).where(dateField, cash ? '<' : '<=', end)
+  const limit = Math.min(requested, source === 'payments' ? 100 : 20);
+  const dateField = { payments: 'receivedAt', inventoryMovements: 'occurredAt' }[source] || 'date';
+  const timed = dateField !== 'date';
+  const start = timed ? new Date(data.from + 'T00:00:00-04:00').toISOString() : data.from;
+  const end = timed ? new Date(Date.parse(data.to + 'T00:00:00-04:00') + DAY).toISOString() : data.to;
+  const collection = timed ? db.collection(source) : root.collection(source);
+  let query = collection.where(dateField, '>=', start).where(dateField, timed ? '<' : '<=', end)
     .orderBy(dateField).orderBy(FieldPath.documentId());
   if (after) query = query.startAfter(...after);
   try {
@@ -148,12 +186,17 @@ async function readAccountantReport({ db, root, data }) {
       const snap = await reader.get(query.limit(limit + 1));
       const docs = snap.docs.slice(0, limit);
       const snapshotTime = readTime || snap.readTime;
-      const rows = cash ? await receiptRows(reader, root, docs, data.to) :
+      if (source === 'documents') await verifyReportAdjustments(reader, db, docs);
+      if (source === 'payments') await verifyDirectReceipts(reader, root, docs);
+      const rows = source === 'payments' ? await receiptRows(reader, root, docs, data.to) :
+        source === 'adjustments' ? await adjustmentRows(reader, root, docs) :
+        source === 'inventoryMovements' ? await movementRows(reader, root, docs) :
         docs.flatMap(doc => documentRows(source, doc.id, doc.data()));
+      requireRecord(rows.every(row => businessDate(row.date) && row.date >= data.from && row.date <= data.to));
       const last = docs.at(-1);
-      const nextCursor = snap.size > limit ? encodeCursor(data, stage, snapshotTime, [last.data()[dateField], last.id])
-        : encodeCursor(data, stage + 1, snapshotTime);
-      return { rows, asOf: snapshotTime.toDate().toISOString(), nextCursor };
+      const nextCursor = snap.size > limit ? encodeCursor(data, stage, snapshotTime, [last.data()[dateField], last.id], SOURCES.length)
+        : encodeCursor(data, stage + 1, snapshotTime, null, SOURCES.length);
+      return { schemaVersion: 2, rows, asOf: snapshotTime.toDate().toISOString(), nextCursor };
     }, readTime ? { readOnly: true, readTime } : { readOnly: true });
   } catch (err) {
     if (readTime && (err.code === 9 || err.code === 11)) fail('report_expired', 'El corte del reporte venció. Genera de nuevo el período.', 409);
@@ -161,4 +204,4 @@ async function readAccountantReport({ db, root, data }) {
   }
 }
 
-module.exports = { readAccountantReport, documentRows, receiptRows, readParams, encodeCursor };
+module.exports = { readAccountantReport, documentRows, receiptRows, verifyDirectReceipts, readParams, encodeCursor };

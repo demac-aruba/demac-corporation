@@ -6,7 +6,7 @@ const { buildExpense, expenseReferenceKey } = require('./commercialAccounting');
 const { catalogToken, validateCatalogPatch, planCatalogPolicy } = require('./serviceCatalogEditing');
 const { arubaDate } = require('./commercialSalesTax');
 const { evaluateLine, saleQuote } = require('./supplierBillCosting');
-const { evaluateRollPurchase } = require('./supplierRollCost');
+const { evaluateRollPurchase, evaluatePackPurchase } = require('./supplierRollCost');
 const { isPieceUnit } = require('./inventoryUnits');
 
 const USES = new Set(['equipment', 'material', 'consumable', 'internal']);
@@ -118,19 +118,25 @@ function pricedLine(data, raw, taxDate) {
   const calcUse = line.use === 'internal' ? 'consumable' : line.use === 'equipment' ? 'product' : 'material';
   const bill = { version:2, currency:data.currency, wire:data.wire, generalImport:data.generalImport, salesTaxAsOf:taxDate };
   const purchaseByRoll = Object.hasOwn(raw, 'rollLength');
+  const byPack = Object.hasOwn(raw, 'packSize');
+  if (byPack && purchaseByRoll) fail('invalid-argument', 'Elige una sola presentación por línea.');
   if (purchaseByRoll && line.use !== 'material')
     fail('invalid-argument', 'Solo los materiales medidos en metros se compran por rollos.');
   const calc = purchaseByRoll ? evaluateRollPurchase(bill, line, raw.rollLength)
+    : byPack ? evaluatePackPurchase(bill, { ...line, use:calcUse }, raw.packSize)
     : evaluateLine(bill, { ...line, use:calcUse }, 'projected');
   if (calc.error || !calc.cost || calc.cost.supplierTotal <= 0n || calc.cost.landedTotal <= 0n)
     fail('invalid-argument', calc.error || 'El costo y la cantidad del artículo deben ser positivos.');
-  const { cost, roll } = calc;
-  const quantity = roll ? roll.metres : Number(line.quantity.replace(',', '.'));
+  const { cost, roll, pack } = calc;
+  const quantity = roll ? roll.metres : pack ? pack.units : Number(line.quantity.replace(',', '.'));
   if (isPieceUnit(line.unit) && !Number.isSafeInteger(quantity))
     fail('invalid-argument', 'Los artículos por pieza se compran en unidades enteras.');
   const importOverrideBps = data.currency === 'USD' && line.importOverride !== null ? basisPoints(line.importOverride) : null;
   const purchase = { importOverrideBps, itemId:id(line.itemId), itemKind:line.use === 'internal' ? 'material' : 'product', use:line.use,
     sku:line.sku, unit:line.unit, quantity, unitSupplierMinor:safe(cost.cost),
+    ...(pack && { packSize:line.packSize, packCount:pack.count, packSupplierMinor:safe(pack.full.cost),
+      packConvertedCents:safe(pack.full.converted), packWireCents:safe(pack.full.wire),
+      packFreightCents:safe(pack.full.shipping), packLandedCostCents:safe(pack.full.landed) }),
     ...(roll && { rollLength:line.rollLength, rollCount:roll.count, rollSupplierMinor:safe(roll.full.cost),
       rollConvertedCents:safe(roll.full.converted), rollWireCents:safe(roll.full.wire),
       rollFreightCents:safe(roll.full.shipping), rollLandedCostCents:safe(roll.full.landed) }),
@@ -150,12 +156,28 @@ async function registerSupplierBill({ db, tx, root, data, actor, now, expenseId,
   if (prior.exists || owner.exists) fail('already-exists', 'Esta referencia ya pertenece a una compra del proveedor.');
   const taxDate = arubaDate(new Date(now));
   const rows = data.lines.map(raw => pricedLine(data, raw, taxDate));
-  const identities = new Set(), skus = new Set();
-  for (const {purchase} of rows) {
+  // An explicit link lets one SKU use different purchasing units. Only its
+  // designated base line may write the catalog, SKU claim or pricing revision.
+  const bases = new Map(), skus = new Set();
+  const shared = ['itemId','sku','name','unit','use','isNew','expectedToken','expectedPolicyVersion',
+    'accountId','marketing','profit','operations','finalPrice'];
+  for (const [index, row] of rows.entries()) {
+    const { line, purchase } = row;
     const identity = purchase.itemKind + '/' + purchase.itemId, sku = purchase.itemKind + '/' + normalizedSku(purchase.sku);
-    if (identities.has(identity) || (purchase.sku && skus.has(sku))) fail('invalid-argument', 'Consolida las cantidades del mismo artículo en una línea.');
-    identities.add(identity);
-    skus.add(sku);
+    const base = bases.get(identity);
+    const size = purchase.rollLength ? 'roll-' + purchase.rollLength : purchase.packSize ? 'pack-' + purchase.packSize : 'unit';
+    if (Object.hasOwn(line,'presentationOf')) {
+      if (!base || line.presentationOf !== base.position || shared.some(key => line[key] !== base.row.line[key]))
+        fail('invalid-argument', 'La presentación debe compartir artículo, cuenta y regla con su línea base.');
+      if (base.sizes.has(size)) fail('invalid-argument', 'Consolida las cantidades de esta presentación en una sola línea.');
+      base.sizes.add(size);
+      purchase.presentationOf = base.position;
+    } else {
+      if (base || (purchase.sku && skus.has(sku)))
+        fail('invalid-argument', 'Usa otra presentación para el mismo artículo o consolida su cantidad.');
+      bases.set(identity, { position:index + 1, row, sizes:new Set([size]) });
+      skus.add(sku);
+    }
   }
   // Translate the actual foreign supplier amount cumulatively. Even for fractional
   // quantities the sum of the ledger lines equals the converted original bill.
@@ -177,7 +199,7 @@ async function registerSupplierBill({ db, tx, root, data, actor, now, expenseId,
       generalImportBps:imported ? basisPoints(data.generalImport) : 0, method:imported ? 'estimated_import' : 'local_cost'},
     landedTotalCents:safe(rows.reduce((sum,row)=>sum+BigInt(row.purchase.landedTotalCents),0n)), stockReceipts:[],
     lines:expense.lines.map((line,i)=>({ ...line,purchase:rows[i].purchase })) });
-  const plans = await Promise.all(rows.map(({ line, purchase, quote }) =>
+  const plans = await Promise.all([...bases.values()].map(({ row:{ line, purchase, quote } }) =>
     line.use === 'internal' ? planInternalStockItem({ ...purchase, isNew:line.isNew, name:line.name, db, tx, actor, now })
       : planSellable({ db, tx, line, purchase, quote, actor, now, expenseId, reference })));
   for (const writes of plans) for (const write of writes) tx.set(write.ref, write.value);

@@ -133,7 +133,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
     try {
       storePending(window.sessionStorage, command);
       setPending(command);
-      let result: { document?: CommercialDocument; receipt?: SourceReceipt };
+      let result: { document?: CommercialDocument; receipt?: SourceReceipt; adjustment?: { number: string } };
       try {
         result = await commercialRequest(command.action, command.data, command.requestId, command.userId);
       } catch (e) {
@@ -174,7 +174,11 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
           );
           return;
         }
-        setNotice(result.receipt?.number
+        setNotice(result.adjustment?.number
+          ? result.adjustment.number + (command.action === 'issue_credit_note'
+            ? ' · Nota de crédito emitida.'
+            : ' · Reembolso registrado.')
+          : result.receipt?.number
           ? result.receipt.number + (command.action === 'record_estimate_payment'
             ? ' · Anticipo registrado en Cash.'
             : ' · Pago registrado.')
@@ -328,6 +332,8 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
                     <td>{statusLabel[d.status]}</td>
                     <td>
                       {money(d.totalCents)}
+                      {!!d.creditedCents && <small>Venta neta {money(d.totalCents - d.creditedCents)}</small>}
+                      {!!d.refundDueCents && <small>Por devolver {money(d.refundDueCents)}</small>}
                       {d.type === 'estimate' && d.status === 'approved' && !!d.receivedCents && d.balanceCents != null && (
                         <small>Anticipos {money(d.receivedCents)} · Pendiente {money(d.balanceCents)}</small>
                       )}

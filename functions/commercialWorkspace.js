@@ -3,6 +3,9 @@
 const { createHash } = require('node:crypto');
 const { registerSupplierBill, planInternalStockItem, planStockReplacementCost } = require('./commercialSupplierBills');
 const accounting = require('./commercialAccounting');
+const { adjustmentBalance, verifyPostedAdjustments } = require('./commercialAdjustments');
+const { readBankReconciliation } = require('./commercialBankReconciliation');
+const { readOpeningReview } = require('./commercialOpeningReview');
 const { planCommercialDocument } = require('./commercialDocuments');
 const {
   readAppointmentForInvoice,
@@ -42,6 +45,10 @@ const ACCESS = {
   save_supplier_bill: ['admin'],
   void_expense: FINANCE,
   get_report: [...FINANCE, 'auditor'],
+  get_bank_reconciliation: [...FINANCE, 'auditor'],
+  get_opening_review: [...FINANCE, 'auditor'],
+  issue_credit_note: FINANCE,
+  record_invoice_refund: FINANCE,
   get_cash_distribution: [...FINANCE, 'auditor'],
   get_stock_replenishment: [...FINANCE, 'auditor'],
   save_replenishment_opening: FINANCE,
@@ -71,6 +78,8 @@ const READ_ONLY = new Set([
   'list_expenses',
   'get_expense',
   'get_report',
+  'get_bank_reconciliation',
+  'get_opening_review',
   'get_cash_distribution',
   'get_stock_replenishment',
   'get_invoice_allocation',
@@ -87,6 +96,8 @@ const DOCUMENT_ACTIONS = new Set([
   'quote_document',
   'record_invoice_payment',
   'record_estimate_payment',
+  'issue_credit_note',
+  'record_invoice_refund',
   'update_estimate',
 ]);
 const NUMBERED_ACTIONS = new Set([
@@ -230,14 +241,14 @@ async function commercialReceipts(db, tx, document, limit, cursor) {
   return { docs, hasMore: payments.length > limit };
 }
 
-async function invoicePayments(db, tx, invoice, input) {
+async function invoicePayments(db, tx, invoice, input, alreadyVerified = false) {
   const estimate = invoice.type === 'estimate' && ['approved', 'converted'].includes(invoice.status);
   if (invoice.type !== 'invoice' && !estimate) fail('invalid-argument', 'Selecciona una factura o un estimate aprobado.');
   const { limit, cursor } = listPage(input);
   const linked = !!invoice.sourceAppointmentId;
   if (linked && (estimate || invoice.sourceEstimateId)) fail('failed-precondition', 'Revisa el origen del documento.');
   const source = linked ? 'appointment-operational' : 'demac-commercial';
-  let docs, hasMore, receivedCents;
+  let docs, hasMore, receivedCents, adjusted;
   if (linked) {
     const [appt, payments] = await Promise.all([
       tx.get(db.collection('appointments').doc(invoice.sourceAppointmentId)),
@@ -266,7 +277,12 @@ async function invoicePayments(db, tx, invoice, input) {
     ({ docs, hasMore } = await commercialReceipts(db, tx, invoice, limit, cursor));
     const legacyEstimate = estimate && invoice.receivedCents === undefined && invoice.balanceCents === undefined;
     receivedCents = legacyEstimate ? 0 : invoice.receivedCents;
-    if (!legacyEstimate && (invoice.balanceCents !== invoice.totalCents - receivedCents || invoice.balanceCents < 0))
+    if (!estimate && ['adjustments','creditedCents','refundedCents','refundDueCents'].some(key => Object.hasOwn(invoice, key))) {
+      adjusted = adjustmentBalance(invoice);
+      if (!cursor && !alreadyVerified)
+        await verifyPostedAdjustments(invoice, async path => (await tx.get(refAt(db, path))).data());
+    }
+    if (!legacyEstimate && (invoice.balanceCents !== (adjusted?.balanceCents ?? invoice.totalCents - receivedCents) || invoice.balanceCents < 0))
       fail('failed-precondition', 'El saldo pendiente requiere conciliación.');
   }
   if (!Number.isSafeInteger(receivedCents) || receivedCents < 0 || !Number.isSafeInteger(invoice.totalCents))
@@ -308,7 +324,7 @@ async function invoicePayments(db, tx, invoice, input) {
   return {
     receipts,
     nextCursor: hasMore ? docs.at(-1).id : null,
-    paymentSummary: { receivedCents, balanceCents: invoice.totalCents - receivedCents },
+    paymentSummary: { receivedCents, balanceCents: invoice.totalCents - receivedCents, ...adjusted },
   };
 }
 
@@ -319,7 +335,8 @@ async function reconcileReceipts(db, tx, sale, payment) {
   let total = 0;
   const reference = payment?.reference?.trim().toLowerCase();
   do {
-    const page = await invoicePayments(db, tx, sale, { cursor, limit: 50 });
+    // The document planner matched each adjustment to its numbered copy in this transaction.
+    const page = await invoicePayments(db, tx, sale, { cursor, limit: 50 }, true);
     for (const receipt of page.receipts) {
       if (receipt.status !== 'recorded') continue;
       if (reference && receipt.method === payment.method && String(receipt.reference).trim().toLowerCase() === reference)
@@ -460,7 +477,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         fail('module-disabled', 'El módulo comercial de DEMAC aún no está habilitado.');
       // Report pages read their own fixed historical snapshot; authorisation above
       // is intentionally based on the current staff profile even for later pages.
-      if (['get_report', 'get_cash_distribution', 'get_stock_replenishment'].includes(action)) return null;
+      if (['get_report', 'get_opening_review', 'get_bank_reconciliation', 'get_cash_distribution', 'get_stock_replenishment'].includes(action)) return null;
       const requestRef = write ? root.collection('commands').doc(key) : null;
       if (requestRef) {
         const applied = (await tx.get(requestRef)).data();
@@ -604,8 +621,10 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         if (NUMBERED_ACTIONS.has(action)) checkCutover(plan.result.document.date, config.startDate);
         const recording = action === 'record_invoice_payment' || action === 'record_estimate_payment';
         if (recording) checkCutover(plan.result.receipt.receivedDate, config.startDate);
-        if (recording || action === 'convert_estimate') {
-          const id = action === 'record_invoice_payment' ? data.invoiceId : data.estimateId;
+        const adjusting = action === 'issue_credit_note' || action === 'record_invoice_refund';
+        if (adjusting) checkCutover(plan.result.adjustment.date, config.startDate);
+        if (recording || adjusting || action === 'convert_estimate') {
+          const id = adjusting || action === 'record_invoice_payment' ? data.invoiceId : data.estimateId;
           const original = await read(root.path + '/documents/' + validId(id));
           await reconcileReceipts(db, tx, original, plan.result.receipt);
         }
@@ -633,6 +652,8 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
       if (requestRef) tx.set(requestRef, { action, actorId: uid, at, signature, result: output });
       return output;
     });
+    if (action === 'get_opening_review') return readOpeningReview({ db, root, data, invoicePayments });
+    if (action === 'get_bank_reconciliation') return readBankReconciliation({ db, root, data });
     if (action === 'get_report') return readAccountantReport({ db, root, data });
     if (action === 'get_stock_replenishment') return readReplenishment({db,root,data,invoicePayments});
     if (action === 'get_cash_distribution') return readCashDistributionReport({ db, root, data, invoicePayments });

@@ -36,6 +36,20 @@ export type SourceReceipt = {
   reference?: string;
   status?: string;
 };
+export type InvoiceAdjustment = {
+  id: string;
+  number: string;
+  date: string;
+  createdBy: string;
+  createdAt: string;
+  invoiceId: string;
+  type: 'credit_note' | 'refund';
+  reference: string;
+  reason: string;
+  amountCents: number;
+  method?: string;
+  lines?: { lineId: string; amountCents: number; returnMovementId?: string; returnedQuantity?: number }[];
+};
 export type CommercialDocument = {
   id: string;
   number: string;
@@ -58,6 +72,10 @@ export type CommercialDocument = {
   sourceAppointmentId?: string;
   receivedCents?: number;
   balanceCents?: number;
+  adjustments?: InvoiceAdjustment[];
+  creditedCents?: number;
+  refundedCents?: number;
+  refundDueCents?: number;
   receivedCentsAtIssue?: number;
   receiptsAtIssue?: SourceReceipt[];
 };
@@ -138,6 +156,7 @@ export function incomeChoices(accounts: IncomeAccount[]) {
 }
 
 export type StockLine = {
+  movementId?: string;
   lineId: string;
   locationId: string;
   rollId?: string;
@@ -153,3 +172,11 @@ export const methodLabel: Record<string, string> = {
   pos: 'Tarjeta (POS / Swipe)',
   suave: 'SUAVE',
 };
+
+export function availableCredit(doc: CommercialDocument, line: SaleLine) {
+  return (doc.adjustments || []).reduce((remaining, event) => remaining -
+    (event.lines?.find(item => item.lineId === line.id)?.amountCents ?? 0), line.totalCents);
+}
+export function adjustmentLabel(event: InvoiceAdjustment) {
+  return event.type === 'credit_note' ? 'Nota de crédito' : 'Reembolso';
+}

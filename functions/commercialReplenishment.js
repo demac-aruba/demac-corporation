@@ -152,7 +152,9 @@ async function readReplenishment({ db, root, data, invoicePayments }) {
             period:{from:start,to:data.to}, invoicePayments, replacementPeriodFrom:data.from })));
           for (const row of rows.filter(Boolean)) {
             if (!row.cumulative.buckets) {
-              if (row.cumulative.cashInPeriodCents) warnings.push({id:row.id,bucket:null,reason:'cash_policy'});
+              if (row.cumulative.cashInPeriodCents || row.cumulative.policyIssue === 'credit_margin' ||
+                  (row.cumulative.accrualInPeriodCents && row.cumulative.cashBeforeCents > 0))
+                warnings.push({id:row.id,bucket:null,reason:'cash_policy'});
               continue;
             }
             for (const entry of row.entries) {
@@ -173,6 +175,7 @@ async function readReplenishment({ db, root, data, invoicePayments }) {
             }
             entries.push({key:'physical/'+doc.id,bucket:r.bucket,kind:'physical',amountCents:r.amountCents,
               periodCents:date>=data.from?r.amountCents:0, itemKind:r.itemKind || '',itemId:r.itemId || '',
+              ...(r.type === 'customer_return' ? { originalMovementId:r.originalMovementId, originalSaleId:r.originalSaleId } : {}),
               movementId:doc.id,date,matchedPhysicalCents:r.matchedPhysicalCents ?? null,type:r.type || '',transferId:r.transferId || '',saleId:r.saleId || '',workOrderId:r.workOrderId || '',
               sourceLocationId:r.sourceLocationId || '',destinationLocationId:r.destinationLocationId || ''});
             if (!r.itemId || !['product','material'].includes(r.itemKind)) warnings.push({id:doc.id,bucket:r.bucket,reason:'unlinked_sku'});

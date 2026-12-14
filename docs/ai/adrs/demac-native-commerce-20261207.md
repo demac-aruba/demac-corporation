@@ -85,3 +85,47 @@ Release matched inventory and sales writers together. Preserve movement, transfe
 identifiers on retry. If interrupted, pause new writes, compare the location balances, roll
 history, reservations and private evidence, and repair forward. Never restore an older writer
 over active rolls. No automatic conversion of previously recorded loose quantities.
+
+## Draft amendment · 2026-12-14 · corrections, cost and closing controls
+
+The [office task](../tasks/commercial-completion-20261214.md) extends the same gated
+transactions. Approval for production and the opening date is still outstanding.
+
+- Packaging can differ on multiple lines of one bill for one explicitly linked item.
+  The supplier line identifies the physical receipt. Individual roll IDs identify
+  movement lines when the dispatch contains multiple rolls of one SKU. Boxes become
+  loose units. The latest documented purchase ratio underlies replacement for those
+  units, with deterministic cumulative rounding. This does not establish FIFO. The
+  approved catalog reference determines pricing and estimated cash reserves.
+- Nonbillable consumption, loss, damage, inspection and optional serial evidence use
+  Inventory Authority. Separate physical and financial evidence lets a refund follow
+  a return without posting the quantity a second time. Serial tracking covers receipt
+  and delivery records, with location balances still authoritative for transfers.
+- Credit notes preserve the original invoice and accounts. Refunds require evidence of
+  money already returned. The writer checks the invoice version, receipt history and
+  numbered adjustment copies, and rejects a reused refund reference. A partial price
+  correction retains the original unit costs. A linked verified return reduces the
+  cost basis by the share of units returned. A fully credited line releases its sales
+  allocation. Its actual physical need changes only with a stock movement.
+- Net cash, net accrued sales and the credit owed to a customer use independent dates.
+  A credit against a paid invoice can reduce allocated reserves before the refund.
+  A subsequent refund closes that liability. It cannot reduce the sale twice.
+  Each period compares cumulative balances on both sides of the selected interval.
+- The accountant worksheet recognizes invoiced sales and stock costs using the dates
+  of their respective events. Its result includes only recorded expenses and taxes.
+  It flags missing valuation and unresolved delivery evidence. No new journal or
+  official ledger is created. The reporting method and treatment of work spanning
+  multiple periods require accountant review.
+- The coverage worksheet reads replenishment as of the cash report snapshot. It
+  includes previously received advances upon assignment, subtracts recorded stock
+  transfers once, and asks for confirmed available funds and existing tax, marketing
+  and profit transfers. Results are a simulation. No bank instruction is generated.
+  The bank CSV and opening comparisons remain in the browser. Their exports are
+  working papers. They do not persist approvals, import history or change balances.
+
+Before activation, verify employee access, invoice and correction series, opening
+counts and receivables, real statement format and an independently balanced sample
+with Finance. Deploy compatible readers and writers as one coordinated release.
+Suspend the affected commands on discrepancy. Preserve evidence, compare by immutable
+identities, replay uncertain requests only with their original keys and repair forward.
+An older writer cannot safely continue across new adjustments and multi-roll transfers.

@@ -46,7 +46,7 @@ test('module gate and provisioned role are checked again before reads and replay
   config.enabled = true;
   for (const uid of ['driver', 'former', 'missing'])
     await rejectCode(cmd('list_accounts', {}, undefined, uid), 'permission-denied');
-  for (const action of ['archive_account', 'void_expense', 'get_report'])
+  for (const action of ['archive_account', 'void_expense', 'get_report', 'get_bank_reconciliation', 'get_opening_review', 'issue_credit_note', 'record_invoice_refund'])
     await rejectCode(cmd(action, {}, 'request-security-01'), 'permission-denied');
   assert.ok((await cmd('list_accounts', {}, undefined, 'auditor')).accounts.length);
   await rejectCode(cmd('save_expense', expenseInput, 'receipt-role-test', 'auditor'), 'permission-denied');

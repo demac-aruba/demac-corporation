@@ -6,6 +6,7 @@ import { getInventorySnapshot, type InventoryLocation, type InventoryRoll } from
 import { rollLabel, stockByRoll } from '@/lib/inventory-rolls';
 import {
   arubaDate,
+  availableCredit,
   discountTotal,
   documentLabel,
   methodLabel,
@@ -19,6 +20,7 @@ import {
   type SourceReceipt,
   type StockLine,
 } from './documents-types';
+import { InvoiceAdjustments } from './documents-adjustments';
 import { printCommercialDocument } from './documents-print';
 import type { SubmitCommand } from './documents-editor';
 import styles from './documents.module.css';
@@ -63,6 +65,7 @@ function Delivery({
     [error, setError] = useState('');
   const [note, setNote] = useState('');
   const status = stock?.status;
+  const credited = line.totalCents > 0 && availableCredit(document, line) === 0;
   const units = line.inventoryUnit ? saleQuantity(line) : line.quantity + ' uds.';
   const source = locations.find((option) => option.id === location);
   const roll = source?.rolls.find((candidate) => rollChoice === 'roll/' + candidate.id);
@@ -134,17 +137,20 @@ function Delivery({
             ? 'Entregado'
             : status === 'released'
               ? 'Reserva liberada'
-              : 'Por reservar'}
+              : credited ? 'Línea acreditada por completo' : 'Por reservar'}
         {stock?.locationId && ' · ' + stock.locationId}
         {stock?.rollId && ' · Rollo ' + stock.rollId}
         {stock?.recipient && ' · ' + stock.recipient}
       </span>
+      {status === 'delivered' && stock?.movementId && (
+        <small style={{ overflowWrap: 'anywhere' }}>ID de entrega para Inventario · {stock.movementId}</small>
+      )}
       {status === 'delivered' && stock?.rollId && stock.rollRemaining != null && (
         <span>
           Saldo del rollo después de esta entrega · {saleQuantity({ quantity: stock.rollRemaining, inventoryUnit: 'm' })}
         </span>
       )}
-      {editable && status !== 'delivered' && (
+      {editable && !credited && status !== 'delivered' && (
         <div className={styles.actions}>
           {status === 'reserved' ? (
             <>
@@ -445,9 +451,17 @@ export function DocumentDetail({
           <span>Subtotal {money(doc.totalCents + discountCents)} · Descuentos −{money(discountCents)}</span>
         )}
         <strong>Total {money(doc.totalCents)}</strong>
+        {!!doc.creditedCents && (
+          <>
+            <span>Notas de crédito −{money(doc.creditedCents)}</span>
+            <strong>Venta neta {money(doc.totalCents - doc.creditedCents)}</strong>
+          </>
+        )}
         {summary && (
           <>
             <span>{estimate ? 'Anticipos' : 'Recibido'} {money(summary.receivedCents)}</span>
+            {!!doc.refundedCents && <span>Reembolsado {money(doc.refundedCents)}</span>}
+            {!!doc.refundDueCents && <strong>Por devolver {money(doc.refundDueCents)}</strong>}
             {estimate && doc.status === 'converted' ? (
               <p>Consulta el saldo actual en la factura vinculada.</p>
             ) : (
@@ -652,6 +666,15 @@ export function DocumentDetail({
             </button>
           )}
         </div>
+      )}
+      {!estimate && !doc.sourceAppointmentId && (
+        <InvoiceAdjustments
+          document={doc}
+          stock={result.stock}
+          editable={access.canClassify && !mode && !!summary && !result.paymentWarning}
+          locked={locked}
+          onSubmit={onSubmit}
+        />
       )}
       {doc.type === 'invoice' && !doc.sourceAppointmentId && doc.lines.some((l) => l.kind === 'product') && (
         <div>

@@ -8,8 +8,10 @@ import { commercialRequest, CommercialRequestError } from '@/lib/commercial-work
 import type { Account } from './accounting-model';
 import styles from './accounting.module.css';
 
-export type View = 'expenses' | 'accounts' | 'report' | 'distribution' | 'replenishment';
+export type View = 'expenses' | 'accounts' | 'report' | 'distribution' | 'replenishment' | 'bank' | 'opening';
 const titles = {
+  opening: ['Saldos iniciales', 'Compara las cuentas por cobrar y las existencias con los archivos de apertura.'],
+  bank: ['Conciliación bancaria', 'Compara el extracto y los movimientos del ERP. Revisa los saldos y las diferencias antes de cerrar.'],
   replenishment: ['Reposición de inventario', 'Concilia las salidas de stock, los cobros y las transferencias a los fondos de reposición.'],
   distribution: ['Distribución de cobros', 'Compara lo facturado con el efectivo recibido y revisa cuánto corresponde a cada destino.'],
   expenses: [
@@ -54,6 +56,16 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
         {canReport && (
           <Link href="/expenses/stock-replenishment/" aria-current={view === 'replenishment' ? 'page' : undefined}>
             Reposición
+          </Link>
+        )}
+        {canReport && (
+          <Link href="/expenses/bank-reconciliation/" aria-current={view === 'bank' ? 'page' : undefined}>
+            Conciliación bancaria
+          </Link>
+        )}
+        {canReport && (
+          <Link href="/expenses/opening-review/" aria-current={view === 'opening' ? 'page' : undefined}>
+            Saldos iniciales
           </Link>
         )}
         <Link href="/estimates/">Estimates</Link>

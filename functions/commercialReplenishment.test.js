@@ -211,3 +211,25 @@ test('funding source distinguishes new cash on a different SKU from an earlier o
   const uncertain=summary([...entries,bank(40000)]);
   assert.deepEqual([uncertain.netDueCents,uncertain.dueFromCashCents],[20000,null]);
 });
+
+test('an inspected return lowers matched physical cost, never applies to a different delivery or debits a receipt',()=>{
+  const delivered=event('sold',12000,{saleId:'INV1',matchedPhysicalCents:12000});
+  const returned=event('back',-3000,{type:'customer_return',originalMovementId:'sold',originalSaleId:'INV1'});
+  const paid=receipt('INV1',9000,{deliveryId:'sold'});
+  const fund=summary([returned,paid,delivered]);
+  assert.equal(fund.netDueCents,9000);
+  assert.equal(fund.coveredByCashCents,9000);
+  assert.equal(fund.cashCents,9000);
+  assert.equal(delivered.matchedPhysicalCents,12000);
+  assert.equal(summary([delivered,paid,{...returned,originalSaleId:'other'}]).netDueCents,null);
+  assert.equal(summary([delivered,paid,{...returned,amountCents:-13000}]).netDueCents,null);
+});
+
+test('internal losses in vans and direct warehouse issues do not double the funded dispatch',()=>{
+  const props={bucket:'consumables',date:'2026-12-12',itemKind:'material',itemId:'tape'};
+  const rows=[event('out',1500,{...props,type:'transfer_out'}),event('accident',0,{...props,type:'stock_damage'}),
+    event('lost',500,{...props,type:'stock_loss'})];
+  const result=internalDispatches(rows,[],'2026-12-07','2026-12-13');
+  assert.equal(result.netCents,2000);
+  assert.equal(result.directCents,500);
+});

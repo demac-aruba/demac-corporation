@@ -236,3 +236,166 @@ test('editing an unapproved estimate saves the exact previous version and preser
   await run('approve_estimate', { estimateId: original.id, expectedVersion: 2, approvalReference: 'Firma V2' });
   await rejects(run('update_estimate', { ...request, expectedVersion: 3 }), 'invalid_transition');
 });
+
+const finance = { canDiscount: true, actorId: 'finance-test' };
+const creditInput = invoice => ({
+  invoiceId: invoice.id, expectedVersion: invoice.version, reference: 'CORR 102', reason: 'Corrección de importe',
+  amountCents: 10000, lines: [{ lineId: 'line-1', amountCents: 10000 }],
+});
+const refundInput = invoice => ({
+  invoiceId: invoice.id, expectedVersion: invoice.version, reference: 'POS 120', reason: 'Reembolso confirmado',
+  amountCents: 250, method: 'pos', executed: true,
+});
+
+test('finance credits preserve gross sale and immutable receipts, enforce net collections and limit reimbursements', async () => {
+  const { records, create, run } = workspace();
+  const invoice = await create('create_invoice');
+  await rejects(run('issue_credit_note', creditInput(invoice)), 'permission-denied');
+  const credit = await run('issue_credit_note', creditInput(invoice), finance);
+  assert.equal(credit.adjustment.id, 'DEMAC-CN-2026-000001');
+  assert.equal(credit.adjustment.date, '2026-12-07');
+  assert.equal(credit.adjustment.createdBy, finance.actorId);
+  assert.deepEqual(credit.adjustment.lines[0].account, invoice.lines[0].account);
+  assert.equal(credit.document.balanceCents, 123750);
+  assert.equal(credit.document.refundDueCents, 0);
+  assert.deepEqual(credit.document.lines, invoice.lines);
+  await rejects(run('issue_credit_note', creditInput(invoice), finance), 'version_conflict');
+  await rejects(run('issue_credit_note', { ...creditInput(credit.document), reference: ' corr   102 ' }, finance), 'adjustment_duplicate');
+  await rejects(run('record_invoice_refund', refundInput(credit.document), finance), 'refund_balance');
+  const pay = { invoiceId: invoice.id, expectedVersion: 2, receivedDate: basic.date, amount: '1237.51', method: 'cash', requestId: 'p1' };
+  await rejects(run('record_invoice_payment', pay), 'payment_balance');
+  const paid = await run('record_invoice_payment', { ...pay, amount: '1237.50' });
+  assert.equal(paid.document.balanceCents, 0);
+  const input = { ...creditInput(paid.document), reference: 'CORR 103' };
+  const next = await run('issue_credit_note', input, finance);
+  assert.equal(next.document.balanceCents, 0);
+  assert.equal(next.document.refundDueCents, 10000);
+  const refund = refundInput(next.document);
+  await rejects(run('record_invoice_refund', refund), 'permission-denied');
+  await rejects(run('record_invoice_refund', { ...refund, executed: false }, finance), 'refund_evidence');
+  await rejects(run('record_invoice_refund', { ...refund, method: 'other' }, finance), 'refund_evidence');
+  await rejects(run('record_invoice_refund', { ...refund, amountCents: 10001 }, finance), 'refund_balance');
+  const a = await run('record_invoice_refund', refund, finance);
+  assert.equal(a.adjustment.id, 'DEMAC-REF-2026-000001');
+  assert.equal(a.document.refundDueCents, 9750);
+  const end = { ...refundInput(a.document), amountCents: 9750 };
+  await rejects(run('record_invoice_refund', end, finance), 'adjustment_duplicate');
+  const b = await run('record_invoice_refund', { ...end, reference: 'POS 121' }, finance);
+  assert.equal(b.document.refundDueCents, 0);
+  assert.equal(b.document.refundedCents, 10000);
+  assert.equal(b.document.receivedCents, 123750);
+  assert.equal(b.document.creditedCents, 20000);
+  assert.equal(b.document.totalCents, invoice.totalCents);
+  assert.equal(b.document.balanceCents, 0);
+  assert.deepEqual(records.get('payments/' + paid.receipt.id), paid.receipt);
+  assert.equal([...records.keys()].filter(k => k.startsWith('payments/')).length, 1);
+  assert.equal([...records.keys()].filter(k => k.startsWith(root + '/adjustments/')).length, 4);
+  await rejects(run('record_invoice_refund', { ...refundInput(b.document), reference: 'POS 122' }, finance), 'refund_balance');
+});
+
+test('credit evidence, line caps, stock reservations, protected dates and number collisions fail closed', async () => {
+  const { records, create, run } = workspace();
+  const invoice = await create('create_invoice');
+  const input = creditInput(invoice);
+  const issue = data => run('issue_credit_note', { ...input, ...data }, finance);
+  await rejects(issue({ reason: ' ' }), 'adjustment_evidence');
+  await rejects(issue({ reference: ' ' }), 'adjustment_evidence');
+  await rejects(issue({ date: '2020-01-01' }), 'adjustment_input');
+  await rejects(issue({ amountCents: 1.5 }), 'adjustment_input');
+  await rejects(issue({ amountCents: 100 }), 'credit_total');
+  await rejects(issue({ lines: [input.lines[0], input.lines[0]] }), 'credit_lines');
+  await rejects(issue({ lines: [{ lineId: 'line-3', amountCents: 1 }] }), 'credit_lines');
+  await rejects(issue({ lines: [{ lineId: 'line-1', amountCents: -1 }] }), 'credit_lines');
+  const path = root + '/documents/' + invoice.id;
+  const stockPath = path + '/fulfillments/line-1';
+  records.set(stockPath, { invoiceId: invoice.id, lineId: 'line-1', status: 'reserved' });
+  await rejects(issue({}), 'credit_reservation');
+  records.get(stockPath).status = 'delivered';
+  const first = await issue({});
+  assert.equal(records.get(stockPath).status, 'delivered');
+  const rest = { reference: 'CORR-104', expectedVersion: first.document.version, amountCents: 123750,
+    lines: [{ lineId: 'line-1', amountCents: 90000 }, { lineId: 'line-2', amountCents: 33750 }] };
+  await rejects(issue({ ...rest, lines: [{ lineId: 'line-1', amountCents: 90001 }] }), 'credit_lines');
+  records.delete(root + '/counters/CN-2026');
+  await rejects(issue(rest), 'number_conflict');
+  records.set(root + '/counters/CN-2026', { last: 1 });
+  const final = await issue(rest);
+  assert.equal(final.document.balanceCents, 0);
+  assert.equal(final.document.creditedCents, invoice.totalCents);
+  assert.equal(final.document.refundDueCents, 0);
+  records.get(path).adjustments[0].lines[0].amountCents--;
+  await rejects(issue({ ...rest, expectedVersion: final.document.version }), 'failed-precondition');
+  const { data, options } = appointmentFixture();
+  const appointment = await run('create_appointment_invoice', data, options);
+  await rejects(run('issue_credit_note', creditInput(appointment.document), finance), 'use_appointment_receipts');
+});
+
+test('an inconsistent accountant copy blocks subsequent credits and collections, and a fully credited line cannot reserve', async () => {
+  const { processInvoiceStock } = require('./commercialOperations');
+  const { records, create, run } = workspace();
+  const invoice = await create('create_invoice');
+  const data = { ...creditInput(invoice), amountCents: 100000, lines: [{ lineId: 'line-1', amountCents: 100000 }] };
+  const { document, adjustment } = await run('issue_credit_note', data, finance);
+  await rejects(processInvoiceStock({ invoice: document, input: { lineId: 'line-1', operation: 'reserve' } }), 'line_credited');
+  records.get(root + '/adjustments/' + adjustment.id).reference = 'changed';
+  await rejects(run('record_invoice_payment', { invoiceId: invoice.id, expectedVersion: 2, receivedDate: basic.date,
+    amount: '10', method: 'cash', requestId: 'payment' }), 'failed-precondition');
+  await rejects(run('issue_credit_note', { ...creditInput(document), reference: 'extra',
+    lines: [{ lineId: 'line-2', amountCents: 10000 }] }, finance), 'failed-precondition');
+});
+
+test('physical returns are optional, bound to the delivery, quantity checked, cost private, one note per return movement', async () => {
+  const { records, create, run } = workspace();
+  const invoice = await create('create_invoice', { ...basic, lines: [{ ...basic.lines[0], quantity: 2 }, basic.lines[1]] });
+  const path = root + '/documents/' + invoice.id;
+  const movementId = 'IM-return-1';
+  const detail = { lineId: 'line-1', amountCents: 10000, returnMovementId: movementId };
+  const input = { ...creditInput(invoice), lines: [detail] };
+  const issue = (patch = {}) => run('issue_credit_note', { ...input, ...patch }, finance);
+  await rejects(issue(), 'credit_return');
+  records.set(path + '/fulfillments/line-1', { invoiceId: invoice.id, lineId: 'line-1', status: 'delivered',
+    productId: 'split', customerId, quantity: 2, movementId: 'IM-delivery' });
+  const event = { movementId, type: 'customer_return', originalMovementId: 'IM-delivery', originalSaleId: invoice.id,
+    itemId: 'split', itemKind: 'product', date: basic.date, occurredAt: basic.date + 'T22:00:00Z',
+    quantity: 1, amountCents: -69000, costCents: -69000, destinationLocationId: 'WH-MAIN' };
+  const save = (patch = {}) => records.set(root + '/stockReplenishmentEvents/' + movementId, { ...event, ...patch });
+  save();
+  await rejects(issue(), 'credit_return');
+  const physical = { ...event, id: movementId, inspected: true };
+  records.set('inventoryMovements/' + movementId, { ...physical, inspected: false });
+  await rejects(issue(), 'credit_return');
+  records.set('inventoryMovements/' + movementId, { ...physical, quantity: 2 });
+  await rejects(issue(), 'credit_return');
+  records.set('inventoryMovements/' + movementId, physical);
+  for (const change of [{ originalMovementId: 'IM-other' }, { originalSaleId: 'other' }, { itemId: 'other' },
+    { type: 'stock_damage' }, { quantity: 3 }, { quantity: 0.5 }, { quantity: 0 }, { quantity: '1' },
+    { date:'2026-12-08', occurredAt:'2026-12-08T12:00:00Z' }]) {
+    save(change);
+    records.set('inventoryMovements/' + movementId, { ...physical, ...change });
+    await rejects(issue(), 'credit_return');
+  }
+  save();
+  records.set('inventoryMovements/' + movementId, physical);
+  await rejects(issue({ lines: [{ ...detail, lineId: 'line-2' }] }), 'credit_return');
+  await rejects(issue({ lines: [{ ...detail, returnedQuantity: 2 }] }), 'credit_lines');
+  const result = await issue();
+  assert.equal(result.adjustment.lines[0].returnMovementId, movementId);
+  assert.equal(result.adjustment.lines[0].returnedQuantity, 1);
+  assert.doesNotMatch(JSON.stringify(result), /costCents|69000/);
+  assert.deepEqual(records.get(root + '/stockReplenishmentEvents/' + movementId), event);
+  const next = { reference: 'CN-02', expectedVersion: 2 };
+  await rejects(issue(next), 'credit_return');
+  const secondId = 'IM-return-2';
+  const secondLine = { ...detail, returnMovementId: secondId };
+  records.set(root + '/stockReplenishmentEvents/' + secondId, { ...event, movementId: secondId, quantity: 2 });
+  records.set('inventoryMovements/' + secondId, { ...physical, id: secondId, quantity: 2 });
+  await rejects(issue({ ...next, lines: [secondLine] }), 'credit_return');
+  records.get('inventoryMovements/' + secondId).quantity = 1;
+  records.get('inventoryMovements/' + movementId).inspected = false;
+  await rejects(run('record_invoice_payment', { invoiceId: invoice.id, expectedVersion: 2, receivedDate: basic.date,
+    amount: '100', method: 'cash', requestId: 'payment-check' }), 'failed-precondition');
+  records.get('inventoryMovements/' + movementId).inspected = true;
+  records.get(root + '/stockReplenishmentEvents/' + secondId).quantity = 1;
+  const last = await issue({ ...next, lines: [secondLine] });
+  assert.deepEqual(last.document.adjustments.map(item => item.lines[0].returnedQuantity), [1, 1]);
+});

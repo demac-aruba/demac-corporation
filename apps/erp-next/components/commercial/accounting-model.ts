@@ -40,6 +40,7 @@ export type Expense = {
   lines: {
     lineId: string;
     purchase?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; unit: string;
+      packCount?: number; packSize?: number; packLandedCostCents?: number; presentationOf?: number;
       rollCount?: number; rollLength?: number; rollLandedCostCents?: number;
       unitLandedCostCents: number; use: 'equipment' | 'material' | 'consumable' | 'internal' };
     accountId: string;
@@ -58,6 +59,14 @@ export const reportKinds = {
   receipt: 'Cobro',
   expense: 'Gasto',
   inventory_purchase: 'Compra de inventario',
+  credit_note: 'Nota de crédito',
+  refund: 'Reembolso',
+  delivery: 'Costo de mercancía entregada',
+  work_order: 'Materiales de orden de trabajo',
+  return: 'Costo de mercancía devuelta',
+  loss: 'Daño, pérdida o desperdicio',
+  internal_use: 'Consumo interno',
+  review: 'Revisión de inventario',
 } as const;
 
 export type ReportRow = {
@@ -70,7 +79,19 @@ export type ReportRow = {
   accountCode: string;
   accountName: string;
   description: string;
-  amountCents: number;
+  amountCents: number | null;
+  invoiceId?: string;
+  discountCents?: number;
+  appointmentId?: string;
+  movementId?: string;
+  returnMovementId?: string;
+  movementType?: string;
+  locationId?: string;
+  rollId?: string;
+  unit?: string;
+  sourceExpenseId?: string;
+  sourceLineId?: string;
+  reviewReason?: string;
   party: string;
   itemKind?: string;
   catalogItemId?: string;
@@ -136,21 +157,83 @@ export function isDescendant(account: Account, ancestorId: string, accounts: Acc
   return false;
 }
 
+function checkedSum(...amounts: number[]) {
+  const cents = Number(amounts.reduce((sum, amount) => sum + BigInt(amount), 0n));
+  if (!Number.isSafeInteger(cents)) throw new Error('El importe supera el máximo para una exportación.');
+  return cents;
+}
+
 export function reportGroups(rows: ReportRow[]) {
-  const totals: Record<keyof typeof reportKinds, number> = {
-    invoice: 0,
-    receipt: 0,
-    expense: 0,
-    inventory_purchase: 0,
-  };
+  const totals = { invoice: 0, receipt: 0, expense: 0, inventory_purchase: 0 };
+  const additional = { credit_note: 0, refund: 0, delivery: 0, work_order: 0, return: 0, loss: 0, internal_use: 0 };
+  const pending = new Map<ReportRow, string>();
+  let discountCents = 0;
+  const credits = new Map<string, number>();
+  const movements = new Set<string>();
+  const deliveries = new Set<string>();
   for (const row of rows) {
-    if (!Object.hasOwn(reportKinds, row.kind) || !Number.isSafeInteger(row.amountCents))
-      throw new Error('El reporte incluye un importe o tipo desconocido.');
-    totals[row.kind] += row.amountCents;
-    if (!Number.isSafeInteger(totals[row.kind]))
-      throw new Error('El importe supera el máximo para una exportación.');
+    if (row.movementId) {
+      if (movements.has(row.movementId)) throw new Error('El reporte repite una salida de inventario.');
+      movements.add(row.movementId);
+    }
+    const link = JSON.stringify([row.invoiceId, row.lineId]);
+    if (row.kind === 'delivery' || (row.kind === 'review' && row.movementType === 'commercial_reservation_committed' &&
+        row.lineId !== row.movementId && row.invoiceId)) {
+      if (!row.invoiceId || !row.movementId || deliveries.has(link))
+        throw new Error('La entrega no corresponde a una única línea de venta.');
+      deliveries.add(link);
+    }
+    if (row.kind === 'review') {
+      if (row.amountCents !== null || !row.reviewReason) throw new Error('La incidencia requiere conciliación.');
+      pending.set(row, row.reviewReason);
+      continue;
+    }
+    const amount = row.amountCents;
+    const negative = ['credit_note', 'refund', 'return'].includes(row.kind);
+    if (!Object.hasOwn(reportKinds, row.kind) || amount === null || !Number.isSafeInteger(amount) ||
+        (negative ? amount > 0 : amount < 0)) throw new Error('El reporte incluye un importe o tipo desconocido.');
+    if (row.kind === 'invoice' && row.discountCents !== undefined) {
+      if (!Number.isSafeInteger(row.discountCents) || row.discountCents < 0)
+        throw new Error('El descuento requiere conciliación.');
+      discountCents = checkedSum(discountCents, row.discountCents);
+    }
+    if (row.kind === 'credit_note') {
+      if (!row.invoiceId) throw new Error('La nota de crédito requiere una factura.');
+      credits.set(link, checkedSum(credits.get(link) || 0, -amount));
+    }
+    if (row.kind === 'invoice' || row.kind === 'receipt' || row.kind === 'expense' || row.kind === 'inventory_purchase')
+      totals[row.kind] = checkedSum(totals[row.kind], amount);
+    else additional[row.kind] = checkedSum(additional[row.kind], amount);
   }
-  return { totals };
+  for (const row of rows) {
+    if (row.kind !== 'invoice' || row.itemKind !== 'product') continue;
+    const key = JSON.stringify([row.documentId, row.lineId]);
+    if (deliveries.has(key) || (credits.has(key) && credits.get(key) === row.amountCents)) continue;
+    pending.set(row, row.appointmentId ? 'Concilia la salida con la orden de la cita ' + row.appointmentId + '.'
+      : 'Falta la entrega de esta línea al cierre del período.');
+  }
+  const netSales = checkedSum(totals.invoice, additional.credit_note);
+  const netCash = checkedSum(totals.receipt, additional.refund);
+  const costs = checkedSum(additional.delivery, additional.work_order, additional.return);
+  const gross = pending.size ? null : checkedSum(netSales, -costs);
+  const operating = gross === null ? null : checkedSum(gross, -totals.expense, -additional.loss, -additional.internal_use);
+  const statement = [
+    { label: 'Importe antes de descuentos', value: checkedSum(totals.invoice, discountCents) },
+    { label: 'Descuentos en factura', value: -discountCents },
+    { label: 'Ventas facturadas', value: totals.invoice, total: true },
+    { label: 'Notas de crédito', value: additional.credit_note },
+    { label: 'Ventas netas', value: netSales, total: true },
+    { label: 'Productos y materiales entregados', value: -additional.delivery },
+    { label: 'Materiales consumidos en órdenes de trabajo', value: -additional.work_order },
+    { label: 'Costo recuperado por devoluciones físicas', value: -additional.return },
+    { label: 'Costo de ventas documentado (COGS)', value: -costs, total: true },
+    { label: 'Utilidad bruta', value: gross, total: true },
+    { label: 'Gastos registrados', value: -totals.expense },
+    { label: 'Daños, pérdidas y desperdicios', value: -additional.loss },
+    { label: 'Consumo interno', value: -additional.internal_use },
+    { label: 'Resultado operativo', value: operating, total: true },
+  ];
+  return { totals, additional, netSales, netCash, costs, gross, operating, statement, pending };
 }
 
 function csvText(value: string | number | undefined | null): string {
@@ -162,6 +245,7 @@ function csvText(value: string | number | undefined | null): string {
 export type ReportPeriod = { from: string; to: string; asOf: string };
 
 export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
+  const { pending } = reportGroups(rows);
   const header = [
     'Desde',
     'Hasta',
@@ -181,7 +265,19 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
     'SKU',
     'Cantidad',
     'Referencia',
-    'Método de cobro',
+    'Método de pago',
+    'Unidad',
+    'Factura vinculada',
+    'Cita',
+    'Movimiento de inventario',
+    'Devolución vinculada a crédito',
+    'Operación física',
+    'Ubicación',
+    'Rollo',
+    'Compra de origen',
+    'Línea de compra',
+    'Observaciones',
+    'Descuento ya aplicado (AWG)',
     'Importe (AWG)',
   ].join(',');
   const lines = rows.map((row) => {
@@ -205,9 +301,19 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
       row.quantity,
       row.reference,
       row.method,
+      row.unit,
+      row.invoiceId,
+      row.appointmentId,
+      row.movementId,
+      row.returnMovementId,
+      row.movementType,
+      row.locationId,
+      row.rollId,
+      row.sourceExpenseId,
+      row.sourceLineId,
+      pending.get(row),
     ];
-    if (!Number.isSafeInteger(row.amountCents)) throw new Error('Importe inválido.');
-    return [...fields.map(csvText), decimalCents(row.amountCents)].join(',');
+    return [...fields.map(csvText), row.discountCents === undefined ? '' : decimalCents(row.discountCents), row.amountCents === null ? '' : decimalCents(row.amountCents)].join(',');
   });
   return '\uFEFF' + [header, ...lines].join('\r\n');
 }
@@ -218,7 +324,8 @@ export function hierarchyTotals(rows: ReportRow[]) {
     { kind: ReportRow['kind']; path: string; code: string; amountCents: number }
   >();
   for (const row of rows) {
-    if (row.kind === 'receipt') continue;
+    if (!['invoice', 'credit_note', 'expense', 'inventory_purchase'].includes(row.kind)) continue;
+    if (row.amountCents === null) throw new Error('Falta el importe de una línea contable.');
     const ancestors = row.accountHierarchy;
     if (!Array.isArray(ancestors) || !ancestors.length || ancestors.at(-1)?.id !== row.accountId)
       throw new Error('La jerarquía histórica de una línea requiere revisión.');
@@ -244,15 +351,19 @@ export function hierarchyTotals(rows: ReportRow[]) {
 }
 
 export function accountantSummaryCsv(rows: ReportRow[], period: ReportPeriod) {
-  const { totals } = reportGroups(rows);
+  const { totals, additional, pending } = reportGroups(rows);
   const header = 'Desde,Hasta,Corte UTC,Nivel,Tipo,Código,Cuenta o categoría,Importe (AWG)';
-  const lines = Object.entries(totals).map(
+  const lines = Object.entries({ ...totals, ...additional }).map(
     ([kind, amount]) =>
       [period.from, period.to, period.asOf, 'Total por tipo', reportKinds[kind as ReportRow['kind']], '', '']
         .map(csvText)
         .join(',') +
       ',' +
       decimalCents(amount),
+  );
+  if (pending.size) lines.push(
+    [period.from, period.to, period.asOf, 'Pendiente', 'Ver detalle', '', 'Partidas sin conciliar · ' + pending.size]
+      .map(csvText).join(',') + ',',
   );
   for (const group of hierarchyTotals(rows)) {
     lines.push(
@@ -272,4 +383,22 @@ export function accountantSummaryCsv(rows: ReportRow[], period: ReportPeriod) {
     );
   }
   return '\uFEFF' + [header, ...lines].join('\r\n');
+}
+
+
+export function operatingStatementCsv(rows: ReportRow[], period: ReportPeriod) {
+  const { statement, totals, additional, netCash, pending } = reportGroups(rows);
+  const lines = ['Desde,Hasta,Corte UTC,Sección,Concepto,Importe (AWG)'];
+  const write = (section: string, concept: string, amount: number | null) => lines.push(
+    [period.from, period.to, period.asOf, section, concept].map(csvText).join(',') + ',' +
+      (amount === null ? '' : decimalCents(amount)),
+  );
+  write('Base', 'Emisión y salida física. Antes de impuestos y cargos no registrados como gastos.', null);
+  if (pending.size) write('Pendiente', 'Revisar partidas antes de cerrar · ' + pending.size, null);
+  for (const row of statement) write(row.total ? 'Subtotal o resultado' : 'Componente', row.label, row.value);
+  write('Conciliación', 'Cobros', totals.receipt);
+  write('Conciliación', 'Reembolsos', additional.refund);
+  write('Conciliación', 'Cobros netos', netCash);
+  write('Conciliación', 'Compras de inventario', totals.inventory_purchase);
+  return '\uFEFF' + lines.join('\r\n');
 }

@@ -375,3 +375,34 @@ test('supplier form buys cable by roll, quotes by metre, and submits partial rec
   assert.equal(supplierReceiptUnits(loose,1.25,'1,25'),1.25);
   assert.throws(()=>supplierReceiptUnits({...loose,unit:'pieza'},2,'1,25'));
 });
+
+test('linked presentations share one current policy, price independently and accept whole packs only', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand, supplierReceiptUnits } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const date = '2026-12-14';
+  const header = { date, supplier:'Proveedor', reference:'A-1', currency:'AWG', wire:'', generalImport:'' };
+  const parent = { ...newPurchaseLine('material'), isNew:true,itemId:'bracket',sku:'S-12',name:'Soportes',
+    quantity:'2', unit:'pieza', packSize:'12', unitCost:'141.99', marketing:'10',profit:'25',operations:'18',finalPrice:'35' };
+  const child = { ...parent, key:'b',baseKey:parent.key,unitCost:'71.01',packSize:'6',profit:'15' };
+  const cable = { ...parent,key:'c',itemId:'wire',sku:'S-13',name:'Cable',unit:'metros',rollLength:'50',packSize:undefined };
+  const long = { ...cable,key:'d',baseKey:cable.key,rollLength:'100',unitCost:'200' };
+  const preview = previewPurchaseLine(header,parent,date);
+  assert.equal(preview.pack.units,24);
+  assert.equal(preview.pack.full.landed,14199n);
+  assert.equal(preview.cost.landed,1183n);
+  assert.equal(preview.cost.landedTotal,28398n);
+  const { lines } = supplierBillCommand(header,[parent,cable,child,long],date);
+  assert.deepEqual(lines.map(line=>line.presentationOf),[undefined,undefined,1,2]);
+  assert.deepEqual(lines.map(line=>line.profit),['25','25','25','25']);
+  assert.deepEqual(lines.map(line=>line.packSize),[12,undefined,6,undefined]);
+  assert.equal(lines[3].rollLength,100);
+  assert.equal(lines[2].unitCost,'71.01');
+  assert.equal(lines[2].baseKey,undefined);
+  assert.equal(supplierReceiptUnits(lines[0],24,'1'),12);
+  assert.equal(supplierReceiptUnits(lines[2],12,'2'),12);
+  for (const value of ['0','-2','1.5','3']) assert.throws(()=>supplierReceiptUnits(lines[0],24,value));
+  for (const patch of [{packSize:'1'},{packSize:'1.5'},{packSize:'12'},{packSize:'100001'},{quantity:'0.5'},
+    {rollLength:'50'}, {baseKey:'missing'}])
+    assert.throws(()=>supplierBillCommand(header,[parent,{...child,...patch}],date));
+  assert.throws(()=>supplierBillCommand(header,[child,parent],date));
+});

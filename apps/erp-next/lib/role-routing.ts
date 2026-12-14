@@ -11,7 +11,11 @@ export function defaultAuthenticatedRoute(role: UserRole) {
 
 export function isAuthenticatedRouteAllowed(pathname: string, role: UserRole) {
   const normalized = pathname || '/';
-  if (['/expenses/accountant-report', '/expenses/cash-distribution'].some((path) => normalized === path || normalized.startsWith(path + '/'))) {
+  const reports = [
+    '/expenses/accountant-report', '/expenses/cash-distribution', '/expenses/stock-replenishment',
+    '/expenses/bank-reconciliation', '/expenses/opening-review',
+  ];
+  if (reports.some((path) => normalized === path || normalized.startsWith(path + '/'))) {
     return commercialWorkspaceEnabled && accountantReportRoles.includes(role);
   }
   return roleItems(role).some((item) => normalized === item.href || normalized.startsWith(`${item.href}/`));

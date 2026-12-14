@@ -60,6 +60,7 @@ const entry =
   "import './app/globals.css';import React from 'react';import {createRoot} from 'react-dom/client';import {CommercialDocuments} from './components/commercial/documents';createRoot(document.getElementById('app')).render(<CommercialDocuments type={location.pathname.startsWith('/invoice')?'invoice':'estimate'}/>);";
 let dropPaymentResponse = true;
 let dropAdvanceResponse = true;
+let dropRefundResponse = true;
 async function run() {
   await build({
     absWorkingDir: app,
@@ -121,6 +122,12 @@ async function run() {
         const result = await api.execute('demo-office', envelope);
         if (envelope.action === 'record_invoice_payment' && dropPaymentResponse) {
           dropPaymentResponse = false;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
+        if (envelope.action === 'record_invoice_refund' && dropRefundResponse) {
+          dropRefundResponse = false;
           res.writeHead(503);
           res.end();
           return;
@@ -223,6 +230,41 @@ async function run() {
     assert.doesNotMatch(printed, /4211|4160|labor-installation|residential-split/);
     assert.ok((await popup.pdf()).length > 5000);
     await popup.close();
+    // A note can reduce the receivable to zero and create a debt to the customer.
+    // Recovery after a lost response records the actual refund just once.
+    await button('Nueva nota de crédito').click();
+    await page.getByLabel('Acreditar Split de prueba en Afl').fill('800');
+    await page.getByLabel('ID de devolución física (opcional)').fill('IM-invalid');
+    await page.getByLabel('Referencia del comprobante').fill('CN-INTERNA-1');
+    await page.getByLabel('Motivo del ajuste').fill('MOTIVO-INTERNO');
+    await page.getByText(/Por devolver Afl 50,00/).waitFor();
+    await button('Emitir nota de crédito').click();
+    await page.getByText(/Revisa la devolución física/).first().waitFor();
+    await page.getByLabel('ID de devolución física (opcional)').fill('');
+    await button('Emitir nota de crédito').click();
+    await button('Registrar reembolso').click();
+    await page.getByLabel('Reembolso en Afl').fill('30');
+    await page.getByLabel('Referencia del comprobante').fill('PAGO-INTERNO-1');
+    await page.getByLabel('Motivo del ajuste').fill('MOTIVO-INTERNO');
+    assert.equal(await button('Confirmar reembolso').isDisabled(), true);
+    await page.getByLabel(/Confirmo que ya se devolvió/).check();
+    await button('Confirmar reembolso').click();
+    await button('Recuperar resultado').waitFor();
+    await page.reload();
+    await button('Recuperar resultado').click();
+    await page.locator('strong').filter({ hasText: 'Por devolver Afl 20,00' }).waitFor();
+    assert.equal(await button('Registrar pago').count(), 0);
+    assert.equal([...db.store.keys()].filter(k => k.includes('/adjustments/')).length, 2);
+    assert.equal(db.read('commercialProductStock/split').balances['WH-MAIN'].onHand, 1);
+    for (const [index, expected] of [[0, 'Total acreditado Afl 800,00'], [1, 'Total reembolsado Afl 30,00'], [2, 'Por devolver Afl 20,00']]) {
+      const noteWait = page.waitForEvent('popup');
+      await (index === 2 ? button('Imprimir / guardar PDF') : button('Imprimir comprobante').nth(index)).click();
+      const note = await noteWait;
+      await note.getByText(expected, { exact: true }).waitFor();
+      assert.doesNotMatch(await note.locator('body').innerText(), /MOTIVO-INTERNO|PAGO-INTERNO|CN-INTERNA|residential-split|demo-office/);
+      assert.ok((await note.pdf()).length > 5000);
+      await note.close();
+    }
     // Booking captures a price and a receipt independently from the current catalog.
     db.write('appointments/visit', {
       customerId: 'demo-client',
@@ -268,6 +310,7 @@ async function run() {
     await page.getByLabel('Cuenta de ingresos', { exact: true }).selectOption('labor-installation');
     await button('Emitir factura').click();
     await page.getByText('Saldo Afl 75,00', { exact: true }).waitFor();
+    assert.equal(await button('Nueva nota de crédito').count(), 0);
     assert.equal(await button('Registrar pago').count(), 0);
     assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 2);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -359,6 +402,7 @@ async function run() {
     await page.getByText('Saldo Afl 649,00', { exact: true }).waitFor();
     assert.equal(payments().length, 3);
     await verifyPrinted(false);
+    assert.equal(await button('Nueva nota de crédito').count(), 0);
     await button('Registrar pago').click();
     await payAmount.fill('649');
     await button('Confirmar pago').click();
@@ -380,6 +424,15 @@ async function run() {
     await button('Emitir factura').click();
     await page.getByText('Saldo Afl 989,50', { exact: true }).waitFor();
 
+    await button('Nueva nota de crédito').click();
+    await button('Acreditar todo el importe restante').click();
+    await page.getByLabel('Referencia del comprobante').fill('CN-INTERNA-2');
+    await page.getByLabel('Motivo del ajuste').fill('Cancelación de prueba');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await button('Emitir nota de crédito').click();
+    await page.getByText('Línea acreditada por completo', { exact: true }).waitFor();
+    assert.equal(await button('Reservar stock').count(), 0);
+    assert.equal(await button('Registrar reembolso').count(), 0);
     // A technician reports 10 metres and one bracket at this customer's property.
     // Price per metre and chargeable quantity stay separate from the size of the roll.
     await page.goto(origin + '/invoices/');
@@ -464,7 +517,7 @@ async function run() {
     assert.deepEqual(db.read('commercialProductStock/wire'), wire);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
+      'PASS: Chromium desktop/mobile, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));

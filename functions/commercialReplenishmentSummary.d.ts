@@ -4,7 +4,7 @@ export type Balance = { physicalCents:number; cashCents:number; transferredCents
 export type Position = { bucket:Bucket; itemKind:'product'|'material'; itemId:string; physicalCents:number; cashCents:number; invoiceId?:string;lineId?:string;deliveryId?:string };
 export type Opening = { date:string; buckets:Record<Bucket,Balance>; positions?:Position[]; reason:string; version:number };
 export type Entry = { key:string; kind:'physical'|'cash'|'bank'; bucket:Bucket; amountCents:number; periodCents:number;
-  type?:string; sourceLocationId?:string; destinationLocationId?:string;
+  type?:string; originalMovementId?:string; originalSaleId?:string; sourceLocationId?:string; destinationLocationId?:string;
   itemId?:string; itemKind?:string; date?:string; movementId?:string; saleId?:string; invoiceId?:string; lineId?:string;
   transferId?:string; workOrderId?:string; deliveryId?:string; description?:string; fromCashCents?:number|null; matchedPhysicalCents?:number|null };
 export type Warning = {id:string;bucket:Bucket|null;reason:string;date?:string;itemKind?:string};

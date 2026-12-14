@@ -1,0 +1,49 @@
+.statement table tbody tr[data-total] > th[scope='row'] {
+  background: var(--surface-2);
+  font-weight: 700;
+}
+.statement table tbody tr[data-total]:last-child > * {
+  color: var(--brand);
+  border-top: 2px solid currentColor;
+}
+.accounts > p {
+  padding-block: 0.5rem;
+}
+
+@media print {
+  :global(body):has(.statement) :not(:has(.statement), .statement, .statement *) {
+    display: none !important;
+  }
+  :global(body) :has(.statement) {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .statement {
+    border: 0;
+    display: block;
+    padding: 0;
+    --text: #172a42;
+    --muted: #404f60;
+    --surface: white;
+    --surface-2: #f1f5fa;
+    print-color-adjust: exact;
+  }
+  .statement button {
+    display: none;
+  }
+  .statement :is(header, h3, p, dl, table) {
+    margin-block: 8pt;
+  }
+  .statement tr {
+    break-inside: avoid;
+  }
+  .statement :is(td, th) {
+    padding-block: 4pt;
+  }
+  .statement .accounts {
+    break-before: page;
+  }
+}

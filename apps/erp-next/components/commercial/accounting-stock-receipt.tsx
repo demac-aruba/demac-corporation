@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import type { Expense } from './accounting-model';
-import { pendingUnits, receivedUnits, supplierReceiptUnits } from './supplier-bill-model';
+import { money, type Expense } from './accounting-model';
+import { isMeterUnit, pendingUnits, receivedUnits, supplierReceiptUnits } from './supplier-bill-model';
 import { errorText } from './accounting-shell';
 import { getInventorySnapshot, type InventoryItem, type InventoryLocation } from '@/lib/inventory-authority';
 import styles from './accounting.module.css';
@@ -143,10 +143,14 @@ export function SupplierStockReceiptForm({
 }) {
   const pending = pendingUnits(expense, line);
   const roll = line.purchase?.rollLength;
-  const [quantity, setQuantity] = useState(() => String(roll ? Math.min(1000, pending / roll) : pending));
+  const pack = line.purchase?.packSize;
+  const [quantity, setQuantity] = useState(() => String(roll ? Math.min(1000, pending / roll) : pack ? pending / pack : pending));
   const [error, setError] = useState('');
   const purchase = line.purchase;
   if (!purchase) return null;
+  const reference = purchase.presentationOf ? expense.lines[purchase.presentationOf - 1]?.purchase : null;
+  const roundedPack = pack && purchase.packLandedCostCents != null &&
+    BigInt(purchase.packLandedCostCents) !== BigInt(purchase.unitLandedCostCents) * BigInt(pack);
   return (
     <form className={styles.panel} onSubmit={e => {
       e.preventDefault();
@@ -160,9 +164,23 @@ export function SupplierStockReceiptForm({
       <p>{expense.supplier} · {expense.reference} · {line.description}</p>
       <p className={styles.hint}>Facturado {purchase.quantity} · Recibido {receivedUnits(expense, line.lineId)} · Pendiente {pending} {purchase.unit}</p>
       <fieldset disabled={disabled}>
-        <label>{roll ? 'Rollos recibidos de ' + roll + ' m' : 'Cantidad que llegó al depósito (' + purchase.unit + ')'}
-          <input required inputMode={roll ? 'numeric' : 'decimal'} value={quantity} onChange={e => {setError(''); setQuantity(e.target.value);}} />
+        <label>{roll ? 'Rollos recibidos de ' + roll + ' m'
+          : pack ? 'Empaques recibidos de ' + pack + ' piezas' : 'Cantidad que llegó al depósito (' + purchase.unit + ')'}
+          <input required inputMode={roll || pack ? 'numeric' : 'decimal'} value={quantity} onChange={e => {setError(''); setQuantity(e.target.value);}} />
         </label>
+        {(pack || reference && !roll) && <p className={styles.hint}>
+          Esta recepción fijará el costo de reposición de {isMeterUnit(purchase.unit) ? 'los metros sueltos' : 'las piezas sueltas'}.
+          {roundedPack && purchase.packLandedCostCents != null && <>
+            {' '}El costo unitario de {money(purchase.unitLandedCostCents)} está redondeado. La reposición se calcula
+            con {money(purchase.packLandedCostCents)} por {pack} piezas.
+          </>}
+          {reference && reference.unitLandedCostCents !== purchase.unitLandedCostCents &&
+            <> La presentación base de esta factura cuesta {money(reference.unitLandedCostCents)} por {isMeterUnit(purchase.unit) ? 'metro' : 'pieza'}.</>}
+        </p>}
+        {pack && <p className={styles.hint}>Pendientes {pending / pack} empaques.
+          {/^[0-9]+$/.test(quantity) && Number(quantity) > 0 && Number(quantity) * pack <= pending &&
+            ' Entrarán ' + (Number(quantity) * pack) + ' piezas al depósito. Quedarán ' + (pending - Number(quantity) * pack) + ' piezas por recibir.'}
+        </p>}
         {roll && <p className={styles.hint}>
           Pendientes {pending / roll} rollos.
           {/^[0-9]+$/.test(quantity) && Number(quantity) > 0 && Number(quantity) <= 1000 && Number(quantity) * roll <= pending &&

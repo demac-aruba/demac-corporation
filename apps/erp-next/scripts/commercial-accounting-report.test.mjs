@@ -183,3 +183,57 @@ test('applying a previous advance discloses its destinations separately from cur
   for (const bucket of Object.values(bill.buckets)) bucket.accrualInPeriodCents=0;
   assert.equal(summarizeDistribution([bill],[]).priorAdvances.total,0);
 });
+
+test('operating result handles discounts, credit, physical return, waste and a refund independently', async () => {
+  const { operatingStatementCsv } = await import('../components/commercial/accounting-model.ts');
+  const sale = { ...row, invoiceId:'doc', itemKind:'product', discountCents:20000, amountCents:180000 };
+  const movement = (kind,id,amountCents) => ({
+    ...row, kind, amountCents, invoiceId:'doc', documentId:id, movementId:id, accountHierarchy:[],
+  });
+  const rows = [
+    sale,
+    { ...row, kind:'credit_note', invoiceId:'doc', documentId:'CN', amountCents:-90000 },
+    { ...row, kind:'receipt', amountCents:180000 },
+    { ...row, kind:'refund', amountCents:-90000 },
+    { ...row, kind:'expense', amountCents:10000 },
+    { ...row, kind:'inventory_purchase', amountCents:30000 },
+    movement('delivery','IM-1',120000), movement('return','IM-2',-60000), movement('loss','IM-3',60000),
+  ];
+  const result = reportGroups(rows);
+  assert.equal(result.pending.size, 0);
+  assert.equal(result.netSales, 90000);
+  assert.equal(result.netCash, 90000);
+  assert.equal(result.costs, 60000);
+  assert.equal(result.gross, 30000);
+  assert.equal(result.operating, -40000);
+  const pnl = operatingStatementCsv(rows, period);
+  assert.ok(pnl.includes('"Importe antes de descuentos",2000.00'));
+  assert.ok(pnl.includes('"Descuentos en factura",-200.00'));
+  assert.ok(pnl.includes('"Costo recuperado por devoluciones físicas",600.00'));
+  assert.ok(pnl.includes('"Resultado operativo",-400.00'));
+  assert.ok(accountantCsv(rows,period).includes(',200.00,1800.00'));
+  assert.ok(accountantSummaryCsv(rows,period).includes('"Nota de crédito","","",-900.00'));
+  assert.equal(hierarchyTotals(rows).find(group => group.kind === 'credit_note').amountCents, -90000);
+  assert.throws(() => reportGroups([...rows, movement('delivery','IM-1',120000)]));
+  assert.throws(() => reportGroups([...rows, movement('delivery','duplicate',120000)]));
+  assert.throws(() => reportGroups([...rows, movement('return','bad',1)]));
+  assert.throws(() => reportGroups([{...row,amountCents:Number.MAX_SAFE_INTEGER},row]));
+});
+
+test('missing delivery or valuation suppresses profit in the screen and printable export', async () => {
+  const { operatingStatementCsv } = await import('../components/commercial/accounting-model.ts');
+  const product = { ...row, itemKind:'product', invoiceId:'doc' };
+  const missing = { ...row, movementId:'IM-1', kind:'review', amountCents:null, reviewReason:'Falta costo' };
+  for (const pending of [product, missing]) {
+    const result = reportGroups([pending]);
+    assert.equal(result.pending.size,1);
+    assert.equal(result.gross,null);
+    assert.equal(result.operating,null);
+    assert.match(operatingStatementCsv([pending],period), /"Resultado operativo",\r\n/);
+    assert.ok(accountantCsv([pending],period).includes(result.pending.get(pending)));
+  }
+  const credit = { ...product, documentId:'CN-1', kind:'credit_note', amountCents:-product.amountCents };
+  assert.equal(reportGroups([product,credit]).operating,0);
+  assert.equal(reportGroups([credit]).netSales, -12500);
+  assert.equal(reportGroups([{ ...row, kind:'refund', amountCents:-1500 }]).operating,0);
+});

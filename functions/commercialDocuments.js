@@ -6,6 +6,7 @@ const { resolveServicePriceSnapshot } = require('./servicePricingAuthority');
 const { defaultAccounts, snapshotAccount } = require('./commercialAccounting');
 const { captureOnIssue, validateDiscounts, captureDiscountApproval } = require('./commercialAllocationSettings');
 const { arubaDate } = require('./commercialSalesTax');
+const { adjustmentBalance, planInvoiceAdjustment, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { isPieceUnit } = require('./inventoryUnits');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
@@ -180,6 +181,7 @@ function commercialBalance(document) {
     receivedCents = 0;
     balanceCents = totalCents;
   }
+  if (document.adjustments) return { receivedCents, balanceCents: adjustmentBalance(document).balanceCents };
   if (!Number.isSafeInteger(totalCents) || !Number.isSafeInteger(receivedCents) || receivedCents < 0 ||
       !Number.isSafeInteger(balanceCents) || balanceCents < 0 || balanceCents !== totalCents - receivedCents) {
     fail('payment_balance', 'Revisa los cobros y el saldo pendiente del documento.', 409);
@@ -304,6 +306,7 @@ async function recordCommercialPayment({ action, data, actorId, now, read }) {
   if (payment.amountCents > balanceCents) {
     fail('payment_balance', 'El cobro supera el saldo pendiente del documento.', 409);
   }
+  if (!advance && sale.adjustments) await verifyPostedAdjustments(sale, read);
   const { number, counter } = await nextNumber(read, 'PAY', payment.receivedDate);
   // A separate uniqueness claim protects the sequence even if its counter is lost.
   // The canonical payment ID remains bound to actor and command, not to a number.
@@ -328,6 +331,8 @@ async function planCommercialDocument({ action, data, actorId, now, read, readAp
   const context = { action, data, actorId, now: captured, today, read, readAppointmentForInvoice, canDiscount };
   if (['update_estimate', 'approve_estimate', 'convert_estimate'].includes(action)) return estimateTransition(context);
   if (action === 'record_invoice_payment' || action === 'record_estimate_payment') return recordCommercialPayment(context);
+  if (action === 'issue_credit_note' || action === 'record_invoice_refund')
+    return planInvoiceAdjustment({ ...context, nextNumber, identity, text });
   if (action === 'create_appointment_invoice') return issueAppointment(context);
   if (!['quote_document', 'create_estimate', 'create_invoice'].includes(action)) fail('unknown_action', 'Acción comercial desconocida.');
   const { quoteToken, ...quote } = await quoteFor(context);

@@ -35,7 +35,8 @@ function internalDispatches(entries, warnings, from, to) {
     seen.add(e.movementId);
     if (e.type === 'transfer_out' && e.amountCents >= 0) vanCents = add(vanCents, e.amountCents);
     else if (e.type === 'transfer_in' && e.amountCents <= 0) returnCents = add(returnCents, -e.amountCents);
-    else if (e.type === 'issue_to_work_order' && e.amountCents >= 0) directCents = add(directCents, e.amountCents);
+    else if (['issue_to_work_order','stock_damage','stock_loss','stock_waste','stock_internal_use'].includes(e.type) && e.amountCents >= 0)
+      directCents = add(directCents, e.amountCents);
     else throw Error('Revisa el tipo y el importe del movimiento de insumos.');
   }
   const netCents = add(add(vanCents, directCents), -returnCents);
@@ -58,7 +59,7 @@ function summarizeReplenishment(opening, entries, warnings) {
   }));
   function position(fund, itemKind, itemId) {
     const key = JSON.stringify([itemKind,itemId]);
-    if (!fund.positions.has(key)) fund.positions.set(key, {itemKind,itemId,physicalCents:0,cashCents:0,receipts:[],deliveries:new Map()});
+    if (!fund.positions.has(key)) fund.positions.set(key, {itemKind,itemId,physicalCents:0,cashCents:0,receipts:[],returns:[],deliveries:new Map()});
     return fund.positions.get(key);
   }
   for (const fund of funds.values()) {
@@ -102,6 +103,7 @@ function summarizeReplenishment(opening, entries, warnings) {
       const p = position(fund,entry.itemKind,entry.itemId);
       p[totalField] = add(p[totalField],entry.amountCents);
       if (cash) p.receipts.push(entry);
+      else if (entry.type === 'customer_return') p.returns.push(entry);
       else if (entry.saleId) {
         if (!Number.isSafeInteger(entry.matchedPhysicalCents) || entry.matchedPhysicalCents < 0) {
           fund.complete = false;
@@ -113,6 +115,16 @@ function summarizeReplenishment(opening, entries, warnings) {
   return [...funds.values()].map(({positions,complete,knownCashTransfers,unclassifiedTransfers,...fund}) => {
     let target = 0, covered = 0;
     for (const p of positions.values()) {
+      // Read all pages before matching returns. Their posting date may be in a different period.
+      for (const row of p.returns) {
+        const delivery = p.deliveries.get(row.originalMovementId);
+        if (!delivery || !row.originalSaleId || delivery.saleId !== row.originalSaleId || row.amountCents > 0 ||
+            -row.amountCents > delivery.matchedPhysicalCents) {
+          complete = false;
+          fund.issues.push('Revisa el costo y la entrega original de la devolución ' + row.movementId + '.');
+        } else p.deliveries.set(row.originalMovementId, { ...delivery,
+          matchedPhysicalCents:add(delivery.matchedPhysicalCents,row.amountCents) });
+      }
       let assignedPhysical = 0, assignedCash = 0, matched = 0;
       for (const delivery of p.deliveries.values()) assignedPhysical = add(assignedPhysical,delivery.matchedPhysicalCents);
       const cashByDelivery = new Map();

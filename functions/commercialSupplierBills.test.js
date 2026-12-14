@@ -200,3 +200,96 @@ test('invalid roll combinations and fractional pieces fail without updating inve
   assert.equal(expense.lines[0].purchase.quantity,2);
   assert.equal(expense.lines[0].purchase.rollLength,undefined);
 });
+
+test('same bill can price two roll sizes and two pack sizes under one policy per SKU, received independently', async () => {
+  const { db, call } = fixture();
+  const cable = product('coil',{use:'material', unit:'m', rollLength:50, quantity:'2', unitCost:'195.03',
+    finalPrice:'12', accountId:'inventory-materials'});
+  const brackets = product('brackets',{use:'material', unit:'unidad', packSize:10, quantity:'2', unitCost:'100',
+    finalPrice:'30',accountId:'inventory-materials'});
+  const data = {date:'2026-12-08',supplier:'Proveedor ficticio',reference:'COMBO',currency:'AWG',
+    lines:[cable,brackets,{...cable,presentationOf:1,rollLength:100,quantity:'1',unitCost:'359.99'},
+      {...brackets,presentationOf:2,packSize:5,quantity:'1',unitCost:'52.50'}]};
+  await assert.rejects(call('save_supplier_bill',data,'office'),{code:'permission-denied'});
+  const { expense } = await call('save_supplier_bill', data);
+  assert.equal(expense.totalCents,100255);
+  assert.equal(expense.landedTotalCents,100255);
+  assert.deepEqual(expense.lines.map(l=>l.purchase.quantity),[100,20,100,5]);
+  assert.deepEqual(expense.lines.map(l=>l.purchase.unitLandedCostCents),[390,1000,360,1050]);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-coil').unitMaterialsCostCents,390);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-brackets').unitMaterialsCostCents,1000);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-brackets').version,1);
+  assert.equal(db.read('commercialProductStock/coil'),undefined);
+  const receive = (index,quantity,version) => {
+    const {lineId,purchase} = expense.lines[index];
+    return call('receive_expense_stock',{expenseId:expense.id,expectedExpenseVersion:version,lineId,
+      itemId:purchase.itemId,itemKind:'product',locationId:'WH-MAIN',quantity});
+  };
+  await assert.rejects(receive(1,5,1),{code:'pack_receipt'});
+  await assert.rejects(receive(2,50,1),{code:'roll_receipt'});
+  await receive(1,10,1);
+  await receive(2,100,2);
+  await assert.rejects(receive(2,100,3),{code:'purchase_quantity'});
+  await receive(0,50,3);
+  await receive(3,5,4);
+  const partial = await receive(0,50,5);
+  assert.equal(partial.expense.receiptStatus,'partial');
+  const final = await receive(1,10,6);
+  assert.equal(final.expense.receiptStatus,'received');
+  assert.deepEqual(db.read('commercialProductStock/coil').rolls.map(r=>r.capacity),[100,50,50]);
+  assert.equal(db.read('commercialProductStock/brackets').onHand,25);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-coil').unitMaterialsCostCents,390);
+});
+
+test('presentation companions cannot override policy, invent a product, duplicate a size or purchase fractional packages', async () => {
+  const {db,save} = fixture();
+  const base = product('kit', {packSize:10});
+  const other = {...base,packSize:5,presentationOf:1};
+  for (const patch of [{presentationOf:2},{presentationOf:'1'},{packSize:10},{itemId:'kit2'},{profit:'25'},
+    {expectedPolicyVersion:3},{name:'Otra pieza'},{unit:'m'},{finalPrice:'5'},{sku:'other'},
+    {packSize:1},{packSize:2.5},{packSize:100001},{quantity:'0.1'},{rollLength:5}]) {
+    await assert.rejects(save('bad',[base,{...other,...patch}]),{code:'invalid-argument'});
+  }
+  assert.equal(db.read('services/kit'),undefined);
+  assert.equal(db.read('services/kit2'),undefined);
+  await save('bad',[base, other]);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-kit').version,1);
+});
+
+test('physical pack valuation rounds the cumulative supplier ratio, including partial receipts and retry', async () => {
+  const {db,call} = fixture();
+  const inventory = require('./inventoryAuthority').createInventoryApi({db,verifyIdToken:async()=>({uid:'admin'})});
+  db.write('workOrders/wo',{status:'open'});
+  const small = product('small',{quantity:'2',unitCost:'10',packSize:3,finalPrice:'8'});
+  const large = product('large',{quantity:'1',unitCost:'50',packSize:10000,finalPrice:'1'});
+  const {expense} = await call('save_supplier_bill',{date:'2026-12-08',supplier:'Prueba',reference:'PACK',
+    currency:'AWG',lines:[small,large]});
+  const receive = (index,version) => call('receive_expense_stock',{
+    expenseId:expense.id,expectedExpenseVersion:version,lineId:expense.lines[index].lineId,
+    itemKind:'product',itemId:expense.lines[index].purchase.itemId,quantity:expense.lines[index].purchase.packSize,locationId:'WH-MAIN'});
+  const issue = async(itemId,quantity,requestId=randomUUID())=>{
+    const {movement}=await inventory.issueToWorkOrder({requestId,itemKind:'product',itemId,locationId:'WH-MAIN',workOrderId:'wo',quantity},
+      {uid:'admin',name:'Prueba'});
+    assert.doesNotMatch(JSON.stringify(movement),/costEvidence|packLandedCostCents|unitCostCents/);
+    return db.read(ROOT+'/stockReplenishmentEvents/'+movement.id);
+  };
+  const firstReceipt = await receive(0,1);
+  const key = randomUUID();
+  const first = await issue('small',1,key);
+  assert.deepEqual(await issue('small',1,key),first);
+  const nextReceipt = await receive(0,2);
+  const second = await issue('small',1);
+  const third = await issue('small',1);
+  assert.deepEqual([first.amountCents,second.amountCents,third.amountCents],[333,334,333]);
+  assert.deepEqual([first,second,third].map(e=>e.costEvidence.offset),[0,1,2]);
+  assert.equal(first.costEvidence.receiptMovementId,firstReceipt.stockReceipt.movementId);
+  assert.equal(second.costEvidence.receiptMovementId,nextReceipt.stockReceipt.movementId);
+  assert.equal((await issue('small',3)).amountCents,1000);
+  assert.deepEqual(db.read(ROOT+'/stockReplenishmentEvents/'+first.movementId),first);
+  await receive(1,3);
+  const events = [await issue('large',1),await issue('large',2),await issue('large',9997)];
+  assert.deepEqual(events.map(e=>e.costCents),[1,1,4998]);
+  assert.equal(events.reduce((n,e)=>n+e.amountCents,0),5000);
+  assert.equal(events[0].costEvidence.packSize,10000);
+  assert.equal(events[0].costEvidence.packLandedCostCents,5000);
+});

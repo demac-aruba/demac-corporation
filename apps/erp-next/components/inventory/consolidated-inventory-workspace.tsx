@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useAuth } from '../auth/auth-provider';
 import { commercialWorkspaceEnabled } from '../../lib/commercial-feature';
+import { InventoryIncidents, InventoryReferenceSearch, ReferenceActions, incidentLabel, type IncidentSelection } from './inventory-incidents';
 import { InternalStockUsage } from './internal-stock-usage';
 import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 import { RollBalances, RollCountInput } from './inventory-roll-controls';
@@ -52,7 +53,7 @@ import styles from './consolidated-inventory-workspace.module.css';
 const LEGACY_LOCATION_ID = 'LEGACY-UNASSIGNED';
 type View = 'overview' | 'warehouse' | 'office' | 'vans' | 'tools' | 'transfers' | 'replenishment' | 'movements';
 type VanSection = 'workspace' | 'overview' | 'consumables' | 'products' | 'tools';
-type StockEdit = { rollCounts: number[]; item: InventoryItem; locationId: string; onHand: string; minimum: string; target: string };
+type StockEdit = { reason?: string; requestId?: string; rollCounts: number[]; item: InventoryItem; locationId: string; onHand: string; minimum: string; target: string };
 type TransferDraftLine = Parameters<typeof createInventoryTransfer>[0]['lines'][number];
 type VanInventoryStatus = { label: string; tone: 'ready' | 'attention' | 'pending' | 'unavailable' };
 type ToolEdit = {
@@ -237,6 +238,7 @@ function companyQuantity(item: InventoryItem) {
 
 export function ConsolidatedInventoryWorkspace() {
   const { principal } = useAuth();
+  const [incident, setIncident] = useState<IncidentSelection | null>(null);
   const [countRequest, setCountRequest] = useState<{ kind: string; id: string } | null>(null);
   const [usage, setUsage] = useState<{ item: InventoryItem; locationId: string; locationName: string } | null>(null);
   const [countError, setCountError] = useState('');
@@ -397,6 +399,10 @@ export function ConsolidatedInventoryWorkspace() {
   const selectedTransferItem = items.find((item) => itemKey(item) === lineItemKey);
   const sourceStock = selectedTransferItem ? stockByRoll(selectedTransferItem, sourceLocationId) : null;
   const selectedRoll = sourceStock?.rolls.find(roll => roll.id === lineRollId);
+  const draftForItem = transferLines.filter(line => line.itemKind === selectedTransferItem?.itemKind &&
+    line.itemId === selectedTransferItem.id);
+  const draftRollCount = draftForItem.filter(line => line.rollId).length;
+  const draftMetres = draftForItem.reduce((sum,line) => sum + Math.round(line.quantity * 1000), 0) / 1000;
   const legacyProducts = products.filter((item) => (item.balances?.[LEGACY_LOCATION_ID]?.onHand ?? 0) > 0);
   const activeToolAssets = (snapshot?.toolAssets ?? []).filter(isLiveToolAsset);
   const vanLocationIds = new Set(vans.map((van) => van.id));
@@ -608,6 +614,10 @@ export function ConsolidatedInventoryWorkspace() {
     const minimum = parseStockQuantity(stockEdit.minimum, step);
     const target = parseStockQuantity(stockEdit.target, step);
     const previous = balance(stockEdit.item, stockEdit.locationId);
+    if (commercialWorkspaceEnabled && previous.onHand > 0 && onHand !== previous.onHand && !stockEdit.rollCounts.length &&
+        (stockEdit.reason?.trim().length ?? 0) < 4) {
+      setCountError('Explica el motivo de la diferencia con el conteo anterior.'); return;
+    }
     const { rolls } = stockByRoll(stockEdit.item, stockEdit.locationId);
     const tracked = rolls.reduce((total, roll) => total + Math.round(roll.remaining * 1000), 0);
     if (onHand !== null && Math.round(onHand * 1000) < tracked) {
@@ -619,9 +629,11 @@ export function ConsolidatedInventoryWorkspace() {
       return;
     }
     setCountError('');
+    const requestId = stockEdit.requestId || createInventoryRequestId('location-inventory-state');
+    setStockEdit({ ...stockEdit, requestId });
     await run(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`, async () => {
-      await updateInventoryLocationState({ requestId: createInventoryRequestId('location-inventory-state'), itemKind: stockEdit.item.itemKind, itemId: stockEdit.item.id, locationId: stockEdit.locationId, onHand, expectedOnHand: previous.onHand, minimum, target,
-        ...(stockEdit.rollCounts.length ? { rollCounts: stockEdit.rollCounts } : {}), reason: 'Office verified physical stock count and replenishment policy' });
+      await updateInventoryLocationState({ requestId, itemKind: stockEdit.item.itemKind, itemId: stockEdit.item.id, locationId: stockEdit.locationId, onHand, expectedOnHand: previous.onHand, minimum, target,
+        ...(stockEdit.rollCounts.length ? { rollCounts: stockEdit.rollCounts } : {}), reason: stockEdit.reason?.trim() || 'Office verified physical stock count and replenishment policy' });
       setStockEdit(null);
     }, 'Stock and replenishment policy updated.');
   }
@@ -658,9 +670,14 @@ export function ConsolidatedInventoryWorkspace() {
     }
     const count = selectedRoll?.remaining ?? parseStockQuantity(lineQuantity, inventoryQuantityStep(item));
     if (count === null || count <= 0) { setError('Verifica la cantidad y la unidad del artículo.'); return; }
-    const existing = transferLines.find(line => line.itemKind === item.itemKind && line.itemId === item.id);
-    if (existing && (existing.rollId || selectedRoll)) {
-      setError('Este artículo ya está en el despacho. Para trasladar otro rollo del mismo artículo, crea otro despacho.');
+    const existing = transferLines.find(line => line.itemKind === item.itemKind && line.itemId === item.id &&
+      line.rollId === selectedRoll?.id);
+    if (existing && selectedRoll) {
+      setError('Este rollo ya está en el despacho.');
+      return;
+    }
+    if (!existing && transferLines.length >= 100) {
+      setError('El despacho admite hasta 100 líneas, incluidas las de rollos.');
       return;
     }
     const total = Math.round(((existing?.quantity ?? 0) + count) * 1000) / 1000;
@@ -681,6 +698,7 @@ export function ConsolidatedInventoryWorkspace() {
     const command = pendingTransfer ?? {
       requestId: createInventoryRequestId('transfer'), sourceLocationId, destinationLocationId,
       assignedPickupName: pickupName, note: transferNote, lines: transferLines,
+      ...(transferLines.some(line => line.rollId) && { rollLineMode: 'individual' as const }),
     };
     if (!command.lines.length || command.sourceLocationId === command.destinationLocationId) {
       setError('Verifica los artículos, el origen y el destino del despacho.');
@@ -945,8 +963,12 @@ export function ConsolidatedInventoryWorkspace() {
   }
 
   function usageButton(item: InventoryItem, locationId: string) {
-    if (item.sellable || item.itemKind !== 'material' || available(balance(item, locationId)) <= 0) return null;
-    return <button type="button" onClick={() => setUsage({ item, locationId, locationName: locationLabel(locations, locationId) })}>Registrar consumo</button>;
+    if (available(balance(item, locationId)) <= 0) return null;
+    return <>
+      {!item.sellable && item.itemKind === 'material' &&
+        <button type="button" onClick={() => setUsage({ item, locationId, locationName: locationLabel(locations, locationId) })}>Registrar consumo</button>}
+      {commercialWorkspaceEnabled && <button type="button" onClick={() => setIncident({ item, locationId, type: 'stock_waste' })}>Baja no facturable</button>}
+    </>;
   }
 
   function StockTable({ locationId, itemKind, title }: { locationId: string; itemKind?: InventoryItem['itemKind']; title?: string }) {
@@ -1330,8 +1352,9 @@ export function ConsolidatedInventoryWorkspace() {
             <select value={lineRollId} onChange={event => setLineRollId(event.target.value)}>
               <option value="">Selecciona el rollo…</option>
               {sourceStock.rolls.map(roll => {
+                const listed = draftForItem.some(line => line.rollId === roll.id);
                 const blocked = Boolean(roll.reservationId) || rollAvailable(roll) !== roll.remaining;
-                return <option key={roll.id} value={roll.id} disabled={blocked}>{rollLabel(roll)}{blocked ? ' · Reservado' : ''}</option>;
+                return <option key={roll.id} value={roll.id} disabled={listed || blocked}>{rollLabel(roll)}{listed ? ' · Agregado' : blocked ? ' · Reservado' : ''}</option>;
               })}
               {sourceStock.looseAvailable > 0 && <option value="__loose__">{sourceStock.looseAvailable} m sueltos</option>}
             </select></label>}
@@ -1346,9 +1369,14 @@ export function ConsolidatedInventoryWorkspace() {
           {displayQuantity(selectedTransferItem, sourceStock.available)} disponibles en el origen.
           {selectedRoll && <> Se transfiere el rollo con sus <b>{selectedRoll.remaining} m</b>.</>}
         </p>}
+        {selectedTransferItem && sourceStock?.rolls.length ? <p className={styles.wide}>
+          {draftForItem.length
+            ? <>En este despacho para {selectedTransferItem.name} · <b>{draftMetres} m</b> en total · {draftRollCount} {draftRollCount === 1 ? 'rollo' : 'rollos'}.</>
+            : 'Puedes agregar varios rollos de este artículo al mismo despacho.'}
+        </p> : null}
         <div className={styles.transferDraft}>{transferLines.map(line => {
           const item = items.find(candidate => candidate.itemKind === line.itemKind && candidate.id === line.itemId);
-          return <div key={line.itemKind + ':' + line.itemId}>
+          return <div key={JSON.stringify([line.itemKind, line.itemId, line.rollId])}>
             <span>{item?.name || line.itemId} · {item ? displayQuantity(item, line.quantity) : line.quantity}
               {line.rollId && <> · Rollo {line.rollId}</>}</span>
             <button type="button" onClick={() => setTransferLines(current => current.filter(candidate => candidate !== line))}>Quitar</button>
@@ -1378,14 +1406,40 @@ export function ConsolidatedInventoryWorkspace() {
 
     {view === 'replenishment' ? <section className={styles.panel}><header className={styles.panelHead}><div><strong>Van replenishment</strong><span>Derived automatically from available stock vs min / target</span></div><b>{snapshot.replenishment.length} alerts</b></header><div className={styles.tableWrap}><table><thead><tr><th>Item</th><th>Van</th><th>On hand</th><th>Reserved</th><th>Min</th><th>Target</th><th>Replenish</th></tr></thead><tbody>{snapshot.replenishment.map((row) => <tr key={`${row.locationId}:${row.itemKind}:${row.itemId}`}><td><strong>{row.itemName}</strong></td><td>{locationLabel(locations, row.locationId)}</td><td>{row.onHand}</td><td>{row.reserved}</td><td>{row.minimum}</td><td>{row.target}</td><td><b>{row.needed}</b></td></tr>)}</tbody></table></div>{!snapshot.replenishment.length ? <p className={styles.empty}>All configured van stock is above minimum.</p> : null}</section> : null}
 
-    {view === 'movements' ? <section className={styles.panel}><header className={styles.panelHead}><div><strong>Inventory movement audit</strong><span>Immutable events; not another balance source</span></div></header><div className={styles.tableWrap}><table><thead><tr><th>When</th><th>Item</th><th>Movement</th><th>Qty</th><th>From</th><th>To</th><th>By</th></tr></thead><tbody>{snapshot.movements.map((row) => <tr key={row.id}><td>{dateTime(row.occurredAt)}</td><td><strong>{row.itemName}</strong></td><td>{row.type.replaceAll('_', ' ')}</td><td>{row.quantity}</td><td>{row.sourceLocationId ? locationLabel(locations, row.sourceLocationId) : '—'}</td><td>{row.destinationLocationId ? locationLabel(locations, row.destinationLocationId) : '—'}</td><td>{row.performedByName || '—'}</td></tr>)}</tbody></table></div></section> : null}
+    {view === 'movements' && commercialWorkspaceEnabled &&
+      <InventoryReferenceSearch key={'lookup-' + principal.userId} userId={principal.userId} items={items} select={setIncident} />}
+    {view === 'movements' && <section className={styles.panel}>
+      <header className={styles.panelHead}><div><strong>Historial de inventario</strong>
+        <span>Últimos 100 movimientos · fecha, operador y motivo</span></div></header>
+      <div className={styles.tableWrap}><table><thead><tr>
+        <th>Fecha</th><th>Artículo</th><th>Movimiento</th><th>Cantidad</th><th>Origen</th><th>Destino</th><th>Operador</th>
+      </tr></thead><tbody>{snapshot.movements.map(row => <tr key={row.id}>
+        <td>{dateTime(row.occurredAt)}</td>
+        <td><strong>{row.itemName}</strong><small>{row.id}</small>{row.saleId && <small>{row.saleId}</small>}
+          {row.rollId && <small>{row.rollId}</small>}{row.serial && <small>Serial {row.serial} {row.warrantyUntil && '· Hasta ' + row.warrantyUntil}</small>}</td>
+        <td>{incidentLabel(row.type)}<small>{row.reason}</small>{row.originalMovementId && <small>Origen {row.originalMovementId}</small>}
+          {commercialWorkspaceEnabled && <ReferenceActions items={items} select={setIncident} userId={principal.userId} row={row} />}</td>
+        <td>{row.quantity}{row.previousOnHand != null && <small>{row.previousOnHand} → {row.resultingOnHand}</small>}</td>
+        <td>{row.sourceLocationId ? locationLabel(locations, row.sourceLocationId) : '—'}</td>
+        <td>{row.destinationLocationId ? locationLabel(locations, row.destinationLocationId) : '—'}</td>
+        <td>{row.performedByName || '—'}</td>
+      </tr>)}</tbody></table></div>
+    </section>}
 
     <MobileBottomNav />
 
+    {commercialWorkspaceEnabled && <InventoryIncidents key={'incidents-' + principal.userId} userId={principal.userId}
+      selection={incident} close={() => setIncident(null)} onSaved={event => {
+        setNotice(incidentLabel(event.type) + ' · ' + event.id); void refresh();
+      }} />}
     <InternalStockUsage key={principal.userId} userId={principal.userId} selection={usage} close={() => setUsage(null)} onSaved={() => { setNotice('Consumo registrado en la orden.'); void refresh(); }} />
     {stockEdit ? <div className={styles.modalBackdrop}><section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="stock-edit-title"><header><div><span>Physical stock · {locationLabel(locations, stockEdit.locationId)}</span><h2 id="stock-edit-title">{stockEdit.item.name}</h2></div><button type="button" aria-label="Close stock editor" onClick={() => setStockEdit(null)}>×</button></header><div className={styles.form}><label>Cantidad física ({stockEdit.item.unit})<input readOnly={Boolean(stockEdit.rollCounts.length)} type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.onHand} onChange={(event) => setStockEdit({ ...stockEdit, onHand: event.target.value })} /></label><label>Minimum<input type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.minimum} onChange={(event) => setStockEdit({ ...stockEdit, minimum: event.target.value })} /></label><label>Target<input type="number" min="0" step={inventoryQuantityStep(stockEdit.item)} value={stockEdit.target} onChange={(event) => setStockEdit({ ...stockEdit, target: event.target.value })} /></label>
       {meteredProduct(stockEdit.item) && <RollCountInput key={stockEdit.item.id + ':' + stockEdit.locationId}
         counts={stockEdit.rollCounts} change={changeRollCounts} currentCount={stockEdit.item.rolls?.length || 0} />}
+      {commercialWorkspaceEnabled && !stockEdit.rollCounts.length && balance(stockEdit.item, stockEdit.locationId).onHand > 0 &&
+        Number(stockEdit.onHand) !== balance(stockEdit.item, stockEdit.locationId).onHand &&
+        <label className={styles.wide}>Motivo de la diferencia<textarea required maxLength={800} value={stockEdit.reason || ''}
+          onChange={event => setStockEdit({ ...stockEdit, reason: event.target.value })} /></label>}
       <p className={styles.wide}>Registra el total contado en esta ubicación. Para una compra nueva, confirma la recepción en su factura de proveedor.</p>{(countError || error) && <p className={styles.error} role="alert">{countError || error}</p>}<footer className={styles.wide}><button type="button" onClick={() => setStockEdit(null)}>Cancel</button><button type="button" className={styles.primary} disabled={isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`)} onClick={() => void saveStockEdit()}>{isPending(`stock:${stockEdit.locationId}:${itemKey(stockEdit.item)}`) ? 'Saving…' : 'Guardar conteo'}</button></footer></div></section></div> : null}
 
     {legacyItem ? <div className={styles.modalBackdrop}><section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="legacy-allocation-title"><header><div><span>Historical stock assignment</span><h2 id="legacy-allocation-title">{legacyItem.name}</h2></div><button type="button" aria-label="Close historical stock assignment" onClick={() => setLegacyItem(null)}>×</button></header><div className={styles.form}><p className={styles.wide}>Unassigned total: <b>{legacyItem.balances[LEGACY_LOCATION_ID]?.onHand ?? 0}</b>. Warehouse + Office must equal this exact quantity.</p><label>Warehouse<input type="number" min="0" value={legacyWarehouse} onChange={(event) => setLegacyWarehouse(event.target.value)} /></label><label>Office<input type="number" min="0" value={legacyOffice} onChange={(event) => setLegacyOffice(event.target.value)} /></label><footer className={styles.wide}><button type="button" onClick={() => setLegacyItem(null)}>Cancel</button><button type="button" className={styles.primary} disabled={isPending(`legacy:${legacyItem.id}`)} onClick={() => void saveLegacyAllocation()}>{isPending(`legacy:${legacyItem.id}`) ? 'Assigning…' : 'Assign locations'}</button></footer></div></section></div> : null}

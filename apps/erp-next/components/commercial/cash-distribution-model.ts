@@ -50,6 +50,10 @@ export type InvoiceDistribution = {
   receipts: Receipt[];
   reconciliationWarnings: string[];
   grossCents: number;
+  netSaleCents?: number;
+  creditedInPeriodCents?: number;
+  refundedInPeriodCents?: number;
+  adjustments?: {number:string; date:string; type:'credit_note'|'refund'; amountCents:number}[];
   accrualInPeriodCents: number;
   cashBeforeCents: number;
   cashInPeriodCents: number;
@@ -58,7 +62,7 @@ export type InvoiceDistribution = {
   overpaymentCents: number;
   allocatedCashInPeriodCents: number;
   status: 'complete' | 'missing_policy';
-  policyIssue?: 'missing' | 'unsupported_version' | 'total_mismatch' | 'invalid' | null;
+  policyIssue?: 'missing' | 'unsupported_version' | 'total_mismatch' | 'invalid' | 'credit_margin' | null;
   buckets: Distribution | null;
   operationsBreakdown?: OperationsBreakdown | null;
   lineRules?: InvoiceLineRule[];
@@ -66,6 +70,7 @@ export type InvoiceDistribution = {
 export type Unapplied = { id: string; number?: string; date: string; amountCents: number; reason: string };
 export type DistributionPage = {
   asOf: string;
+  replenishmentCursor?: string;
   nextCursor: string | null;
   rows: InvoiceDistribution[];
   unapplied: Unapplied[];
@@ -82,6 +87,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
       { plannedCents: 0, beforeCents: 0, periodCents: 0, throughCents: 0, pendingCents: 0 },
     ]),
   ) as Distribution;
+  let credits = 0, refunds = 0, dueToCustomers = 0;
   let invoiced = 0,
     cash = 0,
     outstanding = 0,
@@ -111,6 +117,9 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
         throw Error('Un cobro aparece más de una vez en el reporte.');
       receiptIds.add(receipt.id);
     }
+    credits = sumCents(credits, row.creditedInPeriodCents ?? 0);
+    refunds = sumCents(refunds, row.refundedInPeriodCents ?? 0);
+    dueToCustomers = sumCents(dueToCustomers, row.overpaymentCents ?? 0);
     invoiced = sumCents(invoiced, row.accrualInPeriodCents);
     cash = sumCents(cash, row.cashInPeriodCents);
     outstanding = sumCents(outstanding, row.outstandingCents);
@@ -139,6 +148,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     } else {
       includesResidualRules = true;
     }
+    const issuedHere = sumCents(row.accrualInPeriodCents, row.creditedInPeriodCents ?? 0) > 0;
     let invoiceAccrual = 0;
     for (const destination of destinationKeys) {
       const bucket = row.buckets[destination];
@@ -149,7 +159,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
       accruedByDestination[destination] = sumCents(accruedByDestination[destination], accrual);
       // When a new invoice absorbs previous-period advances, show the original
       // allocation separately. Never report the same cash a second time.
-      if (row.accrualInPeriodCents > 0 && row.cashBeforeCents > 0) {
+      if (issuedHere && row.cashBeforeCents > 0) {
         priorAdvances.byDestination[destination] = sumCents(priorAdvances.byDestination[destination], bucket.beforeCents);
         priorAdvances.total = sumCents(priorAdvances.total, bucket.beforeCents);
       }
@@ -176,6 +186,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     unclassifiedAccrual,
     accruedReserves: sumCents(sumCents(invoiced, -unclassifiedAccrual), -accruedByDestination.operations),
     invoiced,
+    credits, refunds, dueToCustomers,
     cash,
     outstanding,
     allocated,
@@ -197,9 +208,49 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
 
 export type DistributionReport = {
   asOf: string;
+  replenishmentCursor?: string;
   from: string;
   to: string;
   rows: InvoiceDistribution[];
   unapplied: Unapplied[];
   totals: ReturnType<typeof summarizeDistribution>;
 };
+
+export type StockNeed = {
+  bucket: 'equipment' | 'materials' | 'consumables';
+  netDueCents: number | null;
+  advanceNeededCents: number | null;
+};
+export const reserveKeys = ['tax','marketing','profit'] as const;
+export type PaidReserves = Record<(typeof reserveKeys)[number],number>;
+
+// Stock includes both current-period receipts and physical need, already net
+// of documented transfers. Never add the Cash stock column to that amount.
+export function cashCoverage(totals: DistributionReport['totals'], funds: StockNeed[],
+  available: number, transferred: PaidReserves) {
+  const nonnegative = (v: number | null) => {
+    if (v === null || !Number.isSafeInteger(v) || v < 0)
+      throw Error('Confirma los saldos y el origen de las transferencias de reposición.');
+    return v;
+  };
+  if (totals.missing || totals.unappliedCash || funds.length !== 3 ||
+      !['equipment','materials','consumables'].every(k => funds.some(f => f.bucket === k)))
+    throw Error('Completa la clasificación de cobros y la conciliación de reposición.');
+  const stock = funds.reduce((n,f) => sumCents(n,nonnegative(f.netDueCents)),0);
+  const advance = funds.reduce((n,f) => {
+    if (nonnegative(f.advanceNeededCents) > nonnegative(f.netDueCents)) throw Error('Revisa el adelanto de operaciones.');
+    return sumCents(n,nonnegative(f.advanceNeededCents));
+  },0);
+  const rows = reserveKeys.map(key => {
+    const target = sumCents(totals.buckets[key].periodCents,totals.priorAdvances.byDestination[key]);
+    const paid = nonnegative(transferred[key]);
+    const delta = sumCents(target,-paid);
+    return {key,target,paid,due:Math.max(0,delta),excess:Math.max(0,-delta)};
+  });
+  const required = sumCents(stock,rows[0].due);
+  const total = sumCents(required,sumCents(rows[1].due,rows[2].due));
+  // Excess in a different fund cannot make up a deficit without an actual transfer.
+  const free = sumCents(nonnegative(available),-total);
+  return { rows, stock, advance, required, total, available, protectedGap:Math.max(0,required-available),
+    gap:Math.max(0,-free), remainder:Math.max(0,free) };
+}
