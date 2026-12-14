@@ -596,3 +596,26 @@ test("normal drag preserves internal reservations at the destination or in a sta
     assert.deepEqual([...db.store], before);
   }
 });
+
+test('dated partial day blocks unconfirmed rest moves and owns the real morning anchors on a permitted move', async () => {
+  const { db, authority } = overtimeFixture({
+    'vanHalfDaySchedules/dated': { active: true, vanId: 'VAN-2', weekday: 1, scheduleHistory: [
+      { effectiveFrom: '2026-08-18', value: { active: true, weekday: 2, workdayStart: '09:00', workdayEnd: '13:00' } },
+    ] },
+  });
+  const before = structuredClone([...db.store]);
+  await assert.rejects(authority.moveAppointment(moveInput()), { code: BOOKING_ERROR_CODES.AVAILABILITY_CHANGED });
+  const { proposal } = await prepareOvertime(authority, { requestedTime: '13:30' });
+  assert.equal(proposal.kind, 'weekly_rest_overtime');
+  assert.equal(proposal.regularStart, '09:00');
+  assert.deepEqual([...db.store], before);
+  const moved = await authority.moveAppointment(moveInput({ requestedTime: '09:30' }));
+  assert.deepEqual(moved.appointment.capacityLockIds.map(id => db.read('bookingCapacityLocks/' + id).slot),
+    ['09:30', '10:30', '11:30']);
+  assert.equal(moved.appointment.capacityEndTime, '12:30');
+  assert.equal(moved.appointment.assignments[0].capacityEndTime, '12:30');
+  assert.equal(db.read('workOrders/WO-1').appointmentCapacityEndTime, '12:30');
+  const regular = await authority.moveAppointment(moveInput({ requestId: 'back-to-regular', targetVanId: 'VAN-1', requestedTime: '09:30' }));
+  assert.equal(regular.appointment.capacityEndTime, '14:30');
+  assert.equal(db.read('workOrders/WO-1').appointmentCapacityEndTime, '14:30');
+});

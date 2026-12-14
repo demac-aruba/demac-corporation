@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { arubaDateKey } from '../lib/aruba-date';
+import { scheduleForDate, scheduleLane, upcomingSchedules, validWeeklyWindow } from '../lib/van-schedule-history';
 import {
   canonicalVanId,
   loadCanonicalOperationsState,
@@ -25,43 +27,39 @@ const weekdayOptions = [
   { value: 6, label: 'Saturday' },
 ];
 
-function arubaDateKey() {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Aruba',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
-
 function HalfDayEditor({ vanId, schedule, onSaved }: {
   vanId: string;
   schedule?: CanonicalVanHalfDaySchedule;
   onSaved: () => Promise<void>;
 }) {
-  const [weekday, setWeekday] = useState(Number(schedule?.weekday ?? 1));
+  const today = arubaDateKey();
+  const [effectiveFrom, setEffectiveFrom] = useState(today);
+  const [draftWeekday, setDraftWeekday] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
-
-  useEffect(() => setWeekday(Number(schedule?.weekday ?? 1)), [schedule?.id, schedule?.weekday]);
+  const current = scheduleForDate(schedule, today);
+  const target = scheduleForDate(schedule, effectiveFrom);
+  const weekday = draftWeekday ?? Number(target?.weekday ?? 1);
+  const upcoming = upcomingSchedules(schedule, today);
+  const workdayStart = target?.workdayStart || '08:00';
+  const workdayEnd = target?.workdayEnd || '13:00';
+  const validWindow = validWeeklyWindow(workdayStart, workdayEnd);
 
   const save = async () => {
     setSaving(true);
     setMessage('');
     try {
       await saveCanonicalVanHalfDaySchedule({
+        ...schedule,
         id: schedule?.id || `half-day-${vanId}`,
         vanId,
         weekday,
         active: true,
-        workdayStart: schedule?.workdayStart || '08:00',
-        workdayEnd: schedule?.workdayEnd || '13:00',
-        extraMorningSlot: schedule?.extraMorningSlot || '11:30',
-        notes: schedule?.notes || 'Weekly van/team afternoon off managed from ERP Next Settings.',
-      });
-      setMessage('Saved');
+        workdayStart,
+        workdayEnd,
+      }, effectiveFrom);
+      setMessage(`${weekdayLabel(weekday)} saved from ${effectiveFrom}.`);
+      setDraftWeekday(null);
       await onSaved();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
@@ -72,12 +70,23 @@ function HalfDayEditor({ vanId, schedule, onSaved }: {
 
   return <div>
     <strong>{vanId}</strong>
-    <select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>
-      {weekdayOptions.filter((day) => day.value !== 0).map((day) => <option key={day.value} value={day.value}>{day.label}</option>)}
-    </select>
-    <small>{schedule ? `${schedule.workdayStart || '08:00'}–${schedule.workdayEnd || '13:00'} · extra morning slot ${schedule.extraMorningSlot || '11:30'}` : 'Creates the canonical weekly half-day record used by Booking Authority.'}</small>
-    <button className="btn" type="button" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save half-day'}</button>
-    {message ? <small>{message}</small> : null}
+    <span>Today · {weekdayLabel(current?.weekday)}</span>
+    <label>Effective from
+      <input type="date" aria-label={`${vanId} effective from`} min={today} required disabled={saving}
+        value={effectiveFrom} onChange={(event) => { setEffectiveFrom(event.target.value); setMessage(''); }} />
+    </label>
+    <label>Partial day
+      <select aria-label={`${vanId} partial day`} disabled={saving} value={weekday}
+        onChange={(event) => { setDraftWeekday(Number(event.target.value)); setMessage(''); }}>
+        {weekdayOptions.filter((day) => day.value !== 0).map((day) => <option key={day.value} value={day.value}>{day.label}</option>)}
+      </select>
+    </label>
+    <button className="btn" type="button" disabled={saving || !validWindow || effectiveFrom < today || weekday === target?.weekday} onClick={() => void save()}>{saving ? 'Saving…' : 'Save half-day'}</button>
+    <span>Work hours · {workdayStart}–{workdayEnd}</span>
+    {!validWindow ? <small role="alert">Review work hours in Vans → Crew &amp; Schedule before changing the day.</small> : null}
+    {upcoming.map(({ effectiveFrom: date, value }) =>
+      <small key={date}>From {date} · {weekdayLabel(value.weekday)} · {value.workdayStart}–{value.workdayEnd}</small>)}
+    {message ? <small role="status">{message}</small> : null}
   </div>;
 }
 
@@ -113,13 +122,13 @@ export function CanonicalOperatingCalendar() {
     if (!state) return [];
     const byVan = new Map<string, CanonicalVanHalfDaySchedule>();
     for (const schedule of state.vanHalfDaySchedules) {
-      const id = canonicalVanId(schedule.vanId, state.vans);
+      const id = scheduleLane(scheduleForDate(schedule, today), canonicalVanId(schedule.vanId, state.vans));
       if (!byVan.has(id)) byVan.set(id, schedule);
     }
     return [...new Set(state.vans.map((van) => canonicalVanId(van.id, state.vans)))]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
       .map((vanId) => ({ vanId, schedule: byVan.get(vanId) }));
-  }, [state]);
+  }, [state, today]);
 
   const duplicateVans = useMemo(() => {
     if (!state) return [];
@@ -200,7 +209,7 @@ export function CanonicalOperatingCalendar() {
         <div className="sg-rule-table">
           {halfDays.map(({ vanId, schedule }) => <HalfDayEditor key={vanId} vanId={vanId} schedule={schedule} onSaved={refresh} />)}
         </div>
-        <div className="sg-runtime-note"><strong>Booking behavior</strong><p>The selected weekday is the team's recurring afternoon off. The canonical Legacy behavior is preserved: 08:00–13:00 with the additional 11:30 morning slot; afternoon booking capacity is closed. Manual office drag remains a separate intentional override path.</p></div>
+        <div className="sg-runtime-note"><strong>Booking behavior</strong><p>Choose the date the new weekly rule starts. Earlier dates keep their schedule, and any later changes stay in effect from their own start date. Edit work hours in Vans → Crew &amp; Schedule.</p></div>
         <div className="page-actions"><button className="btn" type="button" onClick={() => void refresh()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh canonical schedule'}</button></div>
       </article>
 

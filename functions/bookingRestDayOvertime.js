@@ -1,7 +1,7 @@
 // Explicit office-only booking in weekly rest or beyond the ordinary capacity tail.
 // This never adds ordinary availability or changes attendance/payroll truth.
 const { BOOKING_ERROR_CODES, BookingAuthorityError } = require('./bookingAuthorityCore');
-const { REGULAR_SLOTS, bookingSlots, hashId, isHalfDay, resolveCrewMembership, arubaDateParts, normalizeTime } = require('./bookingSchedulingPrimitives');
+const { REGULAR_SLOTS, bookingSlots, hashId, halfDayRule, isHalfDay, resolveCrewMembership, arubaDateParts, normalizeTime } = require('./bookingSchedulingPrimitives');
 const { resolveWorkScope, allocationPlanForScope } = require('./bookingAuthoritySchedulingEngine');
 const { workOrderCapacityInterval, assignmentCapacityInterval } = require('./bookingCapacityAvailability');
 
@@ -16,14 +16,12 @@ function plannedOvertimePlan({ data, van, crew, date, time, workLines, now, acto
   if (!actor?.id || actor.source !== 'office-scheduling') fail('overtime-office-only', 'An authenticated office operator is required.', BOOKING_ERROR_CODES.INVALID_REQUEST);
   const current = arubaDateParts(now);
   if (date < current.date || (date === current.date && time <= current.time)) fail('overtime-past-start', 'Select a future start for planned overtime.');
-  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  const schedule = isHalfDay(van.id, date, data.vanHalfDaySchedules)
-    && data.vanHalfDaySchedules.find((item) => item.active !== false && item.vanId === van.id && Number(item.weekday) === weekday);
+  const schedule = halfDayRule(van.id, date, data.vanHalfDaySchedules);
   if (!capacityOvertime && !schedule) fail('overtime-not-weekly-rest', 'This Van has no weekly rest window on the selected date.');
   const regularStart = minutes(schedule?.workdayStart || '08:00');
   const regularEnd = minutes(schedule ? schedule.workdayEnd || '13:00' : '16:30');
   const start = minutes(time);
-  if (!Number.isFinite(regularStart) || !Number.isFinite(regularEnd) || regularEnd <= regularStart || !(capacityOvertime ? [...REGULAR_SLOTS, ...bookingSlots(Boolean(schedule))] : REGULAR_SLOTS).includes(time)
+  if (!Number.isFinite(regularStart) || !Number.isFinite(regularEnd) || regularEnd <= regularStart || !(capacityOvertime ? [...REGULAR_SLOTS, ...bookingSlots(schedule)] : REGULAR_SLOTS).includes(time)
       || (!capacityOvertime && start >= regularStart && start < regularEnd)) fail('overtime-not-weekly-rest', 'Select a blocked weekly rest slot.');
   const scope = resolveWorkScope({ workLines }, data);
   const slots = Math.ceil(scope.totalDurationMinutes / 60);
@@ -33,7 +31,7 @@ function plannedOvertimePlan({ data, van, crew, date, time, workLines, now, acto
     && ordinaryPlan[0].fixedTime === time
     && Boolean(assignmentCapacityInterval({ time, allocation: ordinaryPlan[0], halfDay: false }));
 
-  const ordinaryAnchors = bookingSlots(Boolean(schedule));
+  const ordinaryAnchors = bookingSlots(schedule);
   const ordinaryTail = ordinaryAnchors.filter(slot => minutes(slot) >= start && minutes(slot) >= regularStart && minutes(slot) + 60 <= regularEnd);
   if (capacityOvertime && (fullDayFits || ordinaryTail[0] !== time || slots <= ordinaryTail.length)) {
     fail('overtime-not-capacity-overflow', 'Possible overtime requires work exceeding the remaining ordinary slots.');

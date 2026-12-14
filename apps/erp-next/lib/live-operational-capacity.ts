@@ -1,4 +1,5 @@
 import { canonicalVanId } from './canonical-operations';
+import { datedPartialDayAllows, scheduleForDate, scheduleLane, type VanScheduleHistory } from './van-schedule-history';
 import { crewForDate, type CrewHistoryEntry } from './van-roster-history';
 import {
   getFirestoreDocument,
@@ -16,7 +17,7 @@ export type LiveDailyVanAssignment = {
   status?: string;
 };
 
-export type LiveVanHalfDaySchedule = {
+export type LiveVanHalfDaySchedule = VanScheduleHistory & {
   id: string;
   active?: boolean;
   vanId?: string;
@@ -95,9 +96,15 @@ const CACHE_TTL_MS = 60_000;
 let cachedState: { key: string; loadedAt: number; value: LiveOperationalCapacityState } | null = null;
 let pendingLoad: { key: string; promise: Promise<LiveOperationalCapacityState> } | null = null;
 let capacityGeneration = 0;
+let invalidationRevision = 0;
+
+export function liveCapacityRevision() {
+  return invalidationRevision;
+}
 
 export function invalidateLiveOperationalCapacityState() {
   capacityGeneration += 1;
+  invalidationRevision += 1;
   cachedState = null;
   pendingLoad = null;
 }
@@ -229,9 +236,13 @@ export function liveCompanyClosureReason(state: LiveOperationalCapacityState | n
 export function liveVanHalfDaySchedule(state: LiveOperationalCapacityState | null, vanId: string, dateKey: string) {
   if (!state) return undefined;
   const day = weekday(dateKey);
-  return state.halfDaySchedules.find((schedule) => schedule.active !== false
-    && schedule.vanId === vanId
-    && Number(schedule.weekday) === day);
+  for (const schedule of state.halfDaySchedules) {
+    if (schedule.active === false || (schedule.vanId !== vanId && schedule.scheduleVanId !== vanId)) continue;
+    const effective = scheduleForDate(schedule, dateKey);
+    if (scheduleLane(effective, schedule.vanId ?? '') === vanId
+      && effective.weekday != null && Number(effective.weekday) === day) return effective;
+  }
+  return undefined;
 }
 
 export function liveVanIsHalfDay(state: LiveOperationalCapacityState | null, vanId: string, dateKey: string) {
@@ -282,6 +293,7 @@ export function liveOperationalWindowAllows(
   if (liveCompanyClosureReason(state, dateKey)) return false;
   const halfDay = liveVanHalfDaySchedule(state, vanId, dateKey);
   if (!halfDay) return true;
+  if (halfDay.scheduleEffectiveFrom) return datedPartialDayAllows(halfDay, start, end);
   const startMinutes = timeMinutes(start);
   const endMinutes = timeMinutes(end);
   const windowStart = timeMinutes(halfDay.workdayStart || '08:00');
@@ -300,6 +312,7 @@ export function liveOperationalStartTimes(
 ) {
   const starts = new Set(baseStarts);
   const halfDay = liveVanHalfDaySchedule(state, vanId, dateKey);
-  if (halfDay?.extraMorningSlot) starts.add(halfDay.extraMorningSlot);
+  if (halfDay?.scheduleEffectiveFrom) starts.add('11:30');
+  else if (halfDay?.extraMorningSlot) starts.add(halfDay.extraMorningSlot);
   return [...starts].sort((left, right) => timeMinutes(left) - timeMinutes(right));
 }

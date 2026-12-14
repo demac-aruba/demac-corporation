@@ -225,6 +225,9 @@ export function weeklyPaidBaseHours(input: {
       payrollSettings: payrollSettingsForEmployee(attendance.payrollSettings, employee),
       vans: operations.vans,
       halfDaySchedules: operations.vanHalfDaySchedules,
+      // This is a weekly template, not actual attendance. The reference week
+      // can extend past payroll close or straddle two different rest days.
+      vanScheduleAsOf: period.endDate,
     });
     return sum + (schedule.scheduledMinutes + schedule.paidFreeMinutes) / 60;
   }, 0));

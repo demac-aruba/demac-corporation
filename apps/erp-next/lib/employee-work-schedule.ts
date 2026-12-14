@@ -1,5 +1,6 @@
 import {
   canonicalVanId,
+  canonicalVanScheduleForDate,
   type CanonicalStaffProfile,
   type CanonicalVan,
   type CanonicalVanHalfDaySchedule,
@@ -173,6 +174,7 @@ export function resolveEmployeeSchedule(input: {
   payrollSettings?: EmployeePayrollSettings;
   vans: CanonicalVan[];
   halfDaySchedules: CanonicalVanHalfDaySchedule[];
+  vanScheduleAsOf?: string;
 }): AttendanceSchedule {
   const { profile, date, payrollSettings, vans, halfDaySchedules } = input;
   if (!isEmployeeEmployedOnDate(profile, date)) return outsideEmploymentSchedule(profile, date);
@@ -183,12 +185,12 @@ export function resolveEmployeeSchedule(input: {
 
   const technical = isTechnicalEmployee(profile);
   const van = employeeVan(profile, vans, date);
-  const vanId = van ? canonicalVanId(van.id, vans) : '';
-  const vanHalfDay = halfDaySchedules.find((rule) => vanId && canonicalVanId(rule.vanId, vans) === vanId);
 
   // Technical staff assigned to a canonical Van inherit the recurring schedule from that Van/team.
   // Their individual employee schedule remains preserved but is not active while the Van owns the schedule.
   if (technical && van) {
+    const vanId = canonicalVanId(van.id, vans);
+    const vanHalfDay = canonicalVanScheduleForDate(vanId, input.vanScheduleAsOf ?? date, vans, halfDaySchedules);
     const dateWeekday = new Date(`${date}T12:00:00Z`).getUTCDay();
     if (vanHalfDay?.weekday === undefined || vanHalfDay.weekday !== dateWeekday) return companySchedule;
     const startTime = vanHalfDay.workdayStart ?? companySchedule.startTime;

@@ -1,6 +1,7 @@
 import { getFirestoreDocument, listFirestoreCollection, saveFirestoreDocument, updateFirestoreDocument } from './firebase/firestore-rest';
 import { requireFirebaseWebSession } from './firebase/session';
 import { validateDailyVanAssignment, validateVanCrew, vanOperatingStatus } from './van-profile';
+import { callOfficeBookingAuthority } from './office-booking-authority';
 import { invalidateLiveOperationalCapacityState } from './live-operational-capacity';
 import type {
   CanonicalBusinessCalendar,
@@ -138,10 +139,18 @@ export function saveCanonicalStaffAbsence(absence: CanonicalStaffAbsence) {
   return upsertCanonicalDocument('staffAbsences', absence);
 }
 
-export async function saveCanonicalVanHalfDaySchedule(schedule: CanonicalVanHalfDaySchedule) {
-  const saved = await upsertCanonicalDocument('vanHalfDaySchedules', schedule);
+export async function saveCanonicalVanHalfDaySchedule(schedule: CanonicalVanHalfDaySchedule, effectiveFrom: string) {
+  const result = await callOfficeBookingAuthority<{ success: true; schedule: CanonicalVanHalfDaySchedule }>(
+    'save_van_weekly_schedule', {
+      vanId: schedule.vanId, scheduleId: schedule.id, expectedRevision: schedule.scheduleRevision ?? '',
+      effectiveFrom, weekday: schedule.weekday, workdayStart: schedule.workdayStart, workdayEnd: schedule.workdayEnd,
+    }, 30000,
+  );
+  if (!result?.success || result.schedule?.id !== schedule.id || !result.schedule.scheduleRevision) {
+    throw new Error('The schedule change could not be confirmed. Reload the Van before retrying.');
+  }
   invalidateLiveOperationalCapacityState();
-  return saved;
+  return result.schedule;
 }
 
 export function saveCanonicalBusinessCalendar(settings: CanonicalBusinessCalendar) {

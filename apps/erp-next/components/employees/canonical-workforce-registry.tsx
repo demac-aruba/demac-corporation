@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   activeStaffAbsence,
   canonicalVanId,
+  canonicalVanScheduleForDate,
   loadCanonicalOperationsState,
   resolveCanonicalCrew,
   staffDisplayName,
@@ -132,7 +133,7 @@ export function CanonicalWorkforceRegistry() {
         {canonicalVans.map((van) => {
           const crew = state ? resolveCanonicalCrew(van, today, state) : null;
           const vanId = state ? canonicalVanId(van.id, state.vans) : van.id;
-          const halfDay = state?.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, state.vans) === vanId);
+          const halfDay = state ? canonicalVanScheduleForDate(vanId, today, state.vans, state.vanHalfDaySchedules) : undefined;
           const source = crew?.daily ? 'Daily assignment' : 'Van profile';
           return <div className={styles.row} key={vanId}>
             <div className={styles.identity}><strong>{van.name || vanId}</strong><small>{vanId}{van.plate ? ` · ${van.plate}` : ''}</small></div>

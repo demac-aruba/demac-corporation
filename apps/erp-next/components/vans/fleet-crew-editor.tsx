@@ -5,7 +5,10 @@ import { loadVanRoster, rosterCrewChanged, saveVanRoster, type VanRoster, type V
 import { weekdayLabel } from '@/lib/canonical-operations';
 import styles from './advanced-vans-workspace.module.css';
 
-export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: () => Promise<void> }) {
+export function FleetCrewEditor({ userId, onSaved, scheduleUpdates, disabled, onSavingChange }: {
+  userId: string; onSaved: () => Promise<void>; scheduleUpdates: number;
+  disabled: boolean; onSavingChange: (saving: boolean) => void;
+}) {
   const [roster, setRoster] = useState<VanRoster | null>(null);
   const [rows, setRows] = useState<VanRosterRow[]>([]);
   const [pending, setPending] = useState<VanRosterRequest | null>(null);
@@ -14,6 +17,7 @@ export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: 
   const [message, setMessage] = useState('');
   const saving = useRef(false);
   const generation = useRef(0);
+  const refreshed = useRef(scheduleUpdates);
   const storageKey = `demac-van-roster-pending-v1:${userId}`;
   const dirty = Boolean(pending || roster && rosterCrewChanged(rows, roster.rows));
 
@@ -48,6 +52,7 @@ export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: 
   async function reload() {
     if (busy || pending) return;
     if (dirty && !window.confirm('¿Descartar el borrador de equipos y cargar la distribución guardada?')) return;
+    refreshed.current = scheduleUpdates;
     setBusy(true); setError('');
     const version = generation.current;
     try { const result = await loadVanRoster(); if (version === generation.current) { setRoster(result); setRows(result.rows); setMessage(''); } }
@@ -55,14 +60,19 @@ export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: 
     finally { if (version === generation.current) setBusy(false); }
   }
 
+  useEffect(() => {
+    // The roster token includes weekly schedules. Refresh a clean editor only.
+    if (refreshed.current !== scheduleUpdates && !dirty && !busy) void reload();
+  }, [scheduleUpdates, dirty, busy]);
+
   function change(id: string, key: 'responsibleStaffId' | 'regularHelperId' | 'additionalHelperId', value: string) {
     if (busy || pending) return;
     setRows(current => current.map(row => row.id === id ? { ...row, [key]: value } : row));
     setError(''); setMessage('');
   }
   async function save() {
-    if (!roster || saving.current || !dirty) return;
-    saving.current = true; setBusy(true); setError(''); setMessage('');
+    if (!roster || disabled || saving.current || !dirty) return;
+    saving.current = true; setBusy(true); onSavingChange(true); setError(''); setMessage('');
     const version = generation.current;
     const request = pending || { expectedToken: roster.token, effectiveDate: roster.effectiveDate, requestId: crypto.randomUUID(), rows };
     let sent = false;
@@ -92,12 +102,14 @@ export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: 
         catch { setError('No se pudo cerrar el reintento en este navegador. Conserva esta ventana y confirma el mismo guardado.'); return; }
       }
       setError(`${cause instanceof Error ? cause.message : String(cause)}${unknown ? ' El resultado no está confirmado. Reintenta este mismo guardado; el borrador queda protegido.' : ''}`);
-    } finally { saving.current = false; if (version === generation.current) setBusy(false); }
+    } finally { saving.current = false; onSavingChange(false); if (version === generation.current) setBusy(false); }
   }
   return <section className={styles.fleetEditor} aria-label="Fleet crew editor" id="fleet-crew-editor">
     <div className={styles.fleetEditorHead}><div><span className={styles.eyebrow}>Fleet crew planning</span><h2>Organiza todos los equipos</h2><p>Mueve técnicos y ayudantes entre vans y guarda una sola vez. Cada empleado hereda el día parcial de su nueva van desde hoy.</p></div>
       <span className={dirty ? styles.unsaved : styles.readonlyControl}>{dirty ? 'Cambios pendientes' : 'Distribución guardada'}</span></div>
     {error && <div className={styles.error} role="alert">{error}</div>}
+    {refreshed.current !== scheduleUpdates && dirty && !pending &&
+      <div className={styles.warning}>Cambió el horario semanal. Conservamos tu borrador de equipos. Revisa tus cambios y recarga los equipos antes de guardarlos.</div>}
     {message && <div className={styles.success} role="status">{message}</div>}
     {!roster ? <p>Cargando equipos…</p> : <div className={styles.fleetRows}>{rows.map(row => <div className={styles.fleetRow} key={row.id}>
       <div><strong>{row.name}</strong><small>{row.status}</small><small>Día parcial: {row.schedule?.active ? `${weekdayLabel(row.schedule.weekday)} · ${row.schedule.workdayStart}–${row.schedule.workdayEnd}` : 'Sin configurar'}</small></div>
@@ -111,7 +123,7 @@ export function FleetCrewEditor({ userId, onSaved }: { userId: string; onSaved: 
     </div>)}</div>}
     <div className={styles.fleetEditorFooter}><p>Se valida la distribución final. Los trabajos terminados y la asistencia registrada conservan su historial.</p><div>
       <button type="button" className={styles.ghostButton} disabled={busy || Boolean(pending)} onClick={() => void reload()}>Recargar / descartar</button>
-      <button type="button" className={styles.primaryButton} disabled={busy || !roster || !dirty} onClick={() => void save()}>{busy ? 'Guardando…' : pending ? 'Confirmar guardado pendiente' : 'Guardar todos los cambios'}</button>
+      <button type="button" className={styles.primaryButton} disabled={disabled || busy || !roster || !dirty} onClick={() => void save()}>{busy ? 'Guardando…' : pending ? 'Confirmar guardado pendiente' : 'Guardar todos los cambios'}</button>
     </div></div>
   </section>;
 }
