@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { arubaDateKey } from '@/lib/aruba-date';
 import { useAuth } from '@/components/auth/auth-provider';
 import {
   activeStaffAbsence,
   canonicalVanId,
+  canonicalVanScheduleForDate,
   loadCanonicalOperationsState,
   staffDisplayName,
   weekdayLabel,
@@ -185,9 +187,7 @@ function ExistingEmployeeProfile({ open, employee, operations, onClose, onChange
   const userByEmail = useMemo(() => new Map(users.filter((user) => user.email).map((user) => [user.email.trim().toLowerCase(), user])), [users]);
   const linkedUser = userByStaffId.get(profile.id);
   const payrollSettings = payrollSettingsForEmployee(settings, profile);
-  const vanHalfDay = vanId
-    ? operations.vanHalfDaySchedules.find((rule) => canonicalVanId(rule.vanId, operations.vans) === vanId)
-    : undefined;
+  const vanHalfDay = canonicalVanScheduleForDate(vanId, arubaDateKey(), operations.vans, operations.vanHalfDaySchedules);
   const absences = operations.staffAbsences
     .filter((absence) => absence.staffId === profile.id && absence.active !== false)
     .sort((a, b) => String(b.fromDate ?? '').localeCompare(String(a.fromDate ?? '')))

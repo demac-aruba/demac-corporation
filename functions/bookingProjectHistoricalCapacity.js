@@ -1,7 +1,7 @@
 'use strict';
 
 const { hashKey } = require('./bookingAuthorityCore');
-const { arubaDateParts, capacitySlotsForOwnership, isHalfDay, minutesTime, timeMinutes,
+const { arubaDateParts, capacitySlotsForOwnership, halfDayRule, minutesTime, timeMinutes,
   orderBlocksCapacity } = require('./bookingSchedulingPrimitives');
 const { COLLECTION, authorize, fail, identifier } = require('./projectRecords');
 const { conflicts, lockId } = require('./projectHistoricalBooking');
@@ -78,7 +78,7 @@ async function readContext({ db, get, project, projectId, appointmentId, now }) 
   if (!Number.isSafeInteger(currentSlots) || currentSlots < 1 || currentSlots > 6
     || Number(order.scheduledSlots) !== currentSlots) fail('Current Project slots disagree with the Work Order.');
   if (!Array.isArray(halfDaySnapshot.docs)) fail('Historical Van capacity policy could not be read.');
-  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()));
+  const halfDay = halfDayRule(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()), { physicalIds: true });
   const currentAnchors = capacitySlotsForOwnership(appointment.startTime, currentSlots, halfDay);
   if (currentAnchors.length !== currentSlots) fail('Current slots do not fit the canonical Van day.');
   const currentCapacityEnd = minutesTime(timeMinutes(currentAnchors.at(-1)) + 60);

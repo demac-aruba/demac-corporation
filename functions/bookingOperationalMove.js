@@ -10,6 +10,7 @@ const {
 const {
   capacitySlotsForOwnership,
   hashId,
+  halfDayRule,
   isHalfDay,
   orderSlotCount,
   snapshotItems,
@@ -66,9 +67,11 @@ function weekday(dateKey) {
   return new Date(`${dateKey}T12:00:00Z`).getUTCDay();
 }
 
-function manualOccupiedSlots(dateKey, startTime, slotCount) {
+function manualOccupiedSlots(dateKey, startTime, slotCount, rule = null) {
   if (weekday(dateKey) === 0) return [];
-  return capacitySlotsForOwnership(startTime, slotCount, false);
+  // Keep legacy moves intact. A dated half day owns its morning spots,
+  // including 11:30, never a substitute afternoon spot after lunch.
+  return capacitySlotsForOwnership(startTime, slotCount, rule?.scheduleEffectiveFrom ? rule : false);
 }
 
 function activeAppointment(snapshot, appointmentId) {
@@ -355,10 +358,12 @@ function createOperationalMoveAuthority({
       const currentOrders = canonical.workOrders.filter((order) => cleanText(order.appointmentId, 180) === id);
       const slotCount = slotCountFromCanonicalAppointment(appointment, assignment, currentOrders);
       const durationMinutes = durationFromCanonicalAppointment(appointment, assignment, currentOrders);
-      if (!prepareOnly && !overtimeConsent && !manualOccupiedSlots(targetDate, targetTime, slotCount).length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The complete appointment block does not fit in the selected time window.', { reason: 'target-outside-visible-capacity', targetVanId: requiredVanId, targetTime, slotCount });
+      const ordinarySlots = manualOccupiedSlots(targetDate, targetTime, slotCount,
+        halfDayRule(requiredVanId, targetDate, canonical.vanHalfDaySchedules));
+      if (!prepareOnly && !overtimeConsent && !ordinarySlots.length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The complete appointment block does not fit in the selected time window.', { reason: 'target-outside-visible-capacity', targetVanId: requiredVanId, targetTime, slotCount });
       const overtime = moveOvertimePlan({ data: canonical, appointment, assignment, van: targetVan, date: targetDate, time: targetTime, slotCount, durationMinutes, now, actor, requestId: stableRequestId });
       if (overtimeConsent && !overtime) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The overtime calculation changed. Select the destination again.');
-      const requestedSlots = overtime?.owned || manualOccupiedSlots(targetDate, targetTime, slotCount);
+      const requestedSlots = overtime?.owned || ordinarySlots;
       if (!requestedSlots.length) {
         throw new BookingAuthorityError(
           BOOKING_ERROR_CODES.AVAILABILITY_CHANGED,
@@ -450,7 +455,7 @@ function createOperationalMoveAuthority({
         ...(overtime ? { additionalHelperStaffId: crew.additionalHelperStaffId } : {}),
         time: targetTime,
         endTime: targetEnd,
-        ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { capacityEndTime: capacityEnd } : {}),
+        capacityEndTime: capacityEnd,
         slots: slotCount,
         role: assignment.role || "primary",
       });
@@ -485,7 +490,7 @@ function createOperationalMoveAuthority({
         date: targetDate,
         startTime: targetTime,
         endTime: targetEnd,
-        ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { capacityEndTime: capacityEnd } : {}),
+        capacityEndTime: capacityEnd,
         assignments: [nextAssignment],
         primaryVanId: requiredVanId,
         capacityLockIds: newLocks.map((lock) => lock.id),
@@ -516,7 +521,7 @@ function createOperationalMoveAuthority({
           vanId: requiredVanId,
           technicianIds: crew.technicianIds,
           scheduledSlots: slotCount,
-          ...(overtime || appointment.operationalMoveOvertime || appointment.scheduledOvertime ? { appointmentCapacityEndTime: capacityEnd } : {}),
+          appointmentCapacityEndTime: capacityEnd,
           operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
           ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
           updatedAt: now.toISOString(),

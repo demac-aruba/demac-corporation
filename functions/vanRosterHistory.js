@@ -9,6 +9,25 @@ function effectiveRecord(record, historyField, date) {
   return version ? { ...record, ...version.value } : record;
 }
 function crewForDate(van, date) { return effectiveRecord(van, 'crewHistory', date); }
+// The original fields are the immutable pre-change rule. Business dates, not
+// save timestamps, order future changes. Last append wins on the same date.
+function scheduleForDate(rule, date) {
+  if (!Array.isArray(rule?.scheduleHistory) || rule.active === false) return rule;
+  let latest;
+  for (const entry of rule.scheduleHistory) {
+    if (entry.effectiveFrom <= date && (!latest || entry.effectiveFrom >= latest.effectiveFrom)) latest = entry;
+  }
+  if (!latest) return rule;
+  // Never let a nested entry replace the document or Van identity.
+  return { ...rule, ...scheduleFields(latest.value), scheduleEffectiveFrom: latest.effectiveFrom };
+}
+
+// A physical alias can be reassigned to another Van. Catalog-backed readers
+// keep their original lookup until the first change, then follow its saved lane.
+function scheduleLane(rule, legacyLane = rule.vanId) {
+  return (rule.scheduleEffectiveFrom && rule.scheduleVanId) || legacyLane;
+}
+
 function crewFields(value = {}) {
   return { responsibleStaffId: value.responsibleStaffId || '', regularHelperId: value.regularHelperId || '',
     additionalHelperId: value.additionalHelperId || '', technicianIds: [value.responsibleStaffId, value.regularHelperId, value.additionalHelperId].filter(Boolean) };
@@ -23,4 +42,4 @@ function appendVersion(record, field, before, after, date, at, actorId) {
   // Multiple changes today keep their audit; the last version owns this business day's schedule.
   return [...history, { effectiveFrom: date, at, actorId, value: after }];
 }
-module.exports = { crewForDate, crewFields, scheduleFields, appendVersion };
+module.exports = { crewForDate, scheduleForDate, scheduleLane, crewFields, scheduleFields, appendVersion };

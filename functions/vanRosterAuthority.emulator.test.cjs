@@ -8,7 +8,7 @@ const { seed } = require('./test-support/vanRosterFixture');
 const tools = process.env.VAN_ROSTER_TEST_TOOLS;
 if (!tools) throw Error('Isolated VAN_ROSTER_TEST_TOOLS required');
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require(path.join(tools,'node_modules/@firebase/rules-unit-testing'));
-const { doc, updateDoc, setDoc, getDoc } = require(path.join(tools,'node_modules/firebase/firestore'));
+const { doc, updateDoc, setDoc, getDoc, deleteDoc } = require(path.join(tools,'node_modules/firebase/firestore'));
 const PROJECT = 'demo-demac-van-roster';
 if (process.env.GCLOUD_PROJECT !== PROJECT || process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:8426' || process.env.GOOGLE_APPLICATION_CREDENTIALS) throw Error('Loopback demo emulator without production credentials required');
 const app = initializeApp({projectId:PROJECT},'van-roster-test'), db = getFirestore(app);
@@ -47,4 +47,92 @@ test('rules allow vehicle maintenance but reject direct crew/history mutations e
   await assertFails(getDoc(doc(client,'businessSettings/van-roster/events/forged')));
  }
  const tech=environment.authenticatedContext('login-helper-a').firestore();await assertFails(updateDoc(doc(tech,'vans/legacy-101'),{odometerKm:6000}));
+});
+
+test('weekly schedule history is writable only through the authorized command, including from old admin sessions', async () => {
+  await db.doc('users/admin').set({ active: true, role: 'admin' });
+  for (const uid of ['operator', 'admin', 'login-helper-a']) {
+    const client = environment.authenticatedContext(uid).firestore();
+    const rule = doc(client, 'vanHalfDaySchedules/a');
+    await assertSucceeds(getDoc(rule));
+    await assertFails(setDoc(doc(client, 'vanHalfDaySchedules/duplicate'), { vanId: 'VAN-1', weekday: 4 }));
+    await assertFails(updateDoc(rule, { weekday: 5 }));
+    await assertFails(updateDoc(rule, { scheduleHistory: [], scheduleRevision: 'forged' }));
+    await assertFails(deleteDoc(rule));
+  }
+  const action = 'save_van_weekly_schedule';
+  for (const uid of [null, 'invalid']) assert.equal((await call(action, {}, uid)).status, 401);
+  assert.equal((await call(action, {}, 'login-helper-a')).status, 403);
+  const { arubaDateParts, addDays, weekday } = require('./bookingSchedulingPrimitives');
+  const today = arubaDateParts().date;
+  const effectiveFrom = addDays(today, 7);
+  const change = { vanId: 'VAN-1', scheduleId: 'a', weekday: 6, effectiveFrom, expectedRevision: '',
+    workdayStart: '08:00', workdayEnd: '13:00' };
+  assert.equal((await call(action, { ...change, effectiveFrom: addDays(today, -1) })).status, 400);
+  const saturday = addDays(effectiveFrom, 6 - weekday(effectiveFrom));
+  const order = db.doc('workOrders/future');
+  await order.set({ date: saturday, status: 'Confirmada', time: '13:30', scheduledSlots: 2, vanId: 'VAN-1' });
+  const blocked = await call(action, change);
+  assert.equal(blocked.body.error.code, 'schedule_booking_conflict');
+  assert.equal((await order.get()).data().time, '13:30');
+  await order.update({ time: '09:30' });
+  const attempts = [change, { ...change, weekday: 4 }];
+  const results = await Promise.all(attempts.map(data => call(action, data)));
+  assert.deepEqual(results.map(item => item.status).sort(), [200, 409]);
+  const winner = attempts[results.findIndex(item => item.status === 200)];
+  assert.equal((await call(action, winner)).body.replayed, true);
+  const saved = (await db.doc('vanHalfDaySchedules/a').get()).data();
+  assert.equal(saved.weekday, 1);
+  assert.equal(saved.scheduleHistory.length, 1);
+  assert.equal(saved.scheduleHistory[0].value.weekday, winner.weekday);
+  assert.equal(saved.scheduleHistory[0].actorId, 'operator');
+  assert.equal((await db.doc('employeeTimesheets/helper-a_2026-10-19').get()).data().overtimeMinutes, 60);
+});
+
+test('a concurrent weekly change and afternoon appointment cannot both win, even with no prior schedule document', async () => {
+  const { createBookingAuthority } = require('./bookingAuthorityFirestore');
+  const { createSchedulingProvider } = require('./bookingAuthoritySchedulingProvider');
+  const { seedRecords } = require('./test-support/manualMoveSynthetic.cjs');
+  const { arubaDateParts, addDays, weekday } = require('./bookingSchedulingPrimitives');
+  const today = arubaDateParts().date;
+  const date = addDays(today, 8 - weekday(today)); // A future Monday in Aruba.
+  const vanId = 'VAN-2';
+  await environment.clearFirestore();
+  const batch = db.batch();
+  for (const [path, value] of Object.entries(seedRecords(date))) batch.set(db.doc(path), value);
+  await batch.commit();
+  const booking = createBookingAuthority({ db, availabilityProvider: createSchedulingProvider({ db }),
+    clock: () => new Date(date + 'T12:00:00Z') });
+  const actor = { id: 'demo-office', source: 'office-scheduling' };
+  const context = { channel: 'office', requiredPrimaryVanId: vanId };
+  const request = { customerId: 'DEMO-CUSTOMER', propertyId: 'DEMO-PROPERTY',
+    workLines: [{ id: 'line-1', presetId: 'standard_service', serviceId: 'SYNTHETIC-SERVICE', quantity: 2 }],
+    constraints: { requestedDate: date, requestedTime: '13:30' } };
+  const offer = await booking.checkAvailability({ request, actor, context });
+  const option = offer.options.find(item => item.time === '13:30' && item.assignments[0].vanId === vanId);
+  assert.ok(option);
+  const scheduleId = 'half-day-' + vanId;
+  const [change, reservation] = await Promise.allSettled([
+    call('save_van_weekly_schedule', { vanId, scheduleId, expectedRevision: '', effectiveFrom: date,
+      weekday: 1, workdayStart: '08:00', workdayEnd: '13:00' }, actor.id),
+    booking.createAppointment({ offerId: offer.offer.id, offerVersion: offer.offer.version, optionId: option.id,
+      idempotencyKey: 'weekly-change-race-01', actor, context }),
+  ]);
+  assert.equal(change.status, 'fulfilled');
+  const changed = change.value.status === 200;
+  assert.notEqual(changed, reservation.status === 'fulfilled', JSON.stringify([change, reservation]));
+  if (changed) {
+    // Booking Authority rechecks once before opening the transaction and again inside it.
+    const rejected = reservation.reason;
+    if (rejected.code === 'availability_changed') assert.equal(rejected.details.reason, 'capacity-or-route-changed');
+    else {
+      assert.equal(rejected.code, 'slot_conflict');
+      assert.equal(rejected.details.reason, 'invalid-capacity-interval');
+    }
+  } else assert.equal(change.value.body.error.code, 'schedule_booking_conflict');
+  const locks = await db.collection('bookingCapacityLocks').where('vanId', '==', vanId).get();
+  assert.equal(locks.size, changed ? 0 : 2);
+  assert.equal((await db.doc('vanHalfDaySchedules/' + scheduleId).get()).exists, changed);
+  assert.equal((await db.collection('appointments').where('primaryVanId', '==', vanId).get()).size, changed ? 0 : 1);
+  assert.equal((await db.collection('workOrders').where('vanId', '==', vanId).get()).size, changed ? 0 : 1);
 });

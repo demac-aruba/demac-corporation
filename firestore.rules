@@ -402,7 +402,8 @@ service cloud.firestore {
 
     match /vanHalfDaySchedules/{scheduleId} {
       allow read: if activeStaff();
-      allow create, update, delete: if operationsRole();
+      // Only the weekly schedule command can append versions and protect bookings.
+      allow create, update, delete: if false;
     }
 
     match /calendarClosures/{closureId} {

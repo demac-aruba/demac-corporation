@@ -2,7 +2,8 @@ const {
   EXTRA_MORNING_SLOT,
   REGULAR_SLOTS,
   capacitySlotsForOwnership,
-  isHalfDay,
+  bookingSlots,
+  halfDayRule,
   normalizeTime,
   orderBlocksCapacity,
   orderSlotCount,
@@ -67,7 +68,7 @@ function endTimeFromDuration(startTime, durationMinutes) {
 }
 
 function operationalEndMinutes(halfDay) {
-  const slots = halfDay ? ["08:30", "09:30", "10:30", EXTRA_MORNING_SLOT] : REGULAR_SLOTS;
+  const slots = bookingSlots(halfDay);
   const last = clockMinutes(slots[slots.length - 1]);
   return last === null ? null : last + 60;
 }
@@ -194,7 +195,7 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
     return null;
   }
 
-  const halfDay = isHalfDay(van.id, date, data.vanHalfDaySchedules);
+  const halfDay = halfDayRule(van.id, date, data.vanHalfDaySchedules);
   if (allocation.fullDay && (halfDay || time !== "08:30")) return null;
   const requestedInterval = assignmentCapacityInterval({ time, allocation, halfDay });
   if (!requestedInterval) return null;
@@ -210,7 +211,7 @@ function candidateAvailability({ date, time, allocation, van, assignment, data, 
     })
     .map((order) => ({
       ...routeVisit(order, data.properties.find((property) => property.id === order.propertyId), routeConfig),
-      capacityInterval: workOrderCapacityInterval(order, data.services, halfDay),
+      capacityInterval: workOrderCapacityInterval(order, data.services, Boolean(halfDay)),
     }));
 
   if (sameVanOrders.some((order) => intervalsOverlap(requestedInterval, order.capacityInterval))) return null;

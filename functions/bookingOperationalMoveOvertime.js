@@ -1,7 +1,7 @@
 // A bounded extension of the existing manual-move authority, never an availability
 // provider for automatic bookings. Ordinary booking slots are deliberately unchanged.
 const { BOOKING_ERROR_CODES, BookingAuthorityError, cleanText } = require('./bookingAuthorityCore');
-const { REGULAR_SLOTS, bookingSlots, hashId, isHalfDay, resolveAssignment, resolveCrewMembership, vanCanReceiveAppointments, arubaDateParts } = require('./bookingSchedulingPrimitives');
+const { REGULAR_SLOTS, bookingSlots, hashId, halfDayRule, isHalfDay, resolveAssignment, resolveCrewMembership, vanCanReceiveAppointments, arubaDateParts } = require('./bookingSchedulingPrimitives');
 const { normalizeOrderTime, workOrderDurationMinutes, workOrderCapacityInterval } = require('./bookingCapacityAvailability');
 const { activeOpenAfterHours, businessDateOpen, timeMinutes } = require('./bookingAfterHours');
 
@@ -12,9 +12,8 @@ const fail = (reason, message, code = BOOKING_ERROR_CODES.AVAILABILITY_CHANGED) 
 };
 
 function ordinaryMoveWindow(data, vanId, date) {
-  const halfDay = isHalfDay(vanId, date, data.vanHalfDaySchedules);
-  const schedule = halfDay && data.vanHalfDaySchedules.find((item) => item.active !== false && item.vanId === vanId && Number(item.weekday) === new Date(`${date}T12:00:00Z`).getUTCDay());
-  const starts = bookingSlots(halfDay);
+  const schedule = halfDayRule(vanId, date, data.vanHalfDaySchedules);
+  const starts = bookingSlots(schedule);
   const start = schedule ? timeMinutes(schedule.workdayStart || '08:00') : 8 * 60;
   const end = schedule ? timeMinutes(schedule.workdayEnd || '13:00') : timeMinutes(starts.at(-1)) + 60;
   return { start, end, schedule: schedule || null, starts: starts.filter((value) => timeMinutes(value) >= start && timeMinutes(value) + 60 <= end) };

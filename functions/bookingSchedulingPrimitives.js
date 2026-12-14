@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const { scheduleForDate, scheduleLane } = require("./vanRosterHistory");
 
 const ARUBA_TIME_ZONE = "America/Aruba";
 const MORNING_SLOTS = ["08:30", "09:30", "10:30"];
@@ -157,14 +158,36 @@ function orderSlotCount(order, services) {
   return Math.max(1, Math.min(6, Math.ceil(Number(service?.durationMinutes ?? 60) / 60)));
 }
 
-function isHalfDay(vanId, date, schedules) {
-  if (date < HALF_DAY_EFFECTIVE_FROM) return false;
+function halfDayRule(vanId, date, schedules = [], { physicalIds = false } = {}) {
+  if (!vanId || date < HALF_DAY_EFFECTIVE_FROM) return null;
   const day = weekday(date);
-  return schedules.some((schedule) => schedule.active !== false && schedule.vanId === vanId && Number(schedule.weekday) === day);
+  for (const rule of schedules) {
+    if (rule.vanId !== vanId && rule.scheduleVanId !== vanId) continue;
+    const schedule = scheduleForDate(rule, date);
+    // Historical corrections also accept the original Work Order's physical
+    // ID. Never apply both lanes when a catalog normalized the reference.
+    if (scheduleLane(schedule) !== vanId && !(physicalIds && rule.vanId === vanId)) continue;
+    if (schedule.active !== false && Number(schedule.weekday) === day) return schedule;
+  }
+  return null;
+}
+
+function isHalfDay(vanId, date, schedules) {
+  return Boolean(halfDayRule(vanId, date, schedules));
 }
 
 function bookingSlots(halfDay) {
-  return halfDay ? HALF_DAY_SLOTS : REGULAR_SLOTS;
+  if (!halfDay) return REGULAR_SLOTS;
+  // Preserve original capacity calculations (including boolean-only readers
+  // of existing reservations). New windows must own each entire hourly spot.
+  if (!halfDay.scheduleEffectiveFrom) return HALF_DAY_SLOTS;
+  const start = timeMinutes(halfDay.workdayStart);
+  const end = timeMinutes(halfDay.workdayEnd);
+  if (start === null || end === null) return [];
+  return HALF_DAY_SLOTS.filter(slot => {
+    const minutes = timeMinutes(slot);
+    return minutes >= start && minutes + 60 <= end;
+  });
 }
 
 /**
@@ -411,6 +434,7 @@ module.exports = {
   dateDistanceInDays,
   endTime,
   hashId,
+  halfDayRule,
   isHalfDay,
   minutesTime,
   timeMinutes,

@@ -12,6 +12,7 @@ const {
   bookingSlots,
   arubaDateParts,
   hashId,
+  halfDayRule,
   isHalfDay,
   normalizeTime,
   normalizeRouteConfig,
@@ -21,6 +22,7 @@ const {
   resolveAssignment,
   resolveCrewMembership,
   snapshotItems,
+  timeMinutes,
   vanCanReceiveAppointments,
 } = require("./bookingSchedulingPrimitives");
 const {
@@ -243,7 +245,7 @@ function exactCustomerProperty(data, request) {
 function buildCapacityLocks(option, halfDaySchedules = []) {
   const locks = [];
   for (const assignment of option.assignments || []) {
-    const halfDay = isHalfDay(assignment.vanId, option.date, halfDaySchedules);
+    const halfDay = halfDayRule(assignment.vanId, option.date, halfDaySchedules);
     const startTime = assignment.time || option.time;
     const slots = capacityLockSlots({
       time: startTime,
@@ -335,7 +337,7 @@ function officeCapacitySummary({ request, result, data, routeConfig, date, time,
   const available = (start, spots) => !closed && van && candidateAvailability({ date, time: start,
     allocation: { quantity: 1, durationMinutes: spots * 60, slots: spots, fullDay: false },
     van, assignment: crew, data, routeConfig, candidateZone: result.candidateZone });
-  const starts = van ? bookingSlots(isHalfDay(vanId, date, data.vanHalfDaySchedules)).filter(start => start >= time) : [];
+  const starts = van ? bookingSlots(halfDayRule(vanId, date, data.vanHalfDaySchedules)).filter(start => start >= time) : [];
   const availableStarts = starts.filter(start => available(start, 1));
   let primarySpots = 0;
   for (let spots = 1; spots <= starts.length; spots += 1) {
@@ -973,6 +975,7 @@ function createSchedulingProvider({ db }) {
         option: {
           ...option,
           endTime: primary?.endTime || option.endTime,
+          capacityEndTime: primary?.capacityEndTime || option.capacityEndTime,
           assignments: refreshedAssignments,
         },
       };
@@ -1044,7 +1047,7 @@ function createSchedulingProvider({ db }) {
         .filter((order) => order.appointmentId !== appointmentId);
 
       for (const assignment of option.assignments) {
-        const halfDay = isHalfDay(assignment.vanId, option.date, halfDaySchedules);
+        const halfDay = halfDayRule(assignment.vanId, option.date, halfDaySchedules);
         const startTime = assignment.time || option.time;
         const requestedInterval = assignmentCapacityInterval({
           time: startTime,
@@ -1056,6 +1059,11 @@ function createSchedulingProvider({ db }) {
           halfDay,
         });
         if (!requestedInterval) return { available: false, reason: "invalid-capacity-interval" };
+        // The same start can still fit after a schedule edit, but own a
+        // different last spot (11:30 vs 13:30). Never persist stale ends.
+        if (assignment.capacityEndTime && timeMinutes(assignment.capacityEndTime) !== requestedInterval.capacityEnd) {
+          return { available: false, reason: "capacity-window-changed", vanId: assignment.vanId };
+        }
         const conflict = sameDayOrders.some((order) => {
           if (order.vanId !== assignment.vanId && !(option.workloadSupport
             && (order.technicianIds || []).some(id => assignment.technicianIds.includes(id)))) return false;

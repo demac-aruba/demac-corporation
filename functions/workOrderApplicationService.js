@@ -4,6 +4,7 @@ const { onRequest } = require("firebase-functions/v2/https");
 const { cleanText } = require("./bookingAuthorityCore");
 const { AFTER_HOURS_KIND } = require("./bookingAfterHours");
 const { canonicalVanIdFromValue } = require("./bookingVanIdentity");
+const { scheduleForDate, scheduleLane } = require("./vanRosterHistory");
 const { TIME_ZONE } = require("./operatingCalendarService");
 const {
   calculateAttendanceVarianceWithWorkSegments,
@@ -136,7 +137,9 @@ function resolvedTechnicalSchedule(date, vanId, halfDaySchedules = []) {
   }
 
   const company = { startTime: "08:00", endTime: "17:00", scheduledMinutes: 480, paidFreeMinutes: 0, expectedBreakMinutes: 60, source: "company" };
-  const rule = halfDaySchedules.find((item) => item?.active !== false && sameVan(item?.vanId, vanId) && Number(item?.weekday) === weekday);
+  const rule = halfDaySchedules.map(item => scheduleForDate(item, date)).find(item =>
+    item?.active !== false && Number(item?.weekday) === weekday
+    && (sameVan(item.vanId, vanId) || sameVan(scheduleLane(item), vanId)));
   if (!rule) return company;
 
   const startMinutes = minutesOfDay(rule.workdayStart || company.startTime);

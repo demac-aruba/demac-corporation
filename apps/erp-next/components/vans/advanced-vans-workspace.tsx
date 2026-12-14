@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
+import { arubaDateKey } from '@/lib/aruba-date';
 import {
   canonicalVanId,
   loadCanonicalOperationsState,
@@ -33,6 +34,7 @@ import {
   saveVanScheduleGroupSetting,
   type VanScheduleGroupSetting,
 } from '@/lib/van-schedule-settings';
+import { scheduleForDate, scheduleLane, upcomingSchedules, validWeeklyWindow } from '@/lib/van-schedule-history';
 import styles from './advanced-vans-workspace.module.css';
 import { FleetCrewEditor } from './fleet-crew-editor';
 
@@ -69,14 +71,7 @@ const WEEKDAYS = [
   { value: 6, label: 'Saturday' },
 ] as const;
 
-function arubaDateKey() {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Aruba',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
+const MORNING_HOURS_HINT = 'Include at least one full hour starting at 08:30, 09:30, 10:30 or 11:30. End the shift by 13:30.';
 
 function newOverride(today: string): OverrideDraft {
   return { date: today, driverStaffId: '', helperStaffId: '', additionalHelperStaffId: '', reason: '' };
@@ -93,6 +88,25 @@ function cloneVan(van: CanonicalVan): CanonicalVan {
   return { ...van, technicianIds: [...(van.technicianIds ?? [])] };
 }
 
+function storedSchedule(state: CanonicalOperationsState, vanId: string, today: string) {
+  return state.vanHalfDaySchedules.find(rule =>
+    scheduleLane(scheduleForDate(rule, today), canonicalVanId(rule.vanId, state.vans)) === vanId);
+}
+
+function scheduleDraft(vanId: string, rule: CanonicalVanHalfDaySchedule | undefined, date: string): CanonicalVanHalfDaySchedule {
+  const selected = scheduleForDate(rule, date);
+  return {
+    ...selected, id: rule?.id ?? `half-day-${vanId}`, vanId, active: true,
+    weekday: selected?.weekday ?? 1,
+    workdayStart: selected?.workdayStart ?? '08:00',
+    workdayEnd: selected?.workdayEnd ?? '13:00',
+  };
+}
+
+function partialDayLabel(rule?: Pick<CanonicalVanHalfDaySchedule, 'weekday' | 'workdayStart' | 'workdayEnd'>) {
+  return rule?.weekday ? `${weekdayLabel(rule.weekday)} · ${rule.workdayStart ?? '08:00'}–${rule.workdayEnd ?? '13:00'}` : 'Not set';
+}
+
 export function AdvancedVansWorkspace() {
   const { principal } = useAuth();
   const today = arubaDateKey();
@@ -103,12 +117,15 @@ export function AdvancedVansWorkspace() {
   const [draft, setDraft] = useState<CanonicalVan | null>(null);
   const [tab, setTab] = useState<VanTab>('crew');
   const [halfDayDraft, setHalfDayDraft] = useState<CanonicalVanHalfDaySchedule | null>(null);
+  const [effectiveFrom, setEffectiveFrom] = useState(today);
+  const [scheduleUpdates, setScheduleUpdates] = useState(0);
   const [groupDraft, setGroupDraft] = useState<VanScheduleGroupSetting | null>(null);
   const [overrideDraft, setOverrideDraft] = useState<OverrideDraft>(() => newOverride(today));
   const [maintenanceDraft, setMaintenanceDraft] = useState<MaintenanceDraft>(() => newMaintenance(today));
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [savingCrew, setSavingCrew] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -153,19 +170,11 @@ export function AdvancedVansWorkspace() {
 
   function hydrateDrafts(van: CanonicalVan, operations: CanonicalOperationsState, groupSettings = groups) {
     const vanId = canonicalVanId(van.id, operations.vans);
-    const halfDay = operations.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, operations.vans) === vanId);
+    const date = arubaDateKey();
     const group = groupSettings.find((item) => item.vanId === vanId);
     setDraft(cloneVan(van));
-    setHalfDayDraft({
-      id: halfDay?.id ?? `half-day-${vanId}`,
-      vanId,
-      weekday: halfDay?.weekday ?? 1,
-      active: true,
-      workdayStart: halfDay?.workdayStart ?? '08:00',
-      workdayEnd: halfDay?.workdayEnd ?? '13:00',
-      extraMorningSlot: halfDay?.extraMorningSlot,
-      notes: halfDay?.notes,
-    });
+    setEffectiveFrom(date);
+    setHalfDayDraft(scheduleDraft(vanId, storedSchedule(operations, vanId, date), date));
     setGroupDraft(group ?? { vanId, vanName: van.name ?? vanId, groupName: '', groupJid: '', enabled: true, configured: false });
     setOverrideDraft(newOverride(today));
     setMaintenanceDraft(newMaintenance(today, van.odometerKm));
@@ -182,7 +191,7 @@ export function AdvancedVansWorkspace() {
   }
 
   function startCreateVan() {
-    if (!state || !canManage) return;
+    if (!state || !canManage || loading || busy || savingCrew) return;
     const id = nextCanonicalVanId(state.vans);
     const number = Number(id.replace('VAN-', ''));
     const next: CanonicalVan = {
@@ -200,7 +209,8 @@ export function AdvancedVansWorkspace() {
     setCreating(true);
     setSelectedVanId(id);
     setDraft(next);
-    setHalfDayDraft({ id: `half-day-${id}`, vanId: id, weekday: 1, active: true, workdayStart: '08:00', workdayEnd: '13:00' });
+    setEffectiveFrom(today);
+    setHalfDayDraft(scheduleDraft(id, undefined, today));
     setGroupDraft({ vanId: id, vanName: next.name ?? id, groupName: '', groupJid: '', enabled: true, configured: false });
     setOverrideDraft(newOverride(today));
     setMaintenanceDraft(newMaintenance(today));
@@ -209,21 +219,60 @@ export function AdvancedVansWorkspace() {
     setMessage('New Vans start out of service so they cannot silently create booking capacity before the profile and crew are ready.');
   }
 
+  function selectScheduleDate(date: string, loadSaved = false) {
+    if (!state || busy) return;
+    setEffectiveFrom(date);
+    setMessage(''); setError('');
+    if (!date || date < today) return;
+    const rule = storedSchedule(state, selectedVanId, today);
+    const current = scheduleDraft(selectedVanId, rule, effectiveFrom);
+    const next = scheduleDraft(selectedVanId, rule, date);
+    // Preserve typed changes when moving the date within the same saved schedule.
+    if (loadSaved || effectiveFrom < today || current.weekday !== next.weekday ||
+        current.workdayStart !== next.workdayStart || current.workdayEnd !== next.workdayEnd) {
+      setHalfDayDraft(next);
+    }
+  }
+
   async function saveVanAndSchedule(saveSchedule = false) {
-    if (!draft || !state || !halfDayDraft || !canManage) return;
+    if (!draft || !state || !halfDayDraft || !canManage || busy || savingCrew || loading) return;
     setBusy(true); setError(''); setMessage('');
+    let createdId = '';
     try {
-      const savedVan = await saveCanonicalVanProfile(buildVanSaveRecord(draft, state.staffProfiles));
-      if ((creating || saveSchedule) && halfDayDraft.weekday !== undefined) {
-        workedMinutes(halfDayDraft.workdayStart ?? '08:00', halfDayDraft.workdayEnd ?? '13:00');
-        await saveCanonicalVanHalfDaySchedule({ ...halfDayDraft, vanId: canonicalVanId(savedVan.id, [...state.vans, savedVan]), active: true });
+      if (creating || saveSchedule) {
+        if (!effectiveFrom || effectiveFrom < arubaDateKey()) throw new Error('Choose today or a later date in Aruba.');
+        if (!validWeeklyWindow(halfDayDraft.workdayStart ?? '', halfDayDraft.workdayEnd ?? '')) {
+          throw new Error(`Check Crew & Schedule. ${MORNING_HOURS_HINT}`);
+        }
       }
+      if (saveSchedule && !creating) {
+        const saved = await saveCanonicalVanHalfDaySchedule(halfDayDraft, effectiveFrom);
+        setState(current => current && ({
+          ...current,
+          vanHalfDaySchedules: [...current.vanHalfDaySchedules.filter(rule => rule.id !== saved.id), saved],
+        }));
+        setHalfDayDraft(scheduleDraft(selectedVanId, saved, effectiveFrom));
+        setScheduleUpdates(count => count + 1);
+        setMessage(`Weekly schedule saved for ${selectedStoredVan?.name ?? selectedVanId} from ${formatDate(effectiveFrom)}.`);
+        return;
+      }
+      const savedVan = await saveCanonicalVanProfile(buildVanSaveRecord(draft, state.staffProfiles));
       const id = canonicalVanId(savedVan.id, [...state.vans, savedVan]);
+      if (creating) {
+        createdId = id;
+        setCreating(false);
+        await saveCanonicalVanHalfDaySchedule({ ...halfDayDraft, id: `half-day-${id}`, vanId: id }, effectiveFrom);
+        setScheduleUpdates(count => count + 1);
+      }
       await refresh(id);
-      setCreating(false);
-      setMessage(`${savedVan.name ?? id} ${saveSchedule || creating ? 'profile and schedule' : 'profile'} saved. ${savedVan.status === 'Trabajo liviano' ? 'Available for light work with its authorized driver.' : ''}`);
+      setMessage(`${savedVan.name ?? id} ${creating ? 'profile and schedule' : 'profile'} saved. ${savedVan.status === 'Trabajo liviano' ? 'Available for light work with its authorized driver.' : ''}`);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      if (createdId) {
+        await refresh(createdId);
+        setTab('crew');
+        setError(`Van profile created. Check the weekly schedule before retrying its save. ${detail}`);
+      } else setError(detail);
     } finally { setBusy(false); }
   }
 
@@ -326,7 +375,12 @@ export function AdvancedVansWorkspace() {
   if (!currentVan) return <div className={styles.page}><PageHeader onRefresh={() => void refresh()} loading={loading} canAdd={canManage} onAdd={startCreateVan} /><EmptyVans canManage={canManage} onAdd={startCreateVan} /></div>;
 
   const selectedCrew = !creating && selectedStoredVan ? resolveCanonicalCrew(selectedStoredVan, today, state) : null;
-  const selectedHalfDay = halfDayDraft;
+  const savedSchedule = storedSchedule(state, selectedVanId, today);
+  const selectedHalfDay = scheduleForDate(savedSchedule, today);
+  const feedback = <>
+    {message ? <div className={styles.success} role="status">{message}</div> : null}
+    {error ? <div className={styles.error} role="alert">{error}</div> : null}
+  </>;
   const availableVans = canonicalVans.filter((van) => !['Mantenimiento', 'Fuera de servicio'].includes(van.status ?? '')).length;
   const configuredGroups = groups.filter((group) => group.configured && group.enabled).length;
   const tabs: Array<{ id: VanTab; label: string }> = [
@@ -335,7 +389,7 @@ export function AdvancedVansWorkspace() {
   ];
 
   return <div className={styles.page}>
-    <PageHeader onRefresh={() => void refresh(selectedVanId)} loading={loading} canAdd={canManage} onAdd={startCreateVan} />
+    <PageHeader onRefresh={() => void refresh(selectedVanId)} loading={loading} busy={busy || savingCrew} canAdd={canManage} onAdd={startCreateVan} />
     <section className={styles.metrics}>
       <Metric label="Canonical Vans" value={`${canonicalVans.length} / ${Math.max(4, canonicalVans.length)}`} detail="Physical fleet" />
       <Metric label="Operational Profiles" value={String(availableVans)} detail="Not in maintenance / out of service" />
@@ -343,23 +397,23 @@ export function AdvancedVansWorkspace() {
       <Metric label="Date Evaluated" value={formatDate(today)} detail="America/Aruba" />
     </section>
 
-    {message ? <div className={styles.success}>{message}</div> : null}
-    {error ? <div className={styles.error}>{error}</div> : null}
+    {tab !== 'crew' && feedback}
 
-    {canManage ? <FleetCrewEditor key={principal.userId} userId={principal.userId} onSaved={() => refresh(selectedVanId)} /> : null}
+    {canManage ? <FleetCrewEditor key={principal.userId} userId={principal.userId} scheduleUpdates={scheduleUpdates}
+      disabled={busy || loading} onSavingChange={setSavingCrew} onSaved={() => refresh(selectedVanId)} /> : null}
 
-    <section className={styles.workspace}>
+    <section className={styles.workspace} inert={busy || savingCrew || loading}>
       <aside className={styles.fleetPane}>
         <div className={styles.paneHead}><div><span>Fleet</span><strong>{canonicalVans.length} Vans</strong></div>{canManage ? <button className={styles.ghostButton} type="button" onClick={startCreateVan}>＋ Add Van</button> : null}</div>
         <div className={styles.vanList}>
           {canonicalVans.map((van) => {
             const vanId = canonicalVanId(van.id, state.vans);
             const crew = resolveCanonicalCrew(van, today, state);
-            const halfDay = state.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, state.vans) === vanId);
+            const halfDay = scheduleForDate(storedSchedule(state, vanId, today), today);
             const active = vanId === selectedVanId && !creating;
             return <button key={vanId} type="button" className={active ? styles.vanCardActive : styles.vanCard} onClick={() => selectVan(van)}>
               <div className={styles.vanCardTop}><div><span>{van.plate || vanId}</span><strong>{van.name ?? vanId}</strong></div><StatusBadge status={van.status ?? 'Disponible'} /></div>
-              <div className={styles.vanCardMiddle}><div><p>{staffDisplayName(crew.driver)}{crew.helper ? ` · ${staffDisplayName(crew.helper)}` : ''}{crew.additionalHelper ? ` · ${staffDisplayName(crew.additionalHelper)}` : ''}</p><div className={styles.vanFacts}><span>Weekly partial day <b>{halfDay ? weekdayLabel(halfDay.weekday) : 'Not set'}</b></span><span>Crew source <b>{crew.daily ? 'Daily override' : 'Van profile'}</b></span></div></div><VanVisual van={van} /></div>
+              <div className={styles.vanCardMiddle}><div><p>{staffDisplayName(crew.driver)}{crew.helper ? ` · ${staffDisplayName(crew.helper)}` : ''}{crew.additionalHelper ? ` · ${staffDisplayName(crew.additionalHelper)}` : ''}</p><div className={styles.vanFacts}><span>Weekly partial day <b>{halfDay?.weekday ? weekdayLabel(halfDay.weekday) : 'Not set'}</b></span><span>Crew source <b>{crew.daily ? 'Daily override' : 'Van profile'}</b></span></div></div><VanVisual van={van} /></div>
             </button>;
           })}
           {creating && draft ? <div className={styles.vanCardActive}><div className={styles.vanCardTop}><div><span>{draft.id}</span><strong>{draft.name}</strong></div><StatusBadge status={draft.status ?? 'Fuera de servicio'} /></div><div className={styles.newVanHint}>Unsaved new Van profile</div></div> : null}
@@ -373,12 +427,13 @@ export function AdvancedVansWorkspace() {
         <div className={styles.tabBody}>
           {tab === 'profile' && draft ? <ProfileTab draft={draft} setDraft={setDraft} canManage={canManage} onSave={() => void saveVanAndSchedule()} busy={busy} /> : null}
           {tab === 'crew' && draft && halfDayDraft ? <CrewTab
-            draft={draft} setDraft={setDraft} halfDay={halfDayDraft} setHalfDay={setHalfDayDraft} drivers={drivers} technicalStaff={technicalStaff}
+            halfDay={halfDayDraft} setHalfDay={value => { setHalfDayDraft(value); setMessage(''); setError(''); }} drivers={drivers} technicalStaff={technicalStaff}
+            schedule={savedSchedule} today={today} effectiveFrom={effectiveFrom} selectDate={selectScheduleDate} feedback={feedback} creating={creating}
             overrides={dailyOverrides} overrideDraft={overrideDraft} setOverrideDraft={setOverrideDraft} canManage={canManage} busy={busy}
             onSave={() => void saveVanAndSchedule(true)} onAddOverride={() => void addDailyOverride()} onRemoveOverride={(id) => void removeOverride(id)} state={state}
           /> : null}
           {tab === 'whatsapp' && groupDraft ? <WhatsAppTab group={groupDraft} setGroup={setGroupDraft} canManage={canManage} busy={busy} onSave={() => void saveWhatsApp()} /> : null}
-          {tab === 'capacity' && draft ? <CapacityTab van={draft} crew={selectedCrew} halfDay={selectedHalfDay} group={groupDraft} /> : null}
+          {tab === 'capacity' && draft ? <CapacityTab van={draft} crew={selectedCrew} halfDay={selectedHalfDay?.weekday ? selectedHalfDay : null} group={groupDraft} /> : null}
           {tab === 'maintenance' && draft ? <MaintenanceTab van={draft} logs={maintenanceLogs} draft={maintenanceDraft} setDraft={setMaintenanceDraft} canManage={canManage} busy={busy} onSave={() => void saveMaintenance()} /> : null}
           {tab === 'history' && draft ? <HistoryTab van={draft} logs={maintenanceLogs} overrides={dailyOverrides} state={state} /> : null}
         </div>
@@ -387,8 +442,8 @@ export function AdvancedVansWorkspace() {
   </div>;
 }
 
-function PageHeader({ onRefresh, loading, canAdd, onAdd }: { onRefresh: () => void; loading: boolean; canAdd: boolean; onAdd: () => void }) {
-  return <section className={styles.pageHeader}><div><span className={styles.eyebrow}>Mobile Warehouses · Canonical Fleet</span><h1>Vans</h1><p>Manage Van profiles, regular crews, schedules, WhatsApp groups, capacity, maintenance and history from one canonical workspace.</p></div><div className={styles.pageActions}><button className={styles.ghostButton} type="button" onClick={onRefresh} disabled={loading}>{loading ? 'Refreshing…' : '↻ Refresh Live Data'}</button>{canAdd ? <button className={styles.primaryButton} type="button" onClick={onAdd}>＋ Add Van</button> : null}</div></section>;
+function PageHeader({ onRefresh, loading, busy = false, canAdd, onAdd }: { onRefresh: () => void; loading: boolean; busy?: boolean; canAdd: boolean; onAdd: () => void }) {
+  return <section className={styles.pageHeader}><div><span className={styles.eyebrow}>Mobile Warehouses · Canonical Fleet</span><h1>Vans</h1><p>Manage Van profiles, regular crews, schedules, WhatsApp groups, capacity, maintenance and history from one canonical workspace.</p></div><div className={styles.pageActions}><button className={styles.ghostButton} type="button" onClick={onRefresh} disabled={loading || busy}>{loading ? 'Refreshing…' : '↻ Refresh Live Data'}</button>{canAdd ? <button className={styles.primaryButton} type="button" onClick={onAdd} disabled={loading || busy}>＋ Add Van</button> : null}</div></section>;
 }
 
 function ProfileTab({ draft, setDraft, canManage, onSave, busy }: { draft: CanonicalVan; setDraft: (van: CanonicalVan) => void; canManage: boolean; onSave: () => void; busy: boolean }) {
@@ -418,12 +473,19 @@ function ProfileTab({ draft, setDraft, canManage, onSave, busy }: { draft: Canon
 }
 
 function CrewTab(props: {
-  draft: CanonicalVan; setDraft: (van: CanonicalVan) => void; halfDay: CanonicalVanHalfDaySchedule; setHalfDay: (schedule: CanonicalVanHalfDaySchedule) => void;
+  halfDay: CanonicalVanHalfDaySchedule; setHalfDay: (schedule: CanonicalVanHalfDaySchedule) => void;
+  schedule?: CanonicalVanHalfDaySchedule; today: string; effectiveFrom: string; selectDate: (date: string, loadSaved?: boolean) => void;
+  feedback: ReactNode; creating: boolean;
   drivers: CanonicalOperationsState['staffProfiles']; technicalStaff: CanonicalOperationsState['staffProfiles']; overrides: CanonicalDailyVanAssignment[];
   overrideDraft: OverrideDraft; setOverrideDraft: (value: OverrideDraft) => void; canManage: boolean; busy: boolean; onSave: () => void; onAddOverride: () => void;
   onRemoveOverride: (id: string) => void; state: CanonicalOperationsState;
 }) {
-  const { draft, setDraft, halfDay, setHalfDay, drivers, technicalStaff, overrides, overrideDraft, setOverrideDraft, canManage, busy, onSave, onAddOverride, onRemoveOverride, state } = props;
+  const { halfDay, setHalfDay, drivers, technicalStaff, overrides, overrideDraft, setOverrideDraft, canManage, busy, onSave, onAddOverride, onRemoveOverride, state } = props;
+  const { schedule, today, effectiveFrom, selectDate, feedback, creating } = props;
+  const planned = upcomingSchedules(schedule, today);
+  const validDate = Boolean(effectiveFrom && effectiveFrom >= today);
+  const validHours = validWeeklyWindow(halfDay.workdayStart ?? '', halfDay.workdayEnd ?? '');
+  const nextChange = planned.find(entry => entry.effectiveFrom > effectiveFrom);
   const minutes = safeWorkedMinutes(halfDay.workdayStart ?? '08:00', halfDay.workdayEnd ?? '13:00');
   return <div className={styles.stack}>
     <Card title="Regular Crew Assignment" subtitle="Manage the full fleet in the editor above.">
@@ -431,16 +493,29 @@ function CrewTab(props: {
       <a href="#fleet-crew-editor">Organizar todos los equipos ↑</a>
     </Card>
 
-    <Card title="Weekly Partial Day (Crew Rule)" subtitle="Choose the crew's recurring partial day and exact worked hours. Only worked time is counted.">
+    <Card title="Weekly Partial Day (Crew Rule)" subtitle="Choose the date when the new working hours take effect for Scheduling and Payroll. Earlier dates keep their original hours.">
+      <div className={styles.scheduleDates} role="group" aria-label="Saved weekly schedules">
+        <button type="button" aria-pressed={effectiveFrom === today} onClick={() => selectDate(today, true)}>
+          <span>Current</span><strong>{partialDayLabel(scheduleForDate(schedule, today))}</strong>
+        </button>
+        {planned.map(({ effectiveFrom: date, value }) => (
+          <button key={date} type="button" aria-pressed={effectiveFrom === date} onClick={() => selectDate(date, true)}>
+            <span>From {formatDate(date)}</span><strong>{partialDayLabel(value)}</strong>
+          </button>
+        ))}
+      </div>
       <div className={styles.scheduleGrid}>
+        <Field label="Effective from"><input className={styles.control} type="date" value={effectiveFrom} min={today} max="9999-12-31" required onChange={event => selectDate(event.target.value)} disabled={!canManage} /></Field>
         <Field label="Partial-day weekday"><select className={styles.control} value={halfDay.weekday ?? 1} onChange={(event) => setHalfDay({ ...halfDay, weekday: Number(event.target.value) })} disabled={!canManage}>{WEEKDAYS.map((day) => <option value={day.value} key={day.value}>{day.label}</option>)}</select></Field>
         <Field label="Start"><input className={styles.control} type="time" value={halfDay.workdayStart ?? '08:00'} onChange={(event) => setHalfDay({ ...halfDay, workdayStart: event.target.value })} disabled={!canManage} /></Field>
-        <Field label="End"><input className={styles.control} type="time" value={halfDay.workdayEnd ?? '13:00'} onChange={(event) => setHalfDay({ ...halfDay, workdayEnd: event.target.value })} disabled={!canManage} /></Field>
+        <Field label="End"><input className={styles.control} type="time" max="13:30" value={halfDay.workdayEnd ?? '13:00'} onChange={(event) => setHalfDay({ ...halfDay, workdayEnd: event.target.value })} disabled={!canManage} /></Field>
         <Field label="Worked time"><div className={styles.readonlyControl}>{formatMinutes(minutes)}</div></Field>
-        <Field label="Crew source"><div className={styles.readonlyControl}>Van profile · Regular crew</div></Field>
       </div>
-      <Info>Sunday is controlled by the company calendar and is not available as a recurring partial-day selection.</Info>
-      <SaveRow onSave={onSave} canManage={canManage} busy={busy} label="Save Weekly Schedule" />
+      {!validDate ? <div className={styles.warning} role="alert">Choose today or a later date in Aruba.</div> :
+        !validHours ? <div className={styles.warning} role="alert">{MORNING_HOURS_HINT}</div> :
+        <Info>Applies from {formatDate(effectiveFrom)} {nextChange ? `until the next scheduled change on ${formatDate(nextChange.effectiveFrom)}` : 'until changed again'}. Only full morning slots within these hours are available. Sunday follows the company calendar.</Info>}
+      {feedback}
+      <SaveRow onSave={onSave} canManage={canManage && validDate && validHours} busy={busy} label={creating ? 'Create Van & Save Weekly Schedule' : 'Save Weekly Schedule'} />
     </Card>
 
     <Card title="Daily Overrides" subtitle="Temporary crew changes for a specific date. The regular crew returns automatically afterward.">

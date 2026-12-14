@@ -754,3 +754,56 @@ test("manual operator drag refuses a van that is actually out of service or in m
   assert.equal(result.option, null);
   assert.equal(result.reason, "operational-target-unavailable");
 });
+
+test('dated half-day revalidates every selected Van even if the change was saved after a reschedule offer', async () => {
+  const date = '2026-12-19';
+  const data = multiSupportData();
+  const rule = { id: 'r3', vanId: 'VAN-3', active: true, weekday: 1 };
+  data.vanHalfDaySchedules = [rule];
+  const db = schedulingDb(data), provider = createSchedulingProvider({ db });
+  const input = {
+    request: { ...request(), constraints: { requestedDate: date } },
+    context: { channel: 'office', changeKind: 'customer_reschedule', excludeAppointmentId: 'original', includeRequestedDateAlternatives: true },
+    now: new Date('2026-12-14T14:00:00Z'),
+  };
+  const offered = await provider.checkAvailability(input);
+  const vanTime = (result, time) => result.options.find(opt => opt.date === date && opt.assignments[0].vanId === 'VAN-3' && opt.time === time);
+  const select = option => ({ ...input, offer: { metadata: offered.metadata }, option });
+  const commit = option => provider.validateTransaction({ ...select(option), transaction: { get: ref => ref.get() }, db, appointmentId: 'original' });
+  const afternoon = vanTime(offered, '13:30'), morning = vanTime(offered, '08:30');
+  for (const selection of [afternoon, morning]) assert.equal((await commit(selection)).available, true);
+  rule.scheduleHistory = [{ effectiveFrom: date, value: { active: true, weekday: 6, workdayStart: '09:00', workdayEnd: '12:00' } }];
+  for (const selection of [afternoon, morning]) {
+    assert.equal((await provider.revalidateSelection(select(selection))).available, false);
+    assert.equal((await commit(selection)).available, false);
+  }
+  const refreshed = await provider.checkAvailability(input);
+  for (const time of ['08:30', '10:30', '13:30']) assert.equal(vanTime(refreshed, time), undefined);
+  assert.deepEqual((await commit(vanTime(refreshed, '09:30'))).capacityLocks.map(lock => lock.slot), ['09:30', '10:30']);
+  assert.ok(refreshed.options.some(opt => opt.time === '13:30' && opt.assignments[0].vanId === 'VAN-2'));
+});
+
+test('changing lunch anchors during commit rejects stale capacity ends in both directions', async () => {
+  const date = '2026-12-19';
+  const data = multiSupportData();
+  const rule = { id: 'r3', vanId: 'VAN-3', weekday: 1, scheduleHistory: [] };
+  data.vanHalfDaySchedules = [rule];
+  const db = schedulingDb(data), provider = createSchedulingProvider({ db });
+  const input = {
+    request: { ...request(), constraints: { requestedDate: date } },
+    context: { channel: 'office', changeKind: 'customer_reschedule', excludeAppointmentId: 'original', includeRequestedDateAlternatives: true },
+    now: new Date('2026-12-14T14:00:00Z'),
+  };
+  const offered = await provider.checkAvailability(input);
+  let selected = offered.options.find(opt => opt.date === date && opt.assignments[0].vanId === 'VAN-3' && opt.time === '10:30');
+  const commit = () => provider.validateTransaction({ ...input, option: selected, transaction: { get: ref => ref.get() }, db, appointmentId: 'original' });
+  assert.equal(selected.capacityEndTime, '14:30');
+  for (const [weekday, capacityEnd, lastSlot] of [[6, '12:30', '11:30'], [1, '14:30', '13:30']]) {
+    rule.scheduleHistory.push({ effectiveFrom: date, value: { active: true, weekday, workdayStart: '08:00', workdayEnd: '13:00' } });
+    assert.equal((await commit()).reason, 'capacity-window-changed');
+    selected = (await provider.revalidateSelection({ ...input, option: selected })).option;
+    assert.equal(selected.capacityEndTime, capacityEnd);
+    assert.equal(selected.assignments[0].capacityEndTime, capacityEnd);
+    assert.equal((await commit()).capacityLocks.at(-1).slot, lastSlot);
+  }
+});

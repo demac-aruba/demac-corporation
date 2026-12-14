@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { arubaDateKey } from '@/lib/aruba-date';
 import { useAuth } from '@/components/auth/auth-provider';
 import {
   activeStaffAbsence,
   canonicalVanId,
+  canonicalVanScheduleForDate,
   staffDisplayName,
   weekdayLabel,
   type CanonicalOperationsState,
@@ -172,7 +174,7 @@ export function EmployeeProfileEditor({
   const technical = profile ? isTechnicalEmployee(profile) : draft.employeeType === 'Técnico';
   const selectedVan = profile ? employeeVan(profile, operations.vans) : null;
   const selectedVanId = selectedVan ? canonicalVanId(selectedVan.id, operations.vans) : '';
-  const selectedHalfDay = selectedVanId ? operations.vanHalfDaySchedules.find((rule) => canonicalVanId(rule.vanId, operations.vans) === selectedVanId) : undefined;
+  const selectedHalfDay = canonicalVanScheduleForDate(selectedVanId, arubaDateKey(), operations.vans, operations.vanHalfDaySchedules);
   const individualHalfDay = profile ? payrollSettingsForEmployee(payrollSettings, profile) : undefined;
   const selectedAbsences = profile ? operations.staffAbsences.filter((absence) => absence.staffId === profile.id && absence.active !== false).sort((a, b) => String(b.fromDate ?? '').localeCompare(String(a.fromDate ?? ''))).slice(0, 5) : [];
 
