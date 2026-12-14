@@ -69,8 +69,6 @@ function prepareSource(root, baseline, candidate, files, name, base=BASE, produc
   const before=manifest(baseline), reverse=[];
   for(const file of files) {
     const src='functions/'+file, dest=path.join(candidate,file);
-    if (file==='bookingAuthoritySchedulingProvider.js' && name.startsWith('processCustomerAgent') && base===BASE)
-      assert.equal(git('hash-object',dest).trim(),'fc69cc7d53d6b2cf18d6514d17a605f8b2b959fa');
     const patch=(back=false,level=3)=>git('diff','--no-ext-diff','-U'+level,...(back?[product,base]:[base,product]),'--',src);
     assert.ok(patch(),'No approved edits for '+file);
     if(file==='vanRosterHistory.js' && !before[file]) {
@@ -121,7 +119,14 @@ if(require.main===module) {
   const plan={
     branches:publish?[RELEASE]:['audit/van-weekly-schedule',RELEASE],
     isPublish:()=>publish,exactRefs:branch=>[branch],verifyProduct:()=>verifyProduct(publish),
-    output:()=> 'weekly-'+mode,targets:{[name]:targets[name]},prepareSource,
+    output:()=> 'weekly-'+mode,targets:{[name]:targets[name]},
+    prepareSource(root, baseline, candidate, files, target) {
+      if (target.startsWith('processCustomerAgent')) {
+        const src=path.join(baseline,'bookingAuthoritySchedulingProvider.js');
+        assert.equal(git('hash-object',src).trim(),'fc69cc7d53d6b2cf18d6514d17a605f8b2b959fa');
+      }
+      return prepareSource(root,baseline,candidate,files,target);
+    },
     probeAction:'save_van_weekly_schedule',
   };
   runRelease(plan).catch(error=>{console.error(String(error.message).split('\n')[0].slice(0,320));process.exitCode=1;});
