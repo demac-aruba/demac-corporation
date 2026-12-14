@@ -18,3 +18,9 @@ Independent review of the feature branch based on ca8f202. A separate reviewer e
 - Functions syntax validation passed. The local combined booking, scheduling, roster, technician, office and Work Order run passed 472 tests. The new cases cover legacy dates, today in Aruba, midnight rollover, duplicates, authorization, stale writes, conflict protection and retry.
 - Firestore emulator tests passed for the roster and weekly change (5), internal blocks (2), operational moves and overtime (23), schedule history (1) and historical Project reservations (9). Direct admin and office writes were denied. A real emulator race between a two-spot booking and the first schedule creation left one winner and consistent locks.
 - All data used for writes was synthetic. No production record, configuration, provider message or credential was used for testing. Live service latency and historical data predating the stored baseline are outside this evidence. Review the volume limits and coordinate rollout before release.
+
+## Baseline comparison and integration follow-up
+
+Compiled the previous main tree separately. A synthetic year with five Vans, ten employees and four appended changes per Van produced identical results for all earlier dates across 120 monthly employee summaries, 3,650 attendance and payroll days, 1,825 work-order projections and 12,775 visual slot checks.
+
+The first remote ERP Next run exposed a stale test transport for new Van creation. The dynamic fleet scenario now runs the real weekly command on the synthetic newly created Van. It verifies exactly one dated change, no weekly change on profile activation and zero direct schedule writes, preserving the prior messaging checks. Both desktop and mobile passed locally.
