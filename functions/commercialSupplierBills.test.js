@@ -122,3 +122,81 @@ test('ten air-conditioner models share one SKU lookup and stay pending until phy
   }
   assert.equal([...db.store.keys()].some(path => path.startsWith('inventoryMovements/')), false);
 });
+
+test('roll purchases retain invoice and freight cents while pricing and stocking metres under the same SKU', async () => {
+  const {db,save,call} = fixture();
+  const wire = product('wire', { name:'Cable de señal', use:'material', unit:'m', quantity:'2',
+    rollLength:50, unitCost:'150', accountId:'inventory-materials', finalPrice:'10' });
+  const {expense} = await save('W-50',[wire]);
+  const purchase = expense.lines[0].purchase;
+  assert.equal(purchase.rollCount,2);
+  assert.equal(purchase.rollLength,50);
+  assert.equal(purchase.quantity,100);
+  assert.equal(purchase.rollSupplierMinor,15000);
+  assert.equal(purchase.rollConvertedCents,27000);
+  assert.equal(purchase.rollWireCents,540);
+  assert.equal(purchase.rollFreightCents,13770);
+  assert.equal(purchase.rollLandedCostCents,41310);
+  assert.equal(purchase.unitLandedCostCents,826);
+  assert.equal(purchase.unitSupplierMinor,300);
+  assert.equal(purchase.unitConvertedCents + purchase.unitWireCents + purchase.unitFreightCents,826);
+  assert.equal(expense.landedTotalCents,82620);
+  assert.equal(expense.supplierTotalMinor,30000);
+  assert.equal(expense.totalCents,54000);
+  assert.equal(db.read('services/wire').inventoryUnit,'m');
+  assert.equal(db.read('services/wire').basePrice,10);
+  assert.equal(db.read(ROOT + '/allocationPolicies/item-wire').unitMaterialsCostCents,826);
+  assert.equal(db.read('commercialProductStock/wire'),undefined);
+  const existing = { ...wire, isNew:false, expectedPolicyVersion:1,
+    expectedToken:catalogToken(db.read('services/wire')), rollLength:100, quantity:'1', unitCost:'400' };
+  const second = await call('save_supplier_bill',{
+    supplier:'Proveedor local', reference:'W-100', date:'2026-12-08', currency:'AWG', lines:[existing] });
+  assert.equal(second.expense.lines[0].purchase.quantity,100);
+  assert.equal(second.expense.lines[0].purchase.rollCount,1);
+  assert.equal(second.expense.lines[0].purchase.rollLandedCostCents,40000);
+  assert.equal(db.read(ROOT + '/allocationPolicies/item-wire').unitMaterialsCostCents,400);
+  assert.equal(db.read(ROOT + '/allocationPolicies/item-wire/revisions/1').unitMaterialsCostCents,826);
+  assert.equal(db.read('services/wire').basePrice,10);
+  assert.equal(db.read('commercialProductStock/wire'),undefined);
+  const receive = (bill, version, quantity) => call('receive_expense_stock',{
+    expenseId:bill.id,expectedExpenseVersion:version,lineId:bill.lines[0].lineId,itemId:'wire',
+    itemKind:'product',locationId:'WH-MAIN',quantity,
+  });
+  await assert.rejects(receive(expense,1,25),{code:'roll_receipt'});
+  assert.equal(db.read('commercialProductStock/wire'),undefined);
+  const short = await receive(expense,1,50);
+  assert.equal(short.expense.receiptStatus,'partial');
+  assert.equal(short.stockReceipt.rollIds.length,1);
+  assert.equal(db.read('commercialProductStock/wire').onHand,50);
+  const long = await receive(second.expense,1,100);
+  assert.equal(long.expense.receiptStatus,'received');
+  const remaining = await receive(expense,2,50);
+  assert.equal(remaining.expense.receiptStatus,'received');
+  const stock = db.read('commercialProductStock/wire');
+  assert.equal(stock.onHand,200);
+  assert.deepEqual(stock.rolls.map(r=>r.remaining).sort((a,b)=>a-b),[50,50,100]);
+  assert.equal(new Set(stock.rolls.map(r=>r.id)).size,3);
+  assert.doesNotMatch(JSON.stringify(stock.rolls), /cost|supplier|price/i);
+  const values = [...db.store].filter(([key]) => key.startsWith(ROOT+'/stockTransferValues/roll-'));
+  assert.deepEqual(values.map(([,v])=>v.rollLandedCostCents).sort((a,b)=>a-b),[40000,41310,41310]);
+});
+
+test('invalid roll combinations and fractional pieces fail without updating inventory or catalog', async () => {
+  const {db,save} = fixture();
+  const cable = product('cable',{ use:'material',unit:'metro',rollLength:50,accountId:'inventory-materials' });
+  for (const patch of [
+    {unit:'pie'}, {unit:'pieza'}, {use:'equipment'}, {use:'internal'}, {use:'consumable'},
+    {rollLength:0},{rollLength:-5},{rollLength:50.5},{rollLength:'50'},{rollLength:100001},
+    {quantity:'1,5'},{quantity:'0'},{unitCost:'0.01'},
+  ]) await assert.rejects(save('BAD',[product('other'),{...cable,...patch}]),{code:'invalid-argument'});
+  await assert.rejects(save('HALF',[product('bracket',{use:'material',unit:'unidad',quantity:'0.50'})]),
+    {code:'invalid-argument'});
+  await assert.rejects(save('DUP',[cable,{...cable,rollLength:100}]),{code:'invalid-argument'});
+  assert.equal(db.read('services/cable'),undefined);
+  assert.equal(db.read('services/other'),undefined);
+  assert.equal(db.read('services/bracket'),undefined);
+  assert.equal(db.read('commercialProductStock/cable'),undefined);
+  const {expense} = await save('VALID',[product('bracket',{use:'material',unit:'unidad',quantity:'2'})]);
+  assert.equal(expense.lines[0].purchase.quantity,2);
+  assert.equal(expense.lines[0].purchase.rollLength,undefined);
+});

@@ -6,6 +6,8 @@ const { buildExpense, expenseReferenceKey } = require('./commercialAccounting');
 const { catalogToken, validateCatalogPatch, planCatalogPolicy } = require('./serviceCatalogEditing');
 const { arubaDate } = require('./commercialSalesTax');
 const { evaluateLine, saleQuote } = require('./supplierBillCosting');
+const { evaluateRollPurchase } = require('./supplierRollCost');
+const { isPieceUnit } = require('./inventoryUnits');
 
 const USES = new Set(['equipment', 'material', 'consumable', 'internal']);
 const COST_FIELDS = {
@@ -114,14 +116,24 @@ function pricedLine(data, raw, taxDate) {
   const line = { ...raw, name:required(raw.name, 'el nombre', 220), unit:required(raw.unit, 'la unidad', 80),
     sku:raw.sku || raw.isNew ? required(raw.sku, 'el SKU', 220) : '' };
   const calcUse = line.use === 'internal' ? 'consumable' : line.use === 'equipment' ? 'product' : 'material';
-  const calc = evaluateLine({ version:2, currency:data.currency, wire:data.wire, generalImport:data.generalImport, salesTaxAsOf:taxDate },
-    { ...line, use:calcUse }, 'projected');
+  const bill = { version:2, currency:data.currency, wire:data.wire, generalImport:data.generalImport, salesTaxAsOf:taxDate };
+  const purchaseByRoll = Object.hasOwn(raw, 'rollLength');
+  if (purchaseByRoll && line.use !== 'material')
+    fail('invalid-argument', 'Solo los materiales medidos en metros se compran por rollos.');
+  const calc = purchaseByRoll ? evaluateRollPurchase(bill, line, raw.rollLength)
+    : evaluateLine(bill, { ...line, use:calcUse }, 'projected');
   if (calc.error || !calc.cost || calc.cost.supplierTotal <= 0n || calc.cost.landedTotal <= 0n)
     fail('invalid-argument', calc.error || 'El costo y la cantidad del artículo deben ser positivos.');
-  const { cost } = calc;
+  const { cost, roll } = calc;
+  const quantity = roll ? roll.metres : Number(line.quantity.replace(',', '.'));
+  if (isPieceUnit(line.unit) && !Number.isSafeInteger(quantity))
+    fail('invalid-argument', 'Los artículos por pieza se compran en unidades enteras.');
   const importOverrideBps = data.currency === 'USD' && line.importOverride !== null ? basisPoints(line.importOverride) : null;
   const purchase = { importOverrideBps, itemId:id(line.itemId), itemKind:line.use === 'internal' ? 'material' : 'product', use:line.use,
-    sku:line.sku, unit:line.unit, quantity:Number(line.quantity.replace(',', '.')), unitSupplierMinor:safe(cost.cost),
+    sku:line.sku, unit:line.unit, quantity, unitSupplierMinor:safe(cost.cost),
+    ...(roll && { rollLength:line.rollLength, rollCount:roll.count, rollSupplierMinor:safe(roll.full.cost),
+      rollConvertedCents:safe(roll.full.converted), rollWireCents:safe(roll.full.wire),
+      rollFreightCents:safe(roll.full.shipping), rollLandedCostCents:safe(roll.full.landed) }),
     unitConvertedCents:safe(cost.converted), unitWireCents:safe(cost.wire), unitFreightCents:safe(cost.shipping),
     unitLandedCostCents:safe(cost.landed), supplierTotalMinor:safe(cost.supplierTotal), landedTotalCents:safe(cost.landedTotal) };
   return { line, purchase, quote:calc.quote };

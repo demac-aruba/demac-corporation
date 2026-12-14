@@ -1,4 +1,5 @@
 const { validPhysicalQuantity } = require("./inventoryReplenishmentValuation");
+const { isMeterUnit } = require("./inventoryUnits");
 const crypto = require("node:crypto");
 const { canonicalMoney } = require('./servicePricingAuthority');
 const {
@@ -95,7 +96,7 @@ function stockCounts(stock = {}) {
   }
 }
 
-function normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity } = {}) {
+function normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity, rollId } = {}) {
   const request = {
     productId: cleanText(productId, 160),
     customerId: cleanText(customerId, 160),
@@ -130,11 +131,32 @@ function normalizeCreateRequest({ productId, customerId, sourceLocationId, quant
       { field: "quantity" },
     );
   }
+  // Absence keeps the original fingerprint for existing reservation retries.
+  if (rollId !== undefined && rollId !== "") {
+    if (typeof rollId !== "string" || !rollId || rollId !== cleanText(rollId, 180) || /[\/\\\x00-\x1f\x7f]/.test(rollId)) {
+      throw new CommercialSalesAuthorityError(
+        COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
+        "Selecciona un rollo válido.",
+        { field: "rollId" },
+      );
+    }
+    request.rollId = rollId;
+  }
   return request;
 }
 
 function requestFingerprint(request) {
   return hashKey(JSON.stringify(request), 40);
+}
+
+function verifyRollReservation(reservation) {
+  if (!reservation.rollId && !isMeterUnit(reservation.product?.inventoryUnit)) return;
+  if (requestFingerprint(normalizeCreateRequest(reservation)) !== reservation.requestFingerprint) {
+    throw new CommercialSalesAuthorityError(
+      COMMERCIAL_SALES_ERROR_CODES.STOCK_RESERVATION_MISMATCH,
+      "El artículo, el cliente o el rollo no coinciden con la reserva.",
+    );
+  }
 }
 
 function reservationIdentity(idempotencyKey) {
@@ -169,6 +191,7 @@ function productSnapshot(product = {}, id = "") {
     category: cleanText(product.category, 160),
     sku: cleanText(product.sku, 120),
     inventoryUse: product.inventoryUse || "equipment",
+    ...(product.inventoryUnit ? { inventoryUnit: product.inventoryUnit } : {}),
     basePrice,
     currency: "Afl.",
   };
@@ -273,11 +296,12 @@ function createCommercialSalesAuthority({
     customerId,
     sourceLocationId,
     quantity,
+    rollId,
     idempotencyKey,
     actor = {},
     context = {},
   } = {}) {
-    const request = normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity });
+    const request = normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity, rollId });
     const identity = reservationIdentity(idempotencyKey);
     const fingerprint = requestFingerprint(request);
     const now = asDate(clock());
@@ -384,6 +408,8 @@ function createCommercialSalesAuthority({
         productId: request.productId,
         productName: productSnap.data()?.name,
         inventoryUse: productSnap.data()?.inventoryUse || "equipment",
+        inventoryUnit: productSnap.data()?.inventoryUnit,
+        rollId: request.rollId,
         sourceLocationId: request.sourceLocationId,
         quantity: request.quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RESERVE,
@@ -407,6 +433,7 @@ function createCommercialSalesAuthority({
         productId: request.productId,
         sourceLocationId: request.sourceLocationId,
         sourceLocationName: stockMutation.sourceLocation.name,
+        ...(request.rollId ? { rollId: request.rollId } : {}),
         quantity: request.quantity,
         product: productSnapshot(productSnap.data(), productSnap.id),
         stockVerifiedAt: verifiedAt,
@@ -467,6 +494,7 @@ function createCommercialSalesAuthority({
         );
       }
       const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      verifyRollReservation(reservation);
       if (reservation.status === "released") {
         return { success: true, replayed: true, reservationId: id, reservation };
       }
@@ -506,6 +534,8 @@ function createCommercialSalesAuthority({
         productId: reservation.productId,
         productName: reservation.product?.name,
         inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
+        inventoryUnit: reservation.product?.inventoryUnit,
+        rollId: reservation.rollId,
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RELEASE,
@@ -584,6 +614,7 @@ function createCommercialSalesAuthority({
       }
 
       const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      verifyRollReservation(reservation);
       if (reservation.status === "committed") {
         if (cleanText(reservation.committedSaleId, 180) !== canonicalSaleId) {
           throw new CommercialSalesAuthorityError(
@@ -631,6 +662,8 @@ function createCommercialSalesAuthority({
         productId,
         productName: reservation.product?.name,
         inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
+        inventoryUnit: reservation.product?.inventoryUnit,
+        rollId: reservation.rollId,
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.COMMIT,

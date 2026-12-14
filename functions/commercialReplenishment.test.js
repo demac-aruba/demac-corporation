@@ -4,8 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildAllocationSnapshot } = require('./commercialCashAllocation');
 const { invoiceRow } = require('./commercialCashReport');
-const { summarizeReplenishment, stockFunds } = require('./commercialReplenishmentSummary');
+const { summarizeReplenishment, stockFunds, internalDispatches, lastCompletedStockWeek } = require('./commercialReplenishmentSummary');
 const { writeReplenishment } = require('./commercialReplenishment');
+const { planPhysicalValuation, writeValuations } = require('./inventoryReplenishmentValuation');
 
 function opening() {
   return {date:'2026-11-30',buckets:Object.fromEntries(stockFunds.map(k=>[k,
@@ -17,6 +18,60 @@ const receipt = (key,amount,props={})=>({...sku,key,kind:'cash',amountCents:amou
 const bank = (amount,props={})=>({key:'bank',bucket:'equipment',kind:'bank',amountCents:amount,periodCents:amount,...props});
 const summary = (entries,base=opening(),warnings=[])=>summarizeReplenishment(base,entries,warnings)[0];
 const iso = '2026-12-07T14:00:00.000Z';
+
+test('stock closes at Aruba Sunday midnight, including Sundays and weeks across years',()=>{
+  assert.deepEqual(lastCompletedStockWeek(new Date('2026-12-14T03:59:59Z')),{from:'2026-11-30',to:'2026-12-06'});
+  assert.deepEqual(lastCompletedStockWeek(new Date('2026-12-14T04:00:00Z')),{from:'2026-12-07',to:'2026-12-13'});
+  assert.deepEqual(lastCompletedStockWeek(new Date('2027-01-04T09:00:00Z')),{from:'2026-12-28',to:'2027-01-03'});
+});
+
+test('internal supplies accrue once at pickup, even before van receipt, independent of jobs or payment',async()=>{
+  const prefix='commercialWorkspaces/DEMAC/';
+  const ledger=new Map([[prefix+'stockReplacementCosts/material-foam',{bucket:'consumables',unitCostCents:2500}]]);
+  const db={collection:path=>({doc:id=>path+'/'+id})};
+  const tx={get:async key=>({data:()=>ledger.get(key)}),set:(key,value)=>ledger.set(key,value)};
+  const movement={id:'pickup',type:'transfer_out',itemKind:'material',itemId:'foam',sourceLocationId:'WH-MAIN',
+    destinationLocationId:'VAN-1',quantity:4,occurredAt:'2026-12-14T03:59:59Z'};
+  async function apply(update,beforeOnHand,pickupMovementId) {
+    writeValuations(tx,await planPhysicalValuation({db,tx,movement:{...movement,...update},beforeOnHand,
+      inventoryUse:'consumable',pickupMovementId}));
+  }
+  const events=()=>Array.from(ledger.entries()).filter(([path])=>path.startsWith(prefix+'stockReplenishmentEvents/'))
+    .map(([key,e])=>({key,kind:'physical',periodCents:e.amountCents,...e}));
+  const report=()=>internalDispatches(events(),[],'2026-12-07','2026-12-13');
+  await apply({},5);
+  assert.equal(report().vanCents,10000);
+  assert.equal(summarizeReplenishment(opening(),events(),[])[2].netDueCents,10000);
+  ledger.set(prefix+'stockReplacementCosts/material-foam',{bucket:'consumables',unitCostCents:5000});
+  const monday={occurredAt:'2026-12-14T04:00:00Z'};
+  await apply({...monday,id:'receipt',type:'transfer_in'},0,'pickup');
+  await apply({...monday,id:'usage',type:'issue_to_work_order',quantity:1,workOrderId:'demo-job',
+    sourceLocationId:'VAN-1',destinationLocationId:''},4);
+  assert.equal(events().length,1);
+  const back={...monday,sourceLocationId:'VAN-1',destinationLocationId:'WH-MAIN',quantity:2};
+  await apply({...back,id:'back'},3);
+  await apply({...back,id:'returned',type:'transfer_in'},1,'back');
+  assert.equal(report().netCents,10000);
+  const next=internalDispatches(events(),[],'2026-12-14','2026-12-20');
+  assert.deepEqual([next.vanCents,next.returnCents,next.netCents],[0,5000,-5000]);
+  const accumulated=summarizeReplenishment(opening(),[...events(),bank(3000,{bucket:'consumables',fromCashCents:0})],[])[2];
+  assert.deepEqual([accumulated.targetCents,accumulated.netDueCents],[5000,2000]);
+});
+
+test('the dispatch breakdown separates measurable sales, transfers and movements with missing evidence',()=>{
+  const from='2026-12-07',to='2026-12-13';
+  const supply={bucket:'consumables',itemKind:'material',itemId:'tape',date:from,type:'transfer_out'};
+  const entries=[event('tape',2500,supply),event('direct',500,{...supply,type:'issue_to_work_order'}),
+    event('returned',-200,{...supply,type:'transfer_in'}),event('before',200,{...supply,date:'2026-12-06'}),
+    event('after',300,{...supply,date:'2026-12-14'}),event('cable',400,{...supply,bucket:'materials',itemKind:'product'}),
+    event('billed',3500,{...supply,itemKind:'product'}),receipt('paid',700,supply),bank(2000,supply)];
+  const missing={bucket:'consumables',itemKind:'material',reason:'movement_cost',date:from};
+  const totals=internalDispatches(entries,[{...missing,date:'2026-12-06'},{...missing,itemKind:'product'}],from,to);
+  assert.deepEqual([totals.vanCents,totals.directCents,totals.returnCents,totals.netCents],[2500,500,200,2800]);
+  assert.equal(internalDispatches(entries,[missing],from,to).netCents,null);
+  assert.throws(()=>internalDispatches([entries[0],entries[0]],[],from,to),/identidad/);
+  assert.throws(()=>internalDispatches([event('wrong',-1,supply)],[],from,to),/importe/);
+});
 
 test('5000 Afl in store only creates reserve demand when dispatched; returns use the original value',()=>{
   const supply = {bucket:'consumables',itemKind:'material',itemId:'detergent'};
@@ -110,6 +165,26 @@ test('old invoice uses frozen per-line policies across two partial payments and 
   assert.deepEqual(final.entries.map(e=>e.amountCents),[301,100]);
   first.entries.forEach((e,i)=>assert.equal(e.periodCents+final.entries[i].periodCents,final.entries[i].amountCents));
   assert.equal(final.entries.reduce((s,e)=>s+e.amountCents,0),final.cumulative.buckets.equipment.periodCents);
+});
+
+test('a converted estimate and the final payment contribute only once to the replacement target',async()=>{
+  const line={id:'L1',kind:'product',inventoryUse:'equipment',catalogItemId:'split',totalCents:100000};
+  const invoice={id:'INV',number:'INV',date:'2026-12-14',type:'invoice',status:'issued',currency:'AWG',
+    sourceEstimateId:'EST',totalCents:100000,lines:[line]};
+  const policy=buildAllocationSnapshot([{lineId:'L1',saleCents:100000,equipmentCostCents:60000,
+    materialsCostCents:0,consumablesCostCents:0,profitBps:1000,taxBps:700,marketingBps:500}]);
+  const tx={get:async ref=>ref==='policy'?{exists:true,data:()=>({...policy,invoiceId:'INV'})}:{size:0,docs:[]}};
+  const advance={id:'P1',estimateId:'EST',status:'recorded',method:'pos',amountCents:70000,date:'2026-12-12'};
+  const final={id:'P2',status:'recorded',method:'transfer',amountCents:30000,date:'2026-12-14'};
+  const args={tx,root:{collection:()=>({doc:()=>'policy'})},doc:{id:'INV',data:()=>invoice,
+    ref:{collection:()=>({limit:()=>'deliveries'})}},invoicePayments:async(_db,_tx,_doc,{cursor})=>({
+      paymentSummary:{receivedCents:100000},receipts:cursor?[final]:[advance],nextCursor:cursor?null:'P1'})};
+  const through=(replacementPeriodFrom,to)=>invoiceRow({...args,period:{from:'2026-12-07',to},replacementPeriodFrom});
+  assert.equal(await through('2026-12-07','2026-12-13'),null);
+  const {entries}=await through('2026-12-14','2026-12-20');
+  assert.equal(entries.length,1);
+  const funds=summary(entries);
+  assert.deepEqual([funds.periodCashCents,funds.cashCents,funds.netDueCents],[18000,60000,60000]);
 });
 
 test('a pre-opening delivery can cover later collections; independently verified openings preserve attribution',async()=>{

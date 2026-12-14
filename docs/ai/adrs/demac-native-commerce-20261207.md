@@ -39,3 +39,49 @@ DEMAC records a supplier reference once. A bill can contain existing models, new
 Stock belongs to a location. Confirmed shipment, transit, arrival, consumption, customer delivery and return are distinct events. A warehouse dispatch values the replenishment need immediately. Transfer between vans preserves that basis. A customer delivery from a funded van links the sale to the covered units. A return to the warehouse reduces the requirement at its documented dispatch value. Equipment quantities are whole units; measurable stock supports thousandths of its registered purchasing and selling unit.
 
 The Monday decision uses a physical replenishment reconciliation alongside Cash and Accrued. Physical use can precede a customer payment. Reconcile the line's frozen cash share and the documented delivery before aggregating each destination. Missing evidence needs review. Each already-executed bank transfer has a destination, reference, bank date and period covered. These confirmations feed the remaining amount, with a separate figure for funding needed ahead of collections. No account is debited by this workflow.
+
+## Draft amendment · 2026-12-14 · advances, discounts and internal dispatch
+
+Scope and authority are set out in [the task record](../tasks/native-receipts-discounts-20261214.md).
+An advance stays in canonical payments under its estimate ID. Conversion links the two documents
+and carries the verified total forward. Composite reads merge two existing single-field streams by
+document ID at one transaction snapshot. Copying receipts would inflate cash and editing historical
+receipt dates would shift prior closes. Reference collisions are checked within a sale, including
+after conversion. The reconciliation cost grows with that sale's receipt count.
+
+Discounts are entered as whole-line amounts in cents. Policies on a discounted estimate are retained
+privately on approval to survive price changes during deposits. The invoice retains tax at issuance.
+Version 3 applies fixed replacement and net tax before weighting the three discretionary buckets.
+Cumulative allocations protect cent totals over repeated receipts, using a stable ordering for ties.
+Version 1 and 2 retain their original calculation. A change in applicable tax that makes an agreed
+sale infeasible requires Finance review. The standard customer document shows discounts and paid
+balances only. Cash reports keep previous-period advances outside current receipts.
+
+Internal supply dispatch comes from the physical inventory evidence. The weekly view breaks down
+only internal supplies and does not add another liability. Legacy invoice evidence remains readable.
+Deploy both gated consumers together only after operational approval. If interrupted, suspend new
+commands, reconcile against command receipts and number claims, then forward-repair the reader
+before reactivation. Older writers must not serve records with the new payment links.
+
+## Draft amendment · 2026-12-14 · cable by the roll and by the metre
+
+See the [scope](../tasks/material-rolls-20261214.md) and [review](../reviews/material-rolls-20261214.md).
+The SKU identifies the cable. Purchase length describes its packaging, so the same cable can
+be stocked in rolls of 50 and 100 metres without making those lengths separate products.
+Use integer thousandths for quantity checks. Tracked remainders are a subset of location
+balances. Existing untracked metres remain loose. The transfer retains identity and capacity
+while in transit. Each roll supports a single active reservation. An exhausted roll leaves
+the active set but remains in movement history. Cap active and in-transit rolls at 1,000 per SKU
+to bound document size and transactional scans. Concurrency remains per stock document.
+
+A supplier receipt writes the exact landed cost per roll under a private batch key derived
+from its movement. Opening counts use documented replacement cost at first consumption when
+available. Missing evidence requires review. The difference between rounded cumulative costs
+ensures the last cut recovers the exact cost of that roll. Physical replacement starts at
+consumption for identified rolls, overriding the default dispatch rule above. Invoice prices
+and frozen allocations remain independent of physical costs. Reconcile differences in Finance.
+
+Release matched inventory and sales writers together. Preserve movement, transfer and invoice
+identifiers on retry. If interrupted, pause new writes, compare the location balances, roll
+history, reservations and private evidence, and repair forward. Never restore an older writer
+over active rolls. No automatic conversion of previously recorded loose quantities.

@@ -146,6 +146,8 @@ test('confirming supplier receipt moves units once into a selected location with
   });
   await assert.rejects(receive({ lineId: 'gasolina' }), { code: 'inventory_asset_required' });
   await assert.rejects(receive({ quantity: 0.5 }), { code: 'invalid_stock_quantity' });
+  db.write('warehouseInventory/bolts', { id: 'bolts', name: 'Pernos', unit: 'unidad', quantity: 0, active: true });
+  await assert.rejects(receive({ itemKind: 'material', itemId: 'bolts', quantity: 0.5 }), { code: 'invalid_stock_quantity' });
   const attempts = await Promise.allSettled([receive(), receive()]);
   assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
   const revised = db.read(path);

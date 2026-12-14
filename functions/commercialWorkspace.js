@@ -57,6 +57,7 @@ const ACCESS = {
   list_internal_stock_items: FINANCE,
   set_initial_internal_cost: FINANCE,
   record_invoice_payment: OFFICE,
+  record_estimate_payment: OFFICE,
   list_invoice_payments: READERS,
   receive_expense_stock: STOCK,
 };
@@ -85,6 +86,7 @@ const DOCUMENT_ACTIONS = new Set([
   'create_appointment_invoice',
   'quote_document',
   'record_invoice_payment',
+  'record_estimate_payment',
   'update_estimate',
 ]);
 const NUMBERED_ACTIONS = new Set([
@@ -94,9 +96,10 @@ const NUMBERED_ACTIONS = new Set([
   'convert_estimate',
 ]);
 
-function fail(code, message) {
+function fail(code, message, status) {
   const error = new Error(message);
   error.code = code;
+  if (status) error.status = status;
   throw error;
 }
 function record(value) {
@@ -191,10 +194,48 @@ async function listRecords(tx, root, kind, input) {
   const page = docs.slice(0, limit);
   return { [kind]: page.map((d) => d.data()), nextCursor: docs.length > limit ? page.at(-1).id : null };
 }
+// Both queries use the existing single-field indexes. Merge by the same document
+// key as Firestore so a single cursor resumes either stream without skipping a receipt.
+async function commercialReceipts(db, tx, document, limit, cursor) {
+  const estimate = document.type === 'estimate';
+  const estimateId = estimate ? document.id : document.sourceEstimateId;
+  const streams = [];
+  function collect(field, id) {
+    let query = db.collection('payments').where(field, '==', id).orderBy('__name__', 'asc').limit(limit + 1);
+    if (cursor) query = query.startAfter(cursor);
+    streams.push(tx.get(query));
+  }
+  if (document.sourceEstimateId) {
+    const ref = db.collection('commercialWorkspaces').doc('DEMAC').collection('documents').doc(validId(estimateId));
+    const origin = (await tx.get(ref)).data();
+    if (estimate || origin?.type !== 'estimate' || origin.status !== 'converted' || origin.id !== estimateId ||
+        origin.invoiceId !== document.id || origin.customerId !== document.customerId ||
+        (origin.propertyId || '') !== (document.propertyId || '') || origin.totalCents !== document.totalCents ||
+        (origin.receivedCents ?? 0) !== (document.receivedCentsAtIssue ?? 0)) {
+      fail('failed-precondition', 'El vínculo entre la factura y el estimate requiere conciliación.');
+    }
+  }
+  if (!estimate) collect('invoiceId', document.id);
+  if (estimateId) collect('estimateId', estimateId);
+  const payments = (await Promise.all(streams)).flatMap(page => page.docs)
+    .sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+  const docs = payments.slice(0, limit).map(snapshot => {
+    const payment = snapshot.data();
+    if ((payment.estimateId && payment.invoiceId) || payment.appointmentId ||
+        (payment.id && payment.id !== snapshot.id)) {
+      fail('failed-precondition', 'El recibo tiene una vinculación incompatible.');
+    }
+    return { ...payment, id: snapshot.id };
+  });
+  return { docs, hasMore: payments.length > limit };
+}
+
 async function invoicePayments(db, tx, invoice, input) {
-  if (invoice.type !== 'invoice') fail('invalid-argument', 'Selecciona una factura emitida.');
+  const estimate = invoice.type === 'estimate' && ['approved', 'converted'].includes(invoice.status);
+  if (invoice.type !== 'invoice' && !estimate) fail('invalid-argument', 'Selecciona una factura o un estimate aprobado.');
   const { limit, cursor } = listPage(input);
   const linked = !!invoice.sourceAppointmentId;
+  if (linked && (estimate || invoice.sourceEstimateId)) fail('failed-precondition', 'Revisa el origen del documento.');
   const source = linked ? 'appointment-operational' : 'demac-commercial';
   let docs, hasMore, receivedCents;
   if (linked) {
@@ -222,16 +263,11 @@ async function invoicePayments(db, tx, invoice, input) {
     hasMore = remaining.length > limit;
     docs = remaining.slice(0, limit);
   } else {
-    let query = db
-      .collection('payments')
-      .where('invoiceId', '==', invoice.id)
-      .orderBy('__name__', 'asc')
-      .limit(limit + 1);
-    if (cursor) query = query.startAfter(cursor);
-    const page = await tx.get(query);
-    hasMore = page.size > limit;
-    docs = page.docs.slice(0, limit).map((d) => ({ ...d.data(), id: d.id }));
-    receivedCents = invoice.receivedCents;
+    ({ docs, hasMore } = await commercialReceipts(db, tx, invoice, limit, cursor));
+    const legacyEstimate = estimate && invoice.receivedCents === undefined && invoice.balanceCents === undefined;
+    receivedCents = legacyEstimate ? 0 : invoice.receivedCents;
+    if (!legacyEstimate && (invoice.balanceCents !== invoice.totalCents - receivedCents || invoice.balanceCents < 0))
+      fail('failed-precondition', 'El saldo pendiente requiere conciliación.');
   }
   if (!Number.isSafeInteger(receivedCents) || receivedCents < 0 || !Number.isSafeInteger(invoice.totalCents))
     fail('failed-precondition', 'El total de recibos necesita conciliación.');
@@ -255,6 +291,8 @@ async function invoicePayments(db, tx, invoice, input) {
       fail('failed-precondition', 'Los recibos de esta factura necesitan conciliación.');
     return {
       id: r.id,
+      ...(!linked && r.number ? { number: r.number } : {}),
+      ...(!linked && r.estimateId ? { estimateId: r.estimateId } : {}),
       date,
       amountCents: r.amountCents,
       method: r.method,
@@ -263,11 +301,35 @@ async function invoicePayments(db, tx, invoice, input) {
       ...(input.includeAuditDates ? { createdAt: r.createdAt || null, updatedAt: r.updatedAt || null, voidedAt: r.voidedAt || null } : {}),
     };
   });
+  if (!linked && !cursor && !hasMore &&
+      receipts.reduce((sum, r) => sum + (r.status === 'recorded' ? r.amountCents : 0), 0) !== receivedCents) {
+    fail('failed-precondition', 'La suma de los cobros requiere conciliación.');
+  }
   return {
     receipts,
     nextCursor: hasMore ? docs.at(-1).id : null,
     paymentSummary: { receivedCents, balanceCents: invoice.totalCents - receivedCents },
   };
+}
+
+// Check canonical payments, including advances and older unnumbered receipts.
+// A fresh command key cannot reuse a transaction reference after conversion.
+async function reconcileReceipts(db, tx, sale, payment) {
+  let cursor = null;
+  let total = 0;
+  const reference = payment?.reference?.trim().toLowerCase();
+  do {
+    const page = await invoicePayments(db, tx, sale, { cursor, limit: 50 });
+    for (const receipt of page.receipts) {
+      if (receipt.status !== 'recorded') continue;
+      if (reference && receipt.method === payment.method && String(receipt.reference).trim().toLowerCase() === reference)
+        fail('payment_duplicate', 'Ya existe un cobro con este método y referencia. Revisa el historial.', 409);
+      total += receipt.amountCents;
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  if (total !== (sale.receivedCents ?? 0))
+    fail('failed-precondition', 'Los cobros del documento requieren conciliación.');
 }
 
 async function ledgerMutation({ action, data, tx, root, actor, at, key }) {
@@ -415,6 +477,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           accounts: chartAccounts(await read(root.path + '/config/chart')),
           permissions: {
             canClassify: FINANCE.includes(actor.role),
+            canDiscount: FINANCE.includes(actor.role),
             canManageStock: STOCK.includes(actor.role),
             canRegisterSupplierBill: actor.role === 'admin',
             canSell: OFFICE.includes(actor.role),
@@ -512,8 +575,8 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           output = await receiveExpenseStock({ db, tx, expense: doc, input: data, actor, now: at });
         else if (action === 'list_invoice_payments') output = await invoicePayments(db, tx, doc, data);
         else if (kind === 'expenses') output = { expense: doc };
-        else if (doc.type === 'invoice') {
-          output = { document: doc, stock: await readInvoiceStock({ db, tx, invoice: doc }) };
+        else if (doc.type === 'invoice' || (doc.type === 'estimate' && ['approved', 'converted'].includes(doc.status))) {
+          output = { document: doc, stock: doc.type === 'invoice' ? await readInvoiceStock({ db, tx, invoice: doc }) : [] };
           try {
             const { receipts, nextCursor, paymentSummary } = await invoicePayments(db, tx, doc, { limit: 50 });
             Object.assign(output, { receipts, nextReceiptCursor: nextCursor, paymentSummary });
@@ -530,6 +593,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
       } else if (DOCUMENT_ACTIONS.has(action)) {
         const plan = await planCommercialDocument({
           action,
+          canDiscount: FINANCE.includes(actor.role),
           data: { ...data, ...(write ? { requestId } : {}) },
           actorId: uid,
           now: at,
@@ -538,11 +602,18 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
             readAppointmentForInvoice({ db, tx, appointmentId, expectedChargeVersion }),
         });
         if (NUMBERED_ACTIONS.has(action)) checkCutover(plan.result.document.date, config.startDate);
+        const recording = action === 'record_invoice_payment' || action === 'record_estimate_payment';
+        if (recording) checkCutover(plan.result.receipt.receivedDate, config.startDate);
+        if (recording || action === 'convert_estimate') {
+          const id = action === 'record_invoice_payment' ? data.invoiceId : data.estimateId;
+          const original = await read(root.path + '/documents/' + validId(id));
+          await reconcileReceipts(db, tx, original, plan.result.receipt);
+        }
         if (!write && plan.writes.length) throw new Error('Read-only command produced writes.');
         for (const item of plan.writes) {
           if (
             !item.path.startsWith(root.path + '/') &&
-            !(action === 'record_invoice_payment' && /^payments\/[^/]+$/.test(item.path))
+            !(recording && item.path === 'payments/' + plan.result.receipt.id)
           )
             throw new Error('Unexpected commercial write scope.');
           tx.set(refAt(db, item.path), item.value);

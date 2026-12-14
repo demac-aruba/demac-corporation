@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { commercialRequest, commercialWorkspaceEnabled } from '@/lib/commercial-workspace';
 import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft } from '@/lib/catalog-allocation';
+import { isMeterUnit, isPieceUnit } from '../../../functions/inventoryUnits.js';
 import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
 import { CatalogAllocationFields } from './catalog-allocation-fields';
 import { loadFirebasePrincipal } from '@/lib/firebase/principal';
@@ -446,9 +447,14 @@ export function ServiceCatalogWorkspace() {
                       </select>
                     </label>
                     <label className={styles.field}><span>Unidad de inventario y venta</span>
-                      <input className={styles.input} disabled={Boolean(editingBase?.inventoryUnit)} maxLength={80}
+                      <input className={styles.input} disabled={Boolean(editingBase?.inventoryUnit)} maxLength={80} list="stock-units"
                         placeholder="unidad" value={draft.inventoryUnit ?? ''} onChange={event => setDraft(current => ({ ...current, inventoryUnit: event.target.value }))} />
-                      <small>Usa la misma unidad al comprar, despachar y facturar.</small>
+                      <datalist id="stock-units"><option value="m">Metro</option><option value="unidad">Pieza completa</option></datalist>
+                      <small>{draft.inventoryUse === 'material' && isMeterUnit(draft.inventoryUnit)
+                        ? 'Precio por metro. Puedes recibir rollos de distinta longitud y vender solo los metros usados.'
+                        : isPieceUnit(draft.inventoryUnit) || !draft.inventoryUse || draft.inventoryUse === 'equipment'
+                          ? 'Las piezas se venden por unidades enteras. Para cable elige Material para la venta y usa m.'
+                          : 'Para metros usa m. Para artículos como brackets usa unidad.'}</small>
                     </label>
                   </>}
                   <label className={styles.field}><span>Category</span><input className={styles.input} value={draft.category} onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))} /></label>

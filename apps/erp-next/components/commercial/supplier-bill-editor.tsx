@@ -10,7 +10,7 @@ import { amount } from '@/lib/supplier-bill-draft';
 import { errorText } from './accounting-shell';
 import { decimalCents, type Account } from './accounting-model';
 import {
-  newPurchaseLine, previewPurchaseLine, purchaseUses, supplierBillCommand,
+  isMeterUnit, newPurchaseLine, previewPurchaseLine, purchaseUses, supplierBillCommand,
   type PurchaseUse, type SupplierBillHeader, type SupplierBillLine,
 } from './supplier-bill-model';
 import styles from './accounting.module.css';
@@ -32,6 +32,9 @@ function PurchaseLineEditor({ line, directories, accounts, currency, update, sel
 }) {
   const internal = line.use === 'internal';
   const selected = line.isNew ? '__create__' : line.itemId;
+  const byRoll = line.rollLength !== undefined;
+  const lockedUnit = !line.isNew && Boolean(internal ? directories.internal.find(i => i.id === line.itemId)?.unit :
+    directories.products.find(i => i.id === line.itemId)?.inventoryUnit);
   const activeParents = new Set(accounts.filter(a => a.active).map(a => a.parentId));
   const inventoryAccounts = accounts.filter(a => a.type === 'inventory_asset' && a.active && !activeParents.has(a.id));
   const candidates = internal ? directories.internal : directories.products.filter(item => !item.inventoryUse || item.inventoryUse === line.use);
@@ -48,13 +51,24 @@ function PurchaseLineEditor({ line, directories, accounts, currency, update, sel
     {selected && <><div className={styles.fields}>
       <Input label="Nombre del artículo" value={line.name} readOnly={!line.isNew} edit={name => update({ name })} />
       <Input label="SKU" value={line.sku} readOnly={!line.isNew} edit={sku => update({ sku })} />
-      <Input label="Unidad de compra" value={line.unit} placeholder="Equipo, metro, litro…" limit={40}
-        readOnly={!line.isNew && Boolean(internal ? directories.internal.find(i => i.id === line.itemId)?.unit :
-          directories.products.find(i => i.id === line.itemId)?.inventoryUnit)} edit={unit => update({ unit })} />
+      {line.use === 'material' && <label>Presentación de compra
+        <select value={byRoll ? 'roll' : 'base'} onChange={e => {
+          const roll = e.target.value === 'roll';
+          update({ rollLength: roll ? '' : undefined, quantity: '1', unitCost: '',
+            unit: roll && !isMeterUnit(line.unit) ? 'm' : line.unit });
+        }}>
+          <option value="base">Por unidad de inventario</option>
+          <option value="roll" disabled={lockedUnit && !isMeterUnit(line.unit)}>Rollos · venta por metro</option>
+        </select>
+      </label>}
+      <Input label={line.use === 'material' ? 'Unidad de inventario y venta' : 'Unidad de compra'}
+        value={line.unit} placeholder="Equipo, metro, litro…" limit={40} readOnly={byRoll || lockedUnit} edit={unit => update({ unit })} />
+      {byRoll && <Input label="Metros por rollo" value={line.rollLength ?? ''} numeric placeholder="50, 100 u otra longitud"
+        edit={rollLength => update({ rollLength })} />}
     </div></>}
     <div className={styles.fields}>
-      <Input label="Cantidad facturada" value={line.quantity} numeric edit={quantity => update({ quantity })} />
-      <Input label={'Costo unitario del proveedor (' + (currency === 'USD' ? 'USD' : 'Afl') + ')'} value={line.unitCost}
+      <Input label={byRoll ? 'Cantidad de rollos' : 'Cantidad facturada'} value={line.quantity} numeric edit={quantity => update({ quantity })} />
+      <Input label={(byRoll ? 'Costo por rollo (' : 'Costo unitario del proveedor (') + (currency === 'USD' ? 'USD' : 'Afl') + ')'} value={line.unitCost}
         numeric edit={unitCost => update({ unitCost })} />
       <label>Cuenta de inventario<select value={inventoryAccounts.some(a => a.id === line.accountId) ? line.accountId : ''}
         onChange={e => update({ accountId: e.target.value })}>
@@ -64,14 +78,15 @@ function PurchaseLineEditor({ line, directories, accounts, currency, update, sel
       {currency === 'USD' && <Input label="Flete e importación de esta línea (%)" value={line.importOverride ?? ''}
         numeric placeholder="Usar porcentaje de la factura" edit={v => update({ importOverride: v.trim() ? v : null })} />}
     </div>
-    {!internal && selected && <><h3>Precio y reparto del artículo</h3>
+    {byRoll && <p className={styles.hint}>Se recibe el rollo completo. La venta y el control de existencias se hacen por metro.</p>}
+    {!internal && selected && <><h3>{byRoll ? 'Precio y reparto por metro' : 'Precio y reparto del artículo'}</h3>
       {busy && <p role="status">Cargando la regla del catálogo…</p>}
       {policyError && <p role="alert" className={styles.error}>{policyError} <button type="button" onClick={retryPolicy}>Volver a cargar la regla</button></p>}
       {!busy && !policyError && <div className={styles.fields}>
         <Input label="Marketing (%)" value={line.marketing} numeric edit={marketing => update({ marketing })} />
         <Input label="Reserva de ganancia (%)" value={line.profit} numeric edit={profit => update({ profit })} />
         <Input label="Objetivo de operaciones (%)" value={line.operations} numeric edit={operations => update({ operations })} />
-        <Input label="Precio de venta final (Afl)" value={line.finalPrice} numeric placeholder="Usar precio sugerido"
+        <Input label={byRoll ? 'Precio de venta por metro (Afl)' : 'Precio de venta final (Afl)'} value={line.finalPrice} numeric placeholder="Usar precio sugerido"
           edit={finalPrice => update({ finalPrice })} />
       </div>}
     </>}
@@ -110,7 +125,10 @@ export function SupplierBillEditor({ accounts, userId, locked, save, cancel }: {
     reads.current.set(line.key, seq);
     const setState = (v: string) => setPolicyState(current => ({ ...current, [line.key]: v }));
     const blank = newPurchaseLine(use);
-    const base = { ...blank, key: line.key, quantity: line.quantity, unitCost: line.unitCost,
+    const sameItem = use === line.use && value === line.itemId;
+    const resetRoll = !sameItem && line.rollLength !== undefined;
+    const base = { ...blank, key: line.key, quantity: resetRoll ? '1' : line.quantity,
+      unitCost: resetRoll ? '' : line.unitCost, rollLength: sameItem ? line.rollLength : undefined,
       importOverride: line.importOverride, accountId: use === line.use ? line.accountId : blank.accountId };
     setState('');
     if (!value || value === '__create__') {
@@ -185,7 +203,9 @@ export function SupplierBillEditor({ accounts, userId, locked, save, cancel }: {
           <div className={css.lineHead}>
             <button type="button" className={css.lineToggle} aria-expanded={expanded === line.key}
               onClick={() => setExpanded(expanded === line.key ? null : line.key)}>
-              {index + 1}. {line.name || 'Artículo pendiente'} {line.unit && <small>· {line.quantity} {line.unit}</small>}
+              {index + 1}. {line.name || 'Artículo pendiente'} {line.unit && <small>· {line.rollLength !== undefined
+                ? (line.quantity + ' × ' + (line.rollLength || '…') + ' m' + (preview.roll ? ' = ' + preview.roll.metres + ' m' : ''))
+                : line.quantity + ' ' + line.unit}</small>}
             </button>
             <button type="button" aria-label={'Quitar línea ' + (index + 1)} disabled={lines.length === 1} onClick={() => {
               reads.current.delete(line.key);
@@ -199,15 +219,19 @@ export function SupplierBillEditor({ accounts, userId, locked, save, cancel }: {
               busy={policyState[line.key] === 'loading'} policyError={policyState[line.key] === 'loading' ? undefined : policyState[line.key]}
               retryPolicy={() => void select(line, line.use, line.itemId)} />
             {preview.cost && <div className={css.figure}>
-              <span>Costo puesto en Aruba por unidad <b>Afl {amount(preview.cost.landed)}</b></span>
+              {preview.roll && <>
+                <span>Metros por recibir <b>{preview.roll.count} × {line.rollLength} m = {preview.roll.metres} m</b></span>
+                <span>Costo en Aruba por rollo <b>Afl {amount(preview.roll.full.landed)}</b></span>
+              </>}
+              <span>{preview.roll ? 'Costo en Aruba por metro' : 'Costo puesto en Aruba por unidad'} <b>Afl {amount(preview.cost.landed)}</b></span>
               {!!line.otherReplacementCents && <span>Otros costos de reposición ya aprobados <b>Afl {amount(BigInt(line.otherReplacementCents))}</b></span>}
-              {preview.quote && <span>Precio sugerido <b>Afl {amount(preview.quote.recommended)}</b></span>}
+              {preview.quote && <span>{preview.roll ? 'Precio sugerido por metro' : 'Precio sugerido'} <b>Afl {amount(preview.quote.recommended)}</b></span>}
               {line.use !== 'internal' && <span>Impuesto global <b>{salesTaxBpsOn(taxDate) / 100} %</b></span>}
             </div>}
             {preview.quote?.allocation && (
               preview.quote.allocation.operations < 0n ? <p role="alert" className={styles.error}>
                 Al precio elegido faltan Afl {amount(-preview.quote.allocation.operations)} para cubrir el costo y los fondos asignados.
-              </p> : <p className={styles.hint}>Por unidad vendida quedan Afl {amount(preview.quote.allocation.operations)} para operaciones al precio final de Afl {amount(preview.quote.allocation.price)}.</p>
+              </p> : <p className={styles.hint}>{preview.roll ? 'Por metro vendido' : 'Por unidad vendida'} quedan Afl {amount(preview.quote.allocation.operations)} para operaciones al precio final de Afl {amount(preview.quote.allocation.price)}.</p>
             )}
           </div>}
         </section>;

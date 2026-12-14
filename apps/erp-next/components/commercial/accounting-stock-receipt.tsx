@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import type { Expense } from './accounting-model';
-import { pendingUnits, receivedUnits } from './supplier-bill-model';
+import { pendingUnits, receivedUnits, supplierReceiptUnits } from './supplier-bill-model';
 import { errorText } from './accounting-shell';
 import { getInventorySnapshot, type InventoryItem, type InventoryLocation } from '@/lib/inventory-authority';
 import styles from './accounting.module.css';
@@ -142,20 +142,17 @@ export function SupplierStockReceiptForm({
   cancel: () => void;
 }) {
   const pending = pendingUnits(expense, line);
-  const [quantity, setQuantity] = useState(String(pending));
+  const roll = line.purchase?.rollLength;
+  const [quantity, setQuantity] = useState(() => String(roll ? Math.min(1000, pending / roll) : pending));
   const [error, setError] = useState('');
   const purchase = line.purchase;
   if (!purchase) return null;
   return (
     <form className={styles.panel} onSubmit={e => {
       e.preventDefault();
-      const raw = quantity.trim().replace(',', '.');
-      const units = Number(raw);
-      if (!/^\d+(?:\.\d{1,3})?$/.test(raw) || units <= 0 || units > pending ||
-          (purchase.use === 'equipment' && !Number.isSafeInteger(units))) {
-        setError('Indica una cantidad dentro del saldo pendiente. Los equipos se reciben en unidades enteras.');
-        return;
-      }
+      let units;
+      try { units = supplierReceiptUnits(purchase, pending, quantity); }
+      catch (err) { setError(errorText(err)); return; }
       submit({ expenseId: expense.id, expectedExpenseVersion: expense.version, lineId: line.lineId,
         itemId: purchase.itemId, itemKind: purchase.itemKind, locationId: 'WH-MAIN', quantity: units });
     }}>
@@ -163,9 +160,14 @@ export function SupplierStockReceiptForm({
       <p>{expense.supplier} · {expense.reference} · {line.description}</p>
       <p className={styles.hint}>Facturado {purchase.quantity} · Recibido {receivedUnits(expense, line.lineId)} · Pendiente {pending} {purchase.unit}</p>
       <fieldset disabled={disabled}>
-        <label>Cantidad que llegó al depósito ({purchase.unit})
-          <input required inputMode="decimal" value={quantity} onChange={e => setQuantity(e.target.value)} />
+        <label>{roll ? 'Rollos recibidos de ' + roll + ' m' : 'Cantidad que llegó al depósito (' + purchase.unit + ')'}
+          <input required inputMode={roll ? 'numeric' : 'decimal'} value={quantity} onChange={e => {setError(''); setQuantity(e.target.value);}} />
         </label>
+        {roll && <p className={styles.hint}>
+          Pendientes {pending / roll} rollos.
+          {/^[0-9]+$/.test(quantity) && Number(quantity) > 0 && Number(quantity) <= 1000 && Number(quantity) * roll <= pending &&
+            ' Entrarán ' + (Number(quantity) * roll) + ' m al depósito. Quedarán ' + (pending - Number(quantity) * roll) + ' m por recibir.'}
+        </p>}
         {error && <p role="alert" className={styles.error}>{error}</p>}
         <div className={styles.actions}>
           <button type="button" onClick={cancel}>Cancelar</button>

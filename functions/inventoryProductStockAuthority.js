@@ -1,4 +1,6 @@
 const { validPhysicalQuantity, planPhysicalValuation, writeValuations } = require("./inventoryReplenishmentValuation");
+const { isMeterUnit, isPieceUnit } = require("./inventoryUnits");
+const { saleRolls } = require("./inventoryRolls");
 const crypto = require("node:crypto");
 
 const INVENTORY_PRODUCT_STOCK_VERSION = 1;
@@ -225,6 +227,8 @@ async function applyLocationAwareProductStockMutation({
   productId,
   productName = "",
   inventoryUse,
+  inventoryUnit,
+  rollId,
   sourceLocationId,
   quantity,
   operation,
@@ -249,8 +253,12 @@ async function applyLocationAwareProductStockMutation({
   const reservation = cleanText(reservationId, 180);
   const stock = stockSnapshot.data() || {};
   const use = inventoryUse || stock.inventoryUse || "equipment";
+  const unit = inventoryUnit || stock.inventoryUnit;
   const units = Number(quantity);
-  if (!itemId || !reservation || !validPhysicalQuantity(units, use) || units <= 0) {
+  // Historical fractional holds can still be cancelled to reconcile counted pieces.
+  if (!itemId || !reservation || !validPhysicalQuantity(units, use) || units <= 0 ||
+      (operation !== PRODUCT_STOCK_OPERATIONS.RELEASE && isPieceUnit(unit) && !Number.isInteger(units)) ||
+      (rollId && (use !== "material" || !isMeterUnit(unit)))) {
     throw new InventoryProductStockAuthorityError(
       INVENTORY_PRODUCT_STOCK_ERROR_CODES.INVALID_REQUEST,
       "A product, reservation, and positive quantity valid for this catalog item are required.",
@@ -275,6 +283,9 @@ async function applyLocationAwareProductStockMutation({
     );
   }
   const after = nextLocationBalance(before, units, operation, { productId: itemId, sourceLocationId: locationId });
+  // Verify even an unlabelled cut. Only loose stock is available without a roll ID.
+  const rollPatch = saleRolls({ stock, locationId, quantity: units, rollId, reservationId: reservation, operation });
+  const remaining = rollId ? rollPatch.rolls.find(row => row.id === rollId)?.remaining ?? 0 : undefined;
   const balances = { ...projection.balances, [locationId]: after };
   const totals = Object.values(balances).reduce((sum, balance) => ({
     onHand: roundStock(sum.onHand + balance.onHand),
@@ -300,6 +311,8 @@ async function applyLocationAwareProductStockMutation({
     itemId,
     itemName: cleanText(productName, 240) || itemId,
     quantity: units,
+    ...(unit ? { unit } : {}),
+    ...(rollId ? { rollId, rollRemaining: remaining } : {}),
     type: `commercial_reservation_${operation === PRODUCT_STOCK_OPERATIONS.RESERVE ? "reserved" : operation === PRODUCT_STOCK_OPERATIONS.RELEASE ? "released" : "committed"}`,
     sourceLocationId: locationId,
     sourceLocationName: sourceLocation.name,
@@ -316,7 +329,7 @@ async function applyLocationAwareProductStockMutation({
     performedByName: actorName,
   };
   if (operation === PRODUCT_STOCK_OPERATIONS.COMMIT) {
-    const valuation = await planPhysicalValuation({ db, tx: transaction, movement, beforeOnHand: before.onHand, inventoryUse: use });
+    const valuation = await planPhysicalValuation({ db, tx: transaction, movement, stock, beforeOnHand: before.onHand, inventoryUse: use });
     writeValuations(transaction, valuation);
   }
   transaction.set(stockRef, {
@@ -324,6 +337,7 @@ async function applyLocationAwareProductStockMutation({
     inventoryUse: use,
     version: 2,
     active: stock.active !== false,
+    ...rollPatch,
     balances,
     onHand: totals.onHand,
     reserved: totals.reserved,

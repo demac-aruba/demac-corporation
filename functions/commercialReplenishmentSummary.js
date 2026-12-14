@@ -1,11 +1,47 @@
 'use strict';
 
+const { arubaDate } = require('./commercialSalesTax');
 const stockFunds = ['equipment', 'materials', 'consumables'];
+
+// Close a full Aruba calendar week so a Sunday dispatch is never skipped.
+// Cash/Accrued has a separate, user-selectable reporting period.
+function lastCompletedStockWeek(reference = new Date()) {
+  const today = new Date(arubaDate(reference) + 'T00:00:00Z');
+  const daysSinceMonday = (today.getUTCDay() + 6) % 7;
+  today.setUTCDate(today.getUTCDate() - daysSinceMonday - 1);
+  const to = today.toISOString().slice(0, 10);
+  today.setUTCDate(today.getUTCDate() - 6);
+  return { from: today.toISOString().slice(0, 10), to };
+}
 
 function add(a, b) {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(a + b))
     throw Error('Los importes de reposición requieren conciliación.');
   return a + b;
+}
+
+// A physical breakdown of a subset of the existing ledger. These amounts must
+// never be added again to the fund target or inferred from the number of jobs.
+function internalDispatches(entries, warnings, from, to) {
+  const rows = entries.filter(e => e.kind === 'physical' && e.bucket === 'consumables' &&
+    e.itemKind === 'material' && e.date >= from && e.date <= to);
+  const incomplete = warnings.some(w => w.reason === 'movement_cost' &&
+    (!w.date || (w.date >= from && w.date <= to)) &&
+    (!w.bucket || w.bucket === 'consumables') && w.itemKind !== 'product');
+  const seen = new Set();
+  let vanCents = 0, directCents = 0, returnCents = 0;
+  for (const e of rows) {
+    if (!e.movementId || seen.has(e.movementId)) throw Error('Revisa la identidad del despacho.');
+    seen.add(e.movementId);
+    if (e.type === 'transfer_out' && e.amountCents >= 0) vanCents = add(vanCents, e.amountCents);
+    else if (e.type === 'transfer_in' && e.amountCents <= 0) returnCents = add(returnCents, -e.amountCents);
+    else if (e.type === 'issue_to_work_order' && e.amountCents >= 0) directCents = add(directCents, e.amountCents);
+    else throw Error('Revisa el tipo y el importe del movimiento de insumos.');
+  }
+  const netCents = add(add(vanCents, directCents), -returnCents);
+  return incomplete
+    ? { rows, vanCents: null, directCents: null, returnCents: null, netCents: null }
+    : { rows, vanCents, directCents, returnCents, netCents };
 }
 
 // Net cash against physical cost only when a saved fulfillment identifies its sale movement.
@@ -113,4 +149,4 @@ function summarizeReplenishment(opening, entries, warnings) {
   });
 }
 
-module.exports = { stockFunds, summarizeReplenishment };
+module.exports = { stockFunds, summarizeReplenishment, lastCompletedStockWeek, internalDispatches };

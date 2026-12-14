@@ -13,6 +13,7 @@ const actions = new Set([
   'create_appointment_invoice',
   'update_invoice_stock',
   'record_invoice_payment',
+  'record_estimate_payment',
   'save_item_account',
 ]);
 const key = (uid: string) => 'demac.erp-next.commercial.documents.v1:' + encodeURIComponent(uid);

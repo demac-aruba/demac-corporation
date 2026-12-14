@@ -219,9 +219,9 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal((await counts('limpiador', 'material'))[VAN].onHand, 2);
     assert.equal((await weeklyFunds()).consumables.netDueCents, 6000);
 
-    // A service reserve without a constituent SKU cannot be matched automatically to stock sent to a van.
+    // A new service cannot duplicate unmetered supplies already reserved on dispatch.
     const serviceEditing = createServiceCatalogEditing({ db, clock, commercialEnabled: () => true });
-    await serviceEditing.execute({
+    const saveCleaning = unitConsumablesCostCents => serviceEditing.execute({
       uid: 'owner', action: 'save_catalog_item_with_policy', data: {
         id: 'cleaning', expectedToken: null, patch: {
           name: 'Servicio de limpieza', itemType: 'Servicio', basePrice: 100,
@@ -229,11 +229,27 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
         },
         allocationPolicy: {
           expectedVersion: 0, reason: 'Costo de insumos de limpieza', profitBps: 1000, marketingBps: 1000,
-          operationsBps: null, unitEquipmentCostCents: 0, unitMaterialsCostCents: 0, unitConsumablesCostCents: 1000
+          operationsBps: null, unitEquipmentCostCents: 0, unitMaterialsCostCents: 0, unitConsumablesCostCents
         }
       }
     });
-    await billAndCollect('cleaning', 'labor-split', '100', 'DEMO-LIMPIEZA');
+    await assert.rejects(saveCleaning(1000), { code: 'invalid-argument' });
+    assert.equal(await getDoc('services/cleaning'), undefined);
+    assert.equal(await getDoc(ROOT + '/allocationPolicies/item-cleaning'), undefined);
+    await saveCleaning(0);
+    const cleaning = await billAndCollect('cleaning', 'labor-split', '100', 'DEMO-LIMPIEZA');
+    const currentSnapshot = ROOT + '/allocationSnapshots/' + cleaning.id;
+    assert.equal((await getDoc(currentSnapshot)).lines[0].consumablesCostCents, 0);
+    const currentFunds = await weeklyFunds();
+    assert.equal(currentFunds.consumables.periodCashCents, 0);
+    assert.equal(currentFunds.consumables.netDueCents, 6000);
+
+    // Seed a pre-change service invoice with its original private reserve. The
+    // ambiguous amount must still require reconciliation on a historical report.
+    const legacy = await billAndCollect('cleaning', 'labor-split', '100', 'DEMO-LEGACY');
+    const legacyPath = ROOT + '/allocationSnapshots/' + legacy.id;
+    const priorLines = (await getDoc(legacyPath)).lines;
+    await db.doc(legacyPath).update({ lines: [{ ...priorLines[0], consumablesCostCents: 1000 }] });
     const afterService = await weeklyFunds();
     assert.equal(afterService.consumables.periodCashCents, 1000);
     assert.equal(afterService.consumables.netDueCents, null);

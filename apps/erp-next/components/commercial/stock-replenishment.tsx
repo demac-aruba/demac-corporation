@@ -3,20 +3,43 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { commercialRequest } from '@/lib/commercial-workspace';
-import { lastCompletedArubaWorkweek } from '@/lib/aruba-date';
-import { summarizeReplenishment, type Entry, type Fund, type Opening, type Transfer, type Warning } from '../../../../functions/commercialReplenishmentSummary.js';
+import { internalDispatches, lastCompletedStockWeek, summarizeReplenishment, type Dispatches, type Entry, type Fund, type Opening, type Transfer, type Warning } from '../../../../functions/commercialReplenishmentSummary.js';
 import { money } from './accounting-model';
 import { AccountingShell, errorText, useAccountingMutation } from './accounting-shell';
 import { OpeningForm, TransferForm, fundName } from './stock-replenishment-forms';
 import styles from './accounting.module.css';
 
 type Page = {opening:Opening|null;configuredDate:string;entries:Entry[];warnings:Warning[];transfers:Transfer[];asOf:string;nextCursor:string|null};
-type Report = Page & {funds:Fund[]; from:string; to:string};
+type Report = Page & {funds:Fund[]; from:string; to:string; dispatches:Dispatches};
 const labels: Record<string,string> = {movement_cost:'Verificar costo y fondo del movimiento',cash_policy:'Verificar la distribución de la factura',unlinked_sku:'Falta el artículo físico correspondiente'};
 const display = (value:number|null)=>value===null?'Por conciliar':money(value);
 
+function SupplyDispatches({dispatches}:{dispatches:Dispatches}) {
+  const {rows,vanCents,directCents,returnCents,netCents}=dispatches;
+  return <>
+    <h3>Insumos internos del período</h3>
+    <dl className={styles.totals}>
+      <div><dt>Despachado a vans</dt><dd>{display(vanCents)}</dd></div>
+      <div><dt>Salidas directas del depósito</dt><dd>{display(directCents)}</dd></div>
+      <div><dt>Devuelto al depósito</dt><dd>{display(returnCents)}</dd></div>
+      <div><dt>Salida neta de insumos</dt><dd>{display(netCents)}</dd></div>
+    </dl>
+    <p className={styles.hint}>El ácido, el tape y otros insumos internos se recuperan al costo de salida. El consumo en la van no vuelve a sumarse. El fondo de Insumos ya incluye estas salidas.</p>
+    {netCents===null&&<p className={styles.notice}>Faltan costos por verificar. El detalle solo incluye movimientos con importe conocido.</p>}
+    {rows.length>0&&<details><summary>Detalle de insumos por despacho y devolución</summary>
+      <div className={styles.scroll}><table className={styles.table}>
+        <thead><tr><th>Fecha</th><th>Artículo</th><th>Origen</th><th>Destino</th><th className={styles.number}>Importe · Afl</th></tr></thead>
+        <tbody>{rows.map(e=><tr key={e.key}><td>{e.date}</td><td>{e.itemId||'Por conciliar'}</td>
+          <td>{e.sourceLocationId||'—'}</td><td>{e.destinationLocationId||e.workOrderId||'—'}</td>
+          <td className={styles.number}>{money(e.amountCents)}</td></tr>)}</tbody>
+      </table></div>
+    </details>}
+  </>;
+}
+
 function Workspace({uid,canRead,canEdit}:{uid:string;canRead:boolean;canEdit:boolean}) {
-  const [period,setPeriod] = useState(lastCompletedArubaWorkweek);
+  const [period,setPeriod] = useState(()=>lastCompletedStockWeek());
+  const [dates,setDates] = useState(period);
   const [revision,setRevision] = useState(0);
   const [report,setReport] = useState<Report|null>(null);
   const [error,setError] = useState('');
@@ -42,7 +65,8 @@ function Workspace({uid,canRead,canEdit}:{uid:string;canRead:boolean;canEdit:boo
         if(cursor) seen.add(cursor);
       }while(cursor);
       const funds=summarizeReplenishment(page.opening,entries,warnings);
-      setReport({...page,...period,entries,warnings,transfers,funds});
+      const dispatches=internalDispatches(entries,warnings,period.from,period.to);
+      setReport({...page,...period,entries,warnings,transfers,funds,dispatches});
     };
     void load().catch(e=>{if(active)setError(errorText(e));});
     return ()=>{active=false;};
@@ -50,21 +74,27 @@ function Workspace({uid,canRead,canEdit}:{uid:string;canRead:boolean;canEdit:boo
   if (!canRead) return <p role="alert">Necesitas acceso a reportes financieros.</p>;
   return <AccountingShell view="replenishment">
     <section className={styles.panel}><form className={styles.filters} onSubmit={event=>{
-      event.preventDefault();const data=new FormData(event.currentTarget);
-      setReport(null);setPeriod({from:String(data.get('from')),to:String(data.get('to'))});
-    }}><label>Desde<input type="date" name="from" defaultValue={period.from} required/></label>
-      <label>Hasta<input type="date" name="to" defaultValue={period.to} required/></label>
-      <button className={styles.primary}>Consultar cierre</button></form></section>
+      event.preventDefault();setReport(null);setPeriod({...dates});
+    }}><label>Desde<input type="date" name="from" value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})} required/></label>
+      <label>Hasta<input type="date" name="to" value={dates.to} onChange={e=>setDates({...dates,to:e.target.value})} required/></label>
+      <button className={styles.primary}>Consultar cierre</button>
+      <button type="button" onClick={()=>{
+        const week=lastCompletedStockWeek();setDates(week);setReport(null);setPeriod(week);
+      }}>Semana anterior</button></form>
+      <p className={styles.hint}>El cierre del lunes cubre de lunes a domingo de la semana anterior, en horario de Aruba.</p>
+    </section>
     {mutation.status}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {!report&&!error&&<p role="status">Consultando el cierre…</p>}
     {report&&<>
       <section className={styles.panel}><h2>Cierre del {report.from} al {report.to}</h2>
+        <SupplyDispatches dispatches={report.dispatches}/>
+        <h3>Movimientos de todos los fondos</h3>
         <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Salidas netas del período</th><th>Cash para reposición</th><th>Transferido para el período</th></tr></thead>
           <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{money(f.periodPhysicalCents)}</td><td>{money(f.periodCashCents)}</td><td>{money(f.periodTransferredCents)}</td></tr>)}</tbody></table></div>
         {report.warnings.length>0&&<p className={styles.notice}>Los importes del período incluyen las partidas valorizadas. Hay partidas que requieren conciliación.</p>}
       </section>
-      <section className={styles.panel}><h2>Transferencias pendientes al {report.to}</h2>
+      <section className={styles.panel}><h2>Transferencias pendientes al {report.to} · Acumulado</h2>
         {!report.opening&&<p className={styles.notice}>{report.configuredDate?'El período empieza antes de la apertura del '+report.configuredDate+'.':'Confirma la apertura para conocer qué queda por transferir.'}</p>}
         <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Ya transferido desde la apertura</th><th>Del Cash asignado</th><th>Adelanto de operaciones necesario</th><th>Total por transferir</th></tr></thead>
           <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{report.opening?money(f.transferredCents):'Por confirmar'}</td><td>{display(f.dueFromCashCents)}</td><td>{display(f.advanceNeededCents)}</td><td><strong>{display(f.netDueCents)}</strong></td></tr>)}</tbody></table></div>

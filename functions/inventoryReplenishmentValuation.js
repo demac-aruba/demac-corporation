@@ -61,13 +61,17 @@ function locationTrace(db, movement, location) {
   const id = createHash("sha256").update(JSON.stringify([movement.itemKind, movement.itemId, location])).digest("hex");
   return privateRef(db, "stockLocationCoverage", id);
 }
+function rollMillis(stock, locationId) {
+  return (stock?.rolls || []).reduce((sum, roll) =>
+    sum + (roll.locationId === locationId ? Math.round(roll.remaining * 1000) : 0), 0);
+}
 // All reads precede any writes. Callers may prepare every line of a transfer before applying its plans.
-async function planPhysicalValuation({ db, tx, movement: m, beforeOnHand, inventoryUse, pickupMovementId }) {
+async function planPhysicalValuation({ db, tx, movement: m, stock, beforeOnHand, inventoryUse, pickupMovementId }) {
   if (!m.quantity) return [];
   const millis = Math.round(m.quantity * 1000);
-  const before = Math.round(beforeOnHand * 1000);
   const incoming = m.type === "transfer_in";
   const outgoing = m.type === "transfer_out";
+  const before = Math.round(beforeOnHand * 1000) - rollMillis(stock, incoming ? m.destinationLocationId : m.sourceLocationId);
   const sourceHub = hubs.has(m.sourceLocationId);
   const destHub = hubs.has(m.destinationLocationId);
   if (sourceHub && destHub) return [];
@@ -78,6 +82,7 @@ async function planPhysicalValuation({ db, tx, movement: m, beforeOnHand, invent
     const amountCents = Number.isSafeInteger(requiredCents) ? sign * requiredCents : null;
     const event = {
       movementId: m.id, type: m.type, date: arubaDate(new Date(m.occurredAt)), occurredAt: m.occurredAt,
+      ...(m.rollId ? {rollId:m.rollId, rollRemaining:m.rollRemaining} : {}),
       itemId: m.itemId, itemKind: m.itemKind, quantity: m.quantity, bucket: basis.bucket, amountCents,
       sourceLocationId: m.sourceLocationId || "", destinationLocationId: m.destinationLocationId || "",
       transferId: m.transferId || "", saleId: m.saleId || "", workOrderId: m.workOrderId || "",
@@ -86,6 +91,39 @@ async function planPhysicalValuation({ db, tx, movement: m, beforeOnHand, invent
       ...(basis.costEvidence ? { costEvidence: basis.costEvidence } : {}),
     };
     writes.push([privateRef(db, "stockReplenishmentEvents", m.id), event]);
+  }
+  // Identified cable stays on hand through transfers. Only an actual cut is
+  // replenishable. Keep loose-material coverage separate from these rolls.
+  if (m.rollId) {
+    if (incoming || outgoing) return [];
+    const roll = stock?.rolls?.find(r => r.id === m.rollId && r.locationId === m.sourceLocationId);
+    if (!roll || inventoryUse !== "material" || m.itemKind !== "product" ||
+        !validPhysicalQuantity(m.rollRemaining) ||
+        Math.round(roll.remaining * 1000) !== millis + Math.round(m.rollRemaining * 1000))
+      throw Object.assign(new Error("Revisa el movimiento y el saldo del rollo."), {code:"invalid_request", status:409});
+    const key = /^(R-[a-f0-9]{20})-(\d+)$/.exec(m.rollId);
+    const ref = batchRef('roll-' + (key ? key[1] : createHash("sha256").update(m.rollId).digest("hex")));
+    const batch = (await tx.get(ref)).data();
+    const total = roll.capacity * 1000;
+    const used = total - Math.round(roll.remaining * 1000);
+    const costOfCut = value => scaled(value, used + millis, total) - scaled(value, used, total);
+    if (batch) {
+      if (batch.itemId !== m.itemId || batch.rollLength !== roll.capacity || Number(key[2]) > batch.count ||
+          !Number.isSafeInteger(batch.rollLandedCostCents) || batch.rollLandedCostCents <= 0)
+        throw Object.assign(new Error("El costo del lote de cable requiere revisión."), {code:"invalid_request",status:409});
+      // Difference of cumulative costs recovers the exact lot price to the last cent.
+      addEvent({millis,bucket:"materials",amountCents:costOfCut(batch.rollLandedCostCents),
+        costEvidence:{ sourceExpenseId:batch.expenseId, sourceLineId:batch.lineId, movementId:batch.movementId }}, 1);
+    } else {
+      // An initial physical count may lack a supplier invoice. Use only a documented cost.
+      const basisRef = batchRef('opening-' + createHash("sha256").update(JSON.stringify([m.itemId, m.rollId])).digest("hex"));
+      const original = (await tx.get(basisRef)).data();
+      const cost = original || await physicalCost(db, tx, m, "materials");
+      const fullCost = cost?.bucket === "materials" ? scaled(cost.unitCostCents, total, 1000) : null;
+      if (!original && fullCost !== null) writes.push([basisRef, {bucket:"materials",unitCostCents:cost.unitCostCents}]);
+      addEvent({millis,bucket:"materials",amountCents:fullCost === null ? null : costOfCut(fullCost)}, 1);
+    }
+    return writes;
   }
   if (incoming) {
     const shipped = (await tx.get(batchRef(pickupMovementId))).data();
@@ -125,11 +163,12 @@ async function planPhysicalValuation({ db, tx, movement: m, beforeOnHand, invent
   return writes;
 }
 // Physical counts replace the former balance. Added van units have no documented funding history.
-async function planCountCoverage({ db, tx, itemKind, itemId, locationId, beforeOnHand, onHand, inventoryUse }) {
+async function planCountCoverage({ db, tx, itemKind, itemId, locationId, beforeOnHand, onHand, inventoryUse, stock, rollPatch }) {
   if (beforeOnHand === onHand || hubs.has(locationId)) return [];
   const ref = locationTrace(db, { itemKind, itemId }, locationId);
-  const before = Math.round(beforeOnHand * 1000);
-  const after = Math.round(onHand * 1000);
+  const before = Math.round(beforeOnHand * 1000) - rollMillis(stock, locationId);
+  const after = Math.round(onHand * 1000) - rollMillis(rollPatch?.rolls ? rollPatch : stock, locationId);
+  if (before === after) return [];
   const pool = coverage((await tx.get(ref)).data(), before, bucketForUse(inventoryUse));
   const next = after === 0 ? unknown(0, pool.bucket)
     : after < before ? slice(pool, after) : unknown(after, pool.bucket);

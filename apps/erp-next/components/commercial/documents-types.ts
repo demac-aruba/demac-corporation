@@ -1,3 +1,5 @@
+import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
+
 export type DocumentType = 'estimate' | 'invoice';
 export type IncomeAccount = {
   id: string;
@@ -11,11 +13,14 @@ export type SaleLine = {
   id: string;
   catalogItemId: string;
   kind: 'service' | 'product';
+  inventoryUnit?: string;
   label: string;
   description?: string;
   btu?: number;
   quantity: number;
   unitCents: number;
+  /** Total discount on this line. The catalog rate is gross and totalCents is net. */
+  discountCents?: number;
   totalCents: number;
   accountId: string;
   account?: { code: string; name: string };
@@ -23,6 +28,8 @@ export type SaleLine = {
 export type QuotedSale = { lines: SaleLine[]; totalCents: number; quoteToken: string };
 export type SourceReceipt = {
   id: string;
+  number?: string;
+  estimateId?: string;
   amountCents: number;
   method: string;
   date?: string;
@@ -61,7 +68,7 @@ export type AppointmentSource = {
   customerName?: string;
   propertyName?: string;
   chargeVersion: number;
-  lines: (Pick<SaleLine, 'id' | 'catalogItemId' | 'quantity' | 'unitCents' | 'totalCents'> & {
+  lines: (Pick<SaleLine, 'id' | 'catalogItemId' | 'quantity' | 'unitCents' | 'totalCents' | 'inventoryUnit'> & {
     label?: string;
     description?: string;
   })[];
@@ -71,6 +78,32 @@ export type AppointmentSource = {
 };
 export const money = (cents: number) =>
   'Afl ' + (cents / 100).toLocaleString('es', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Use the unit captured on the sale. Looking up today's catalog when reprinting
+// an older invoice could give a different meaning to its quantity.
+export function saleUnit(unit?: string) {
+  if (!unit) return '';
+  if (isMeterUnit(unit)) return 'm';
+  if (isPieceUnit(unit)) return 'ud.';
+  return unit;
+}
+export function saleQuantity(line: Pick<SaleLine, 'quantity' | 'inventoryUnit'>) {
+  const unit = saleUnit(line.inventoryUnit);
+  const suffix = unit === 'ud.' && line.quantity !== 1 ? 'uds.' : unit;
+  return [line.quantity.toLocaleString('es', { maximumFractionDigits: 3 }), suffix].filter(Boolean).join(' ');
+}
+export function saleRate(line: Pick<SaleLine, 'unitCents' | 'inventoryUnit'>) {
+  const unit = saleUnit(line.inventoryUnit);
+  return money(line.unitCents) + (unit ? ' / ' + unit : '');
+}
+export function parseAfl(value: string): number | null {
+  if (!/^(?:\d+|\d*\.\d{1,2})$/.test(value)) return null;
+  const [units, fraction = ''] = value.split('.');
+  const cents = Number(units) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+export const discountTotal = (lines: SaleLine[]) =>
+  lines.reduce((total, line) => total + (line.discountCents ?? 0), 0);
 export function arubaDate() {
   return new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'America/Aruba',
@@ -107,6 +140,8 @@ export function incomeChoices(accounts: IncomeAccount[]) {
 export type StockLine = {
   lineId: string;
   locationId: string;
+  rollId?: string;
+  rollRemaining?: number;
   recipient: string;
   quantity: number;
   status: 'reserved' | 'released' | 'delivered';
@@ -115,6 +150,6 @@ export type StockLine = {
 export const methodLabel: Record<string, string> = {
   cash: 'Efectivo',
   transfer: 'Transferencia bancaria',
-  pos: 'POS',
+  pos: 'Tarjeta (POS / Swipe)',
   suave: 'SUAVE',
 };

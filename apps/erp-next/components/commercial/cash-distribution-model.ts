@@ -27,6 +27,8 @@ export type OperationsBreakdown = {
 };
 export type InvoiceLineRule = {
   lineId: string;
+  discountCents?: number;
+  adjusted?: Record<'tax' | 'marketing' | 'profit' | 'operations', number>;
   label: string;
   sku?: string;
   saleCents: number;
@@ -39,7 +41,7 @@ export type InvoiceLineRule = {
   consumablesCostCents: number;
 };
 
-type Receipt = { id: string; date: string; amountCents: number; method: string; status: string };
+type Receipt = { id: string; number?: string; date: string; amountCents: number; method: string; status: string };
 export type InvoiceDistribution = {
   id: string;
   number: string;
@@ -61,7 +63,7 @@ export type InvoiceDistribution = {
   operationsBreakdown?: OperationsBreakdown | null;
   lineRules?: InvoiceLineRule[];
 };
-export type Unapplied = { id: string; date: string; amountCents: number; reason: string };
+export type Unapplied = { id: string; number?: string; date: string; amountCents: number; reason: string };
 export type DistributionPage = {
   asOf: string;
   nextCursor: string | null;
@@ -88,6 +90,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     unclassifiedAccrual = 0,
     unappliedCash = 0;
   const accruedByDestination = Object.fromEntries(destinationKeys.map((key) => [key, 0])) as Record<Destination, number>;
+  const priorAdvances = { total: 0, byDestination: { ...accruedByDestination } };
   const target = { plannedCents: 0, beforeCents: 0, periodCents: 0, throughCents: 0, pendingCents: 0 };
   let hasTargets = false,
     includesResidualRules = false;
@@ -144,6 +147,12 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
       const accrual = bucket.accrualInPeriodCents ?? (row.accrualInPeriodCents > 0 ? bucket.plannedCents : 0);
       invoiceAccrual = sumCents(invoiceAccrual, accrual);
       accruedByDestination[destination] = sumCents(accruedByDestination[destination], accrual);
+      // When a new invoice absorbs previous-period advances, show the original
+      // allocation separately. Never report the same cash a second time.
+      if (row.accrualInPeriodCents > 0 && row.cashBeforeCents > 0) {
+        priorAdvances.byDestination[destination] = sumCents(priorAdvances.byDestination[destination], bucket.beforeCents);
+        priorAdvances.total = sumCents(priorAdvances.total, bucket.beforeCents);
+      }
       for (const col of allocationColumns)
         buckets[destination][col] = sumCents(buckets[destination][col], bucket[col]);
     }
@@ -163,6 +172,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
   return {
     buckets,
     accruedByDestination,
+    priorAdvances,
     unclassifiedAccrual,
     accruedReserves: sumCents(sumCents(invoiced, -unclassifiedAccrual), -accruedByDestination.operations),
     invoiced,

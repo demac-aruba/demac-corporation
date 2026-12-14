@@ -170,6 +170,10 @@ function LineRules({ lines }: { lines: InvoiceLineRule[] }) {
         Marketing, ganancia y operaciones corresponden a cada artículo. El impuesto es el que se conservó al
         emitir la factura. La reposición cubre el costo de la cantidad vendida.
       </p>
+      {lines.some(line => line.discountCents) && <p className={styles.hint}>
+        En los renglones con descuento se muestra el reparto final en florines. Los porcentajes de referencia
+        son los originales del artículo. El descuento mantiene la reposición y el impuesto se calcula sobre la venta neta.
+      </p>}
       <div className={styles.scroll}>
         <table className={styles.table}>
           <thead>
@@ -192,7 +196,10 @@ function LineRules({ lines }: { lines: InvoiceLineRule[] }) {
                     {line.label}
                     {line.sku && <small>{line.sku}</small>}
                   </th>
-                  <td className={styles.number}>{money(line.saleCents)}</td>
+                  <td className={styles.number}>
+                    {money(line.saleCents)}
+                    {!!line.discountCents && <small>Descuento de {money(line.discountCents)}</small>}
+                  </td>
                   <td className={styles.number}>
                     {costs.length
                       ? costs.map(([label, field]) => (
@@ -202,12 +209,14 @@ function LineRules({ lines }: { lines: InvoiceLineRule[] }) {
                         ))
                       : money(0)}
                   </td>
-                  <td className={styles.number}>{rateFormat.format(line.taxBps / 10000)}</td>
-                  <td className={styles.number}>{rateFormat.format(line.marketingBps / 10000)}</td>
-                  <td className={styles.number}>{rateFormat.format(line.profitBps / 10000)}</td>
-                  <td className={styles.number}>
-                    {line.operationsBps == null ? 'Remanente' : rateFormat.format(line.operationsBps / 10000)}
-                  </td>
+                  {(['tax', 'marketing', 'profit', 'operations'] as const).map(key => {
+                    const weight = line[`${key}Bps` as const];
+                    const label = weight == null ? 'Remanente' : rateFormat.format(weight / 10000);
+                    return <td key={key} className={styles.number}>
+                      {line.adjusted ? <>{money(line.adjusted[key])}
+                        <small>{key === 'tax' ? label : 'Base · ' + label}</small></> : label}
+                    </td>;
+                  })}
                 </tr>
               );
             })}
@@ -325,7 +334,7 @@ function InvoiceDetails({
                 {row.receipts.map((receipt) => (
                   <tr key={receipt.id}>
                     <td>{receipt.date}</td>
-                    <td>{receipt.id}</td>
+                    <td>{receipt.number || receipt.id}</td>
                     <td>{methodLabel[receipt.method] || receipt.method}</td>
                     <td>
                       {receipt.status === 'voided'
@@ -527,6 +536,23 @@ function DistributionWorkspace() {
               <p className={styles.error}>Los apartados superan el efectivo asignado. Hay un déficit en operaciones.</p>
             )}
           </div>
+          {report.totals.priorAdvances.total > 0 && (
+            <details className={styles.distributionInvoice}>
+              <summary>Anticipos de períodos anteriores por conciliar · {money(report.totals.priorAdvances.total)}</summary>
+              <div className={styles.distributionBody}>
+                <p>Estas facturas se emitieron en el período. Sus anticipos ya se contaron en Cash al recibirlos.
+                  Revisa el reparto y descuenta los importes que ya apartaste, incluida la reposición por despacho.</p>
+                <table className={styles.table}>
+                  <thead><tr><th>Destino</th><th className={styles.number}>Anticipo aplicado</th></tr></thead>
+                  <tbody>{destinationKeys.map(key => (
+                    <tr key={key}><th scope="row">{destinations[key]}</th>
+                      <td className={styles.number}>{money(report.totals.priorAdvances.byDestination[key])}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </details>
+          )}
           <details className={styles.distributionInvoice} onToggle={(e) => setShowAudit(e.currentTarget.open)}>
             <summary>Detalle interno y conciliación</summary>
             {showAudit && <div className={styles.distributionBody}>
@@ -549,7 +575,7 @@ function DistributionWorkspace() {
                         {report.unapplied.map((r) => (
                           <tr key={r.id}>
                             <td>{r.date}</td>
-                            <td>{r.id}</td>
+                            <td>{r.number || r.id}</td>
                             <td>{r.reason}</td>
                             <td className={styles.number}>{money(r.amountCents)}</td>
                           </tr>

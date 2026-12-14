@@ -5,6 +5,8 @@ const {
 } = require('./appointmentCharges');
 const { createCommercialSalesAuthority } = require('./commercialSalesAuthority');
 const { createHash } = require('node:crypto');
+const { isMeterUnit, isPieceUnit } = require('./inventoryUnits');
+const { countRolls } = require('./inventoryRolls');
 
 const governedServicePresets = new Set(['standard_service', 'deep_cleaning', 'standard_installation']);
 const conflict = (code, message) => { throw Object.assign(new Error(message), { code, status: 409 }); };
@@ -127,7 +129,7 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
   const lineId = identifier(input.lineId, 'línea');
   const line = invoice.lines?.find(item => item.id === lineId);
   if (!line || line.kind !== 'product') conflict('product_line_required', 'Selecciona una línea de producto físico.');
-  verifiedQuantity(line.quantity, ['material','consumable'].includes(line.inventoryUse) ? 'material' : 'product');
+  verifiedQuantity(line.quantity, ['material','consumable'].includes(line.inventoryUse) && !isPieceUnit(line.inventoryUnit) ? 'material' : 'product');
   const productId = identifier(line.catalogItemId, 'producto');
   const operation = input.operation;
   if (!['reserve', 'release', 'deliver'].includes(operation)) conflict('unknown_operation', 'Movimiento de inventario inválido.');
@@ -140,6 +142,9 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
   }
   const version = previous?.version || 0;
   if (input.expectedStockVersion !== version) conflict('stock_version', 'El movimiento cambió. Actualiza la línea y confirma de nuevo.');
+  const rollId = operation === 'reserve' ? (input.rollId ? identifier(input.rollId, 'rollo') : '') : previous?.rollId || '';
+  if (operation !== 'reserve' && input.rollId && input.rollId !== rollId)
+    conflict('roll_mismatch', 'Confirma la entrega del mismo rollo reservado.');
   const sales = createCommercialSalesAuthority({
     db, transaction: tx, clock: () => new Date(now), serverTimestamp: () => new Date(now),
   });
@@ -154,12 +159,13 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
     const identity = createHash('sha256').update(JSON.stringify([invoice.id, lineId, version])).digest('hex');
     result = await sales.createReservation({
       productId, quantity: line.quantity, sourceLocationId: locationId, customerId: invoice.customerId,
+      ...(rollId ? {rollId} : {}),
       idempotencyKey: 'invoice-stock-' + identity, actor: performer,
     });
   } else {
     if (previous?.status !== 'reserved') conflict('stock_not_reserved', 'Primero reserva las unidades de esta línea.');
     const reservation = await sales.getReservation(previous.reservationId);
-    if (reservation.customerId !== invoice.customerId || reservation.productId !== productId ||
+    if (reservation.customerId !== invoice.customerId || reservation.productId !== productId || (reservation.rollId || '') !== rollId ||
         reservation.quantity !== line.quantity || reservation.sourceLocationId !== previous.locationId || reservation.status !== 'active') {
       conflict('stock_reservation_changed', 'La reserva original cambió. Revisa los movimientos físicos.');
     }
@@ -173,8 +179,10 @@ async function processInvoiceStock({ db, tx, invoice, input, actor, now }) {
     }
   }
   if (!result.movement?.id) conflict('movement_reconciliation', 'La reserva requiere conciliación con sus movimientos de inventario.');
+  if ((result.movement.rollId || '') !== rollId) conflict('roll_mismatch', 'Revisa la identificación del rollo.');
   const stock = {
     invoiceId: invoice.id, lineId, customerId: invoice.customerId, productId, quantity: line.quantity,
+    ...(rollId ? { rollId, rollRemaining:result.movement.rollRemaining } : {}),
     locationId, version: version + 1, recipient, reason,
     status: { reserve: 'reserved', release: 'released', deliver: 'delivered' }[operation],
     reservationId: result.reservationId, movementId: result.movement.id, updatedAt: now, updatedBy: performer.id,
@@ -219,7 +227,9 @@ function validatePurchaseBalances(record) {
 }
 
 function stockQuantityKind(record) {
-  return record.kind === 'material' || ['material','consumable'].includes(record.catalog.inventoryUse) ? 'material' : 'product';
+  const unit = record.kind === 'product' ? record.catalog.inventoryUnit : record.catalog.unit;
+  return isPieceUnit(unit) || (record.kind === 'product' && !['material','consumable'].includes(record.catalog.inventoryUse))
+    ? 'product' : 'material';
 }
 
 // A bill can arrive in several shipments. Keep cumulative units per bill line and
@@ -269,8 +279,32 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   const millis = Math.round(before.onHand * 1000) + Math.round(quantity * 1000);
   const after = verifiedQuantity(millis / 1000, kind);
   const balances = { ...record.balances, [locationId]: { ...before, onHand: after } };
-  const stockReceipt = { lineId, itemId, itemKind, quantity, locationId, movementId, receivedAt: now, receivedBy: actor.uid };
-  const summaries = purchase ? [...receipts.filter(row => row.lineId !== lineId), { ...stockReceipt, quantity:totalReceived }] : [...receipts, stockReceipt];
+  let rollPatch = {}, rollInfo = {};
+  if (purchase && Object.hasOwn(purchase, 'rollLength')) {
+    const {rollLength, rollCount, rollLandedCostCents} = purchase;
+    const count = quantity / rollLength;
+    if (itemKind !== 'product' || purchase.use !== 'material' || !isMeterUnit(record.catalog.inventoryUnit) ||
+        !isMeterUnit(purchase.unit) || !Number.isSafeInteger(rollLength) || rollLength <= 0 ||
+        !Number.isSafeInteger(count) || count < 1 || count > 1000 || !Number.isSafeInteger(totalReceived / rollLength) ||
+        !Number.isSafeInteger(rollCount) || purchase.quantity !== rollCount * rollLength ||
+        !Number.isSafeInteger(rollLandedCostCents) || rollLandedCostCents <= 0 ||
+        purchase.landedTotalCents !== rollCount * rollLandedCostCents) {
+      conflict('roll_receipt', 'Recibe rollos enteros de la longitud indicada en la compra y verifica el costo.');
+    }
+    rollPatch = countRolls({ stock:record.stock, locationId, onHand:after, catalog:record.catalog,
+      requestId:movementId, rollCounts:Array(count).fill(rollLength) });
+    const rollIds = rollPatch.rolls.slice(-count).map(roll => roll.id);
+    rollInfo = { rollIds, rollLength, rollCount:count };
+    // Keep purchase prices private. All rolls from this receipt share one immutable cost basis.
+    const batch = rollIds[0].split('-').slice(0,2).join('-');
+    const basis = db.collection('commercialWorkspaces/DEMAC/stockTransferValues').doc('roll-' + batch);
+    if ((await tx.get(basis)).exists) conflict('roll_receipt', 'La recepción de este lote ya existe.');
+    tx.create(basis, {itemId, rollLength, rollLandedCostCents, movementId, expenseId, lineId, count});
+  }
+  const stockReceipt = { lineId, itemId, itemKind, quantity, locationId, movementId, receivedAt: now, receivedBy: actor.uid, ...rollInfo };
+  const summaries = purchase ? [...receipts.filter(row => row.lineId !== lineId),
+    { lineId, itemId, itemKind, locationId, movementId, receivedAt:now, receivedBy:actor.uid, quantity:totalReceived,
+      ...(rollInfo.rollLength ? { rollLength:rollInfo.rollLength, rollCount:totalReceived / rollInfo.rollLength } : {}) }] : [...receipts, stockReceipt];
   const next = { ...expense, version: expense.version + 1, updatedAt: now, updatedBy: actor.uid, stockReceipts:summaries };
   if (purchase) {
     const complete = expense.lines.every(row => summaries.find(entry => entry.lineId === row.lineId)?.quantity === row.purchase.quantity);
@@ -282,9 +316,9 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
     tx.set(cost.ref, cost.value);
   }
   const expenseRef = db.collection('commercialWorkspaces').doc('DEMAC').collection('expenses').doc(expenseId);
-  inventory.writeStockRecord(tx, record, balances, actor, now);
+  inventory.writeStockRecord(tx, record, balances, actor, now, rollPatch);
   tx.set(movementRef, { id: movementId, version: 1, itemId, itemKind, itemName: record.catalog.name || itemId,
-    type: 'supplier_purchase_receipt', quantity, destinationLocationId: locationId, destinationLocationName: location.name,
+    type: 'supplier_purchase_receipt', quantity, ...rollInfo, destinationLocationId: locationId, destinationLocationName: location.name,
     previousOnHand: before.onHand, resultingOnHand: after, expenseId, expenseLineId: lineId,
     occurredAt: now, performedById: actor.uid, performedByName: actor.name || actor.uid, reason: 'Recepción confirmada de compra' });
   tx.set(expenseRef, next);

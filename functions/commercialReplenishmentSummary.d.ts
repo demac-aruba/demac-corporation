@@ -4,9 +4,13 @@ export type Balance = { physicalCents:number; cashCents:number; transferredCents
 export type Position = { bucket:Bucket; itemKind:'product'|'material'; itemId:string; physicalCents:number; cashCents:number; invoiceId?:string;lineId?:string;deliveryId?:string };
 export type Opening = { date:string; buckets:Record<Bucket,Balance>; positions?:Position[]; reason:string; version:number };
 export type Entry = { key:string; kind:'physical'|'cash'|'bank'; bucket:Bucket; amountCents:number; periodCents:number;
+  type?:string; sourceLocationId?:string; destinationLocationId?:string;
   itemId?:string; itemKind?:string; date?:string; movementId?:string; saleId?:string; invoiceId?:string; lineId?:string;
   transferId?:string; workOrderId?:string; deliveryId?:string; description?:string; fromCashCents?:number|null; matchedPhysicalCents?:number|null };
-export type Warning = {id:string;bucket:Bucket|null;reason:string};
+export type Warning = {id:string;bucket:Bucket|null;reason:string;date?:string;itemKind?:string};
+export type Dispatches = { rows:Entry[]; vanCents:number|null; directCents:number|null; returnCents:number|null; netCents:number|null };
+export function lastCompletedStockWeek(reference?:Date):{from:string;to:string};
+export function internalDispatches(entries:Entry[],warnings:Warning[],from:string,to:string):Dispatches;
 export type Transfer = {id:string;bucket:Bucket;reference:string;bankDate:string;coverageDate:string;status:'confirmed'|'void';
   amountCents:number;fromCashCents?:number|null;version:number;reason:string};
 export type Fund = Balance & {bucket:Bucket;periodPhysicalCents:number;periodCashCents:number;periodTransferredCents:number;

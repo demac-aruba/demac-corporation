@@ -1,6 +1,7 @@
 'use strict';
 
 const { FieldPath, Timestamp } = require('firebase-admin/firestore');
+const { advanceResolver } = require('./commercialAdvanceLink');
 
 const SOURCES = ['documents', 'expenses', 'payments'];
 const DAY = 86_400_000;
@@ -90,7 +91,7 @@ function documentRows(source, id, rec) {
   return rows;
 }
 
-async function receiptRows(reader, root, docs) {
+async function receiptRows(reader, root, docs, cutoff) {
   const relevant = docs.filter(doc => ['demac-commercial','appointment-operational'].includes(doc.data().source));
   const claims = new Map();
   for (const doc of relevant) {
@@ -106,20 +107,29 @@ async function receiptRows(reader, root, docs) {
       if (claim.exists) invoiceNumbers.set(claim.id, claim.data().invoiceId);
     }
   }
-  return relevant.flatMap(doc => {
+  const resolveAdvance = advanceResolver(reader, root);
+  const rows = await Promise.all(relevant.map(async doc => {
     const r = doc.data();
     if (r.status === 'voided') return [];
     const ms = Date.parse(r.receivedAt);
     const date = Number.isFinite(ms) ? new Date(ms - 4 * 3600_000).toISOString().slice(0,10) : '';
     requireRecord(r.status === 'recorded' && r.currency === 'AWG' && Number.isSafeInteger(r.amountCents) &&
       r.amountCents > 0 && date && (!r.receivedDate || r.receivedDate === date));
-    const number = r.source === 'demac-commercial' ? r.invoiceId : invoiceNumbers.get(r.appointmentId);
+    const native = r.source === 'demac-commercial';
+    const advance = native && Object.hasOwn(r, 'estimateId');
+    const invoice = advance && await resolveAdvance(r);
+    if (native && !advance) requireRecord(typeof r.invoiceId === 'string' && r.invoiceId.length > 0);
+    const number = advance ? (invoice && (!cutoff || invoice.date <= cutoff) ? invoice.id : r.estimateId)
+      : native ? r.invoiceId : invoiceNumbers.get(r.appointmentId);
+    const description = advance ? 'Anticipo de ' + r.estimateId :
+      number ? 'Cobro registrado' : 'Cobro de cita pendiente de vincular a factura';
     return [{ kind: 'receipt', date, documentId: doc.id, number: number || '', accountId: '', accountCode: '',
-      accountName: '', accountPath: '', accountHierarchy: [], description: number ? 'Cobro registrado' : 'Cobro de cita pendiente de vincular a factura',
+      accountName: '', accountPath: '', accountHierarchy: [], description: r.number ? description + ' · ' + r.number : description,
       amountCents: r.amountCents, party: r.customerName || r.customerId || '', itemKind: '', quantity: null,
       sku: '', catalogItemId: '', reference: r.reference || '', method: r.method, lineId: doc.id,
       currency: 'AWG', appointmentId: r.appointmentId || '' }];
-  });
+  }));
+  return rows.flat();
 }
 
 async function readAccountantReport({ db, root, data }) {
@@ -138,7 +148,7 @@ async function readAccountantReport({ db, root, data }) {
       const snap = await reader.get(query.limit(limit + 1));
       const docs = snap.docs.slice(0, limit);
       const snapshotTime = readTime || snap.readTime;
-      const rows = cash ? await receiptRows(reader, root, docs) :
+      const rows = cash ? await receiptRows(reader, root, docs, data.to) :
         docs.flatMap(doc => documentRows(source, doc.id, doc.data()));
       const last = docs.at(-1);
       const nextCursor = snap.size > limit ? encodeCursor(data, stage, snapshotTime, [last.data()[dateField], last.id])

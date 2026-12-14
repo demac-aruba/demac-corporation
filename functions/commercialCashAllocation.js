@@ -39,6 +39,11 @@ function normalizeSnapshot(lines) {
   const copies = lines.map(line => {
     if (!line || typeof line !== 'object') fail('allocation_policy', 'Falta una línea del plan.');
     const copy = { saleCents: unsigned(line.saleCents, 'allocation_policy') };
+    if (Object.hasOwn(line, 'discountCents')) {
+      copy.discountCents = unsigned(line.discountCents, 'allocation_policy');
+      if (!copy.discountCents || !Number.isSafeInteger(copy.saleCents + copy.discountCents))
+        fail('allocation_policy', 'El descuento de la línea requiere revisión.');
+    }
     if (line.lineId !== undefined) {
       if (typeof line.lineId !== 'string' || !line.lineId.trim() || line.lineId.length > 180 || ids.has(line.lineId)) {
         fail('allocation_policy', 'Las líneas del plan deben tener identificadores distintos.');
@@ -59,7 +64,8 @@ function normalizeSnapshot(lines) {
     gross += BigInt(copy.saleCents);
     return Object.freeze(copy);
   });
-  const version = copies.some(line => Object.hasOwn(line, 'operationsBps')) ? 2 : 1;
+  const version = copies.some(line => line.discountCents) ? 3 :
+    copies.some(line => Object.hasOwn(line, 'operationsBps')) ? 2 : 1;
   return Object.freeze({ version, totalCents: safeNumber(gross, 'allocation_policy'), lines: Object.freeze(copies) });
 }
 
@@ -69,12 +75,72 @@ function buildAllocationSnapshot(lines) {
   return plan;
 }
 
+function rateTotal(lines, field) {
+  return roundedRatio(lines.reduce((sum, line) => sum + BigInt(line.saleCents) * BigInt(line[field]), 0n), 10000n);
+}
+
+function replacement(line) {
+  return Object.values(COST_FIELDS).reduce((sum, key) => sum + BigInt(line[key]), 0n);
+}
+
+// Discounted prices preserve replacement in cents and reserve tax on the net sale.
+// The original item terms are weights, never invoice-wide percentages. Keep the
+// invoice tax rounded once. Use largest remainders for the discounted lines so
+// rounding a mixed sale does not push the regular lines below their own reserves.
+function discountedLineAmounts(lines) {
+  const funds = new Map();
+  if (!lines.some(line => line.discountCents)) return funds;
+  const regular = lines.filter(line => !line.discountCents);
+  let taxCents = rateTotal(lines, 'taxBps') - rateTotal(regular, 'taxBps');
+  const rows = lines.filter(line => line.discountCents).map(line => {
+    const cost = replacement(line);
+    const net = BigInt(line.saleCents);
+    const levy = net * BigInt(line.taxBps);
+    const floor = levy / 10000n;
+    taxCents -= floor;
+    if (net - cost < roundedRatio(levy, 10000n))
+      fail('allocation_policy', 'El descuento deja la línea sin cobertura de reposición e impuestos.');
+    return { line, cost, floor, free: net - cost - floor, remainder: levy % 10000n };
+  });
+  rows.sort((a, b) => Number(b.remainder - a.remainder));
+  for (const { line, cost, floor, free, remainder } of rows) {
+    const extra = taxCents && remainder && free ? 1n : 0n;
+    taxCents -= extra;
+    const available = free - extra;
+    const gross = BigInt(line.saleCents) + BigInt(line.discountCents);
+    const profit = gross * BigInt(line.profitBps);
+    const marketing = gross * BigInt(line.marketingBps);
+    // Without an explicit target the weight is the original operating remainder.
+    // A shortfall at list price must never become a negative allocation weight.
+    const operating = line.operationsBps == null
+      ? gross * BigInt(10000 - line.taxBps) - profit - marketing - cost * 10000n
+      : gross * BigInt(line.operationsBps);
+    const split = profit || marketing
+      ? apportion(available, { profit, marketing, operations: operating > 0n ? operating : 0n },
+        ['profit', 'marketing', 'operations'])
+      : { profit: 0, marketing: 0, operations: Number(available) };
+    funds.set(line.lineId ?? line, { tax: Number(floor + extra), ...split });
+  }
+  if (taxCents) {
+    // The final mixed-sale rounding cent can fall on a regular line only if
+    // it is funded. A shortfall cannot be hidden in another item's reserve.
+    const available = regular.reduce((sum, line) => sum + BigInt(line.saleCents) - replacement(line), 0n)
+      - rateTotal(regular, 'taxBps') - rateTotal(regular, 'profitBps') - rateTotal(regular, 'marketingBps');
+    if (taxCents > 1n || available < taxCents)
+      fail('allocation_policy', 'El descuento deja un faltante al redondear el impuesto.');
+  }
+  return funds;
+}
+
 function plannedBuckets(plan) {
   const buckets = {};
+  const discounted = [...discountedLineAmounts(plan.lines).values()];
+  const regular = plan.lines.filter(line => !line.discountCents);
   for (const [key, field] of Object.entries(RATE_FIELDS)) {
     // Round each destination after combining its sales bases. Tiny invoice lines cannot multiply rounding.
-    const weightedSales = plan.lines.reduce((sum, line) => sum + BigInt(line.saleCents) * BigInt(line[field]), 0n);
-    buckets[key] = safeNumber(roundedRatio(weightedSales, 10000n), 'allocation_policy');
+    const total = key === 'tax' ? rateTotal(plan.lines, field) :
+      rateTotal(regular, field) + discounted.reduce((sum, line) => sum + BigInt(line[key]), 0n);
+    buckets[key] = safeNumber(total, 'allocation_policy');
   }
   for (const [key, field] of Object.entries(COST_FIELDS)) {
     const cost = plan.lines.reduce((sum, line) => sum + BigInt(line[field]), 0n);
@@ -111,7 +177,22 @@ function apportion(cash, weights, keys) {
   return paid;
 }
 
-function allocatedThrough(gross, planned, cash) {
+function allocatedThrough(gross, planned, cash, version) {
+  if (version === 3 && planned.operations >= 0) {
+    // Split the cumulative receipt, never the individual payment. Each split gives a
+    // new cent to exactly one branch. Protect fixed amounts from the highest-averages
+    // rounding bias of a single split over all seven destinations.
+    const portion = (received, amount, total) => total === 0 ? 0 :
+      safeNumber(roundedRatio(BigInt(received) * BigInt(amount), BigInt(total)), 'allocation_policy');
+    const tax = portion(cash, planned.tax, gross);
+    const stock = planned.equipment + planned.materials + planned.consumables;
+    const recovery = portion(cash - tax, stock, gross - planned.tax);
+    return {
+      tax,
+      ...apportion(recovery, planned, ['equipment', 'materials', 'consumables']),
+      ...apportion(cash - tax - recovery, planned, ['profit', 'marketing', 'operations']),
+    };
+  }
   if (planned.operations >= 0) return apportion(cash, planned, BUCKETS);
   // An underpriced sale can have greater reserve requirements than the cash received. Keep
   // the real shortfall explicit in operations, including when only part of the invoice is paid.
@@ -128,8 +209,8 @@ function amounts(plan, before, through, issuedInPeriod) {
 // Operations is one signed cash destination. Its target and variance explain that
 // destination rather than adding two more instructions for the administrator.
 function operationsBreakdown(plan, actual, coveredBefore, coveredThrough, issuedInPeriod) {
-  if (plan.version === 1) return null;
   const explicit = plan.lines.filter(line => Object.hasOwn(line, 'operationsBps'));
+  if (!explicit.length) return null;
   const weighted = explicit.reduce((sum, line) => sum + BigInt(line.saleCents) * BigInt(line.operationsBps), 0n);
   const target = safeNumber(roundedRatio(weighted, 10000n), 'allocation_policy');
   const variance = safeNumber(BigInt(actual.plannedCents) - BigInt(target), 'allocation_policy');
@@ -200,7 +281,7 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
     buckets: null, operationsBreakdown: null, status: 'missing_policy', policyIssue: null,
   };
   if (!snapshot) return { ...result, policyIssue: 'missing' };
-  if (![1, 2].includes(snapshot.version)) return { ...result, policyIssue: 'unsupported_version' };
+  if (![1, 2, 3].includes(snapshot.version)) return { ...result, policyIssue: 'unsupported_version' };
   if (snapshot.totalCents !== totalCents) return { ...result, policyIssue: 'total_mismatch' };
   let plan, planned;
   try {
@@ -212,8 +293,8 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
     if (err.code !== 'allocation_policy') throw err;
     return { ...result, policyIssue: 'invalid' };
   }
-  const before = allocatedThrough(totalCents, planned, coveredBefore);
-  const through = allocatedThrough(totalCents, planned, coveredThrough);
+  const before = allocatedThrough(totalCents, planned, coveredBefore, plan.version);
+  const through = allocatedThrough(totalCents, planned, coveredThrough, plan.version);
   const buckets = {};
   for (const key of BUCKETS) {
     buckets[key] = amounts(planned[key], before[key], through[key], issuedInPeriod);
@@ -223,4 +304,4 @@ function invoiceCashAllocation({ invoiceDate, totalCents, snapshot, receipts, fr
     unallocatedCashInPeriodCents: cash.cashInPeriodCents - coveredInPeriod };
 }
 
-module.exports = { buildAllocationSnapshot, invoiceCashAllocation, apportion };
+module.exports = { buildAllocationSnapshot, discountedLineAmounts, invoiceCashAllocation, apportion };

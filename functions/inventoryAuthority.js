@@ -1,3 +1,5 @@
+const { transferRolls, countRolls } = require("./inventoryRolls");
+const { isMeterUnit, isPieceUnit } = require("./inventoryUnits");
 const { planPhysicalValuation, planCountCoverage, writeValuations, validPhysicalQuantity } = require("./inventoryReplenishmentValuation");
 const { canonicalMoney } = require('./servicePricingAuthority');
 const crypto = require("node:crypto");
@@ -70,7 +72,47 @@ function inventoryUse(record) {
 }
 function quantityKind(record) {
   const use = inventoryUse(record);
-  return record.kind === "product" && use !== "material" && use !== "consumable" ? "product" : "material";
+  const unit = record.kind === "product" ? record.catalog.inventoryUnit : record.catalog.unit;
+  return isPieceUnit(unit) || (record.kind === "product" && use !== "material" && use !== "consumable") ? "product" : "material";
+}
+
+function requestedRollId(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value || value.length > 180 || cleanText(value, 180) !== value || value.includes("/"))
+    throw new InventoryAuthorityError("invalid_request", "Selecciona un rollo válido.");
+  return value;
+}
+
+function rollMutation(record, operation, input) {
+  if (!input.rollId && input.rollCounts === undefined && record.stock.rolls === undefined) return {};
+  if (record.kind !== "product" || inventoryUse(record) !== "material" || !isMeterUnit(record.catalog.inventoryUnit))
+    throw new InventoryAuthorityError("invalid_request", "Los rollos requieren un material de venta medido en metros.");
+  try {
+    const stock = record.stock.balances ? record.stock : { ...record.stock, balances: record.balances };
+    return operation === "count"
+      ? countRolls({ ...input, stock, catalog: record.catalog })
+      : transferRolls({ ...input, stock, operation });
+  } catch (error) {
+    if (error.status === 409) throw new InventoryAuthorityError(error.code, error.message);
+    throw error;
+  }
+}
+
+function verifyCountRetry(event, data, actor) {
+  if (!event.rollCounts && data.rollCounts === undefined) return;
+  if (event.performedById !== actor.uid || event.itemId !== data.itemId || event.itemKind !== data.itemKind ||
+      event.locationId !== data.locationId || event.resultingOnHand !== Number(data.onHand) ||
+      (event.resultingMinimum !== undefined && (event.resultingMinimum !== Number(data.minimum) || event.resultingTarget !== Number(data.target))) ||
+      JSON.stringify(event.rollCounts) !== JSON.stringify(data.rollCounts))
+    throw new InventoryAuthorityError("idempotency_conflict", "Este conteo ya se confirmó con otros datos de rollos.");
+}
+
+// Project only physical identity and availability, never supplier or costing details.
+function snapshotRolls(stock) {
+  if (!Array.isArray(stock?.rolls)) return {};
+  return { rolls: stock.rolls.map(({ id, locationId, capacity, remaining, reservationId, reservedQuantity }) => ({
+    id, locationId, capacity, remaining, ...(reservationId ? { reservationId, reservedQuantity } : {}),
+  })) };
 }
 function deterministicId(prefix, value) {
   return `${prefix}-${crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 24)}`;
@@ -194,7 +236,7 @@ function snapshotItems(snapshot) {
 function productIsCanonicalProduct(product) {
   return cleanText(product?.itemType, 40) === "Producto";
 }
-function normalizedTransferLines(lines) {
+function normalizedTransferLines(lines, fractionalLineIds) {
   if (!Array.isArray(lines) || !lines.length) throw new InventoryAuthorityError("invalid_request", "A transfer requires at least one inventory line.", { field: "lines" });
   const merged = new Map();
   for (const raw of lines) {
@@ -203,11 +245,32 @@ function normalizedTransferLines(lines) {
     const quantity = quantityForKind(raw?.quantity ?? raw?.requestedQuantity, "material", { positive: true, field: "lines.quantity" });
     if (!quantity) throw new InventoryAuthorityError("invalid_request", "Every transfer quantity must be greater than zero.", { itemId });
     const lineId = `${itemKind}:${itemId}`;
+    // Preserve fractional inputs even when duplicates add up to a whole piece.
+    if (!Number.isInteger(quantity)) fractionalLineIds?.add(lineId);
     const current = merged.get(lineId);
-    merged.set(lineId, { lineId, itemKind, itemId, requestedQuantity: roundQuantity(quantity + (current?.requestedQuantity || 0)) });
+    const rollId = requestedRollId(raw.rollId);
+    if (current && (current.rollId || rollId))
+      throw new InventoryAuthorityError("invalid_request", "Confirma un solo rollo de cada artículo por despacho.");
+    merged.set(lineId, { lineId, itemKind, itemId, ...(rollId ? { rollId } : {}),
+      requestedQuantity: roundQuantity(quantity + (current?.requestedQuantity || 0)) });
   }
   if (merged.size > 100) throw new InventoryAuthorityError("invalid_request", "A transfer supports up to 100 different items.");
   return [...merged.values()];
+}
+// The transfer owns roll identity from reservation through delivery. A stale scanner
+// must not pick another roll or shorten a roll by sending a discrepancy quantity.
+function verifyRollLeg(transfer, lines, field) {
+  if (!Array.isArray(lines) || !lines.length) return;
+  if (!transfer.lines.some(l => l.rollId) && !lines.some(l => l?.rollId)) return;
+  const expected = new Map(transfer.lines.map(l => [l.lineId, l]));
+  for (const line of lines) {
+    const id = cleanText(line?.lineId || `${line?.itemKind || ""}:${line?.itemId || ""}`, 400);
+    const stored = expected.get(id);
+    if (!stored || (line.rollId !== undefined && requestedRollId(line.rollId) !== stored.rollId) ||
+        (stored.rollId && Number(line[field] ?? line.quantity) !== stored.requestedQuantity))
+      throw new InventoryAuthorityError("invalid_request", "Confirma el rollo seleccionado con todos sus metros.");
+    expected.delete(id);
+  }
 }
 function suppliedQuantityMap(lines, field) {
   const result = new Map();
@@ -244,6 +307,7 @@ function normalizedStockItems(products, stocks, materials) {
     id: product.id, itemKind: "product", name: cleanText(product.name, 240) || product.id,
     sku: cleanText(product.sku, 120), category: cleanText(product.category, 160) || "Product",
     inventoryUse: product.inventoryUse || "equipment", unit: cleanText(product.inventoryUnit, 80) || "unit", sellable: true, price: canonicalMoney(product.basePrice),
+    ...snapshotRolls(stockByProduct.get(product.id)),
     active: product.active !== false, balances: productBalanceMap(stockByProduct.get(product.id) || {}, product.inventoryUse),
   }));
   const materialItems = materials.map((item) => ({
@@ -297,11 +361,13 @@ function stockRecordAccess(db) {
     }
     return records;
   }
-  function writeStockRecord(transaction, record, balances, actor, now) {
+  function writeStockRecord(transaction, record, balances, actor, now, rollPatch = {}) {
     if (record.kind === "product") {
       const totals = balanceMapTotals(balances);
       transaction.set(record.ref, {
         productId: record.itemId, inventoryUse: inventoryUse(record), version: 2, active: record.stock.active !== false, balances,
+        ...(rollPatch.rolls !== undefined ? { rolls: rollPatch.rolls } : {}),
+        ...(rollPatch.inTransitRollCount !== undefined ? { inTransitRollCount: rollPatch.inTransitRollCount } : {}),
         onHand: totals.onHand, reserved: totals.reserved,
         verifiedAt: now, verifiedById: actor.uid, updatedAt: now, updatedById: actor.uid,
       }, { merge: true });
@@ -346,6 +412,9 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       itemName: cleanText(args.itemName, 240), quantity: nonNegativeQuantity(args.quantity), type: args.type,
       sourceLocationId: cleanText(args.sourceLocationId, 160), destinationLocationId: cleanText(args.destinationLocationId, 160),
       transferId: cleanText(args.transferId, 180), workOrderId: cleanText(args.workOrderId, 180),
+      ...(args.rollId ? { rollId: args.rollId, rollCapacity: args.rollCapacity } : {}),
+      ...(args.rollRemaining !== undefined ? { rollRemaining: args.rollRemaining } : {}),
+      ...(args.rollCounts ? { rollCounts: args.rollCounts, locationId: args.locationId } : {}),
       ...(Number.isFinite(args.previousOnHand) ? { previousOnHand: args.previousOnHand } : {}),
       ...(Number.isFinite(args.resultingOnHand) ? { resultingOnHand: args.resultingOnHand } : {}),
       reason: cleanText(args.reason, 800), occurredAt: args.now,
@@ -398,7 +467,11 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
     let result;
     await db.runTransaction(async (transaction) => {
       const eventSnapshot = await transaction.get(movementRef(eventId));
-      if (eventSnapshot.exists) { result = { replayed: true, movement: { id: eventSnapshot.id, ...eventSnapshot.data() } }; return; }
+      if (eventSnapshot.exists) {
+        verifyCountRetry(eventSnapshot.data(), data, actor);
+        result = { replayed: true, movement: { id: eventSnapshot.id, ...eventSnapshot.data() } };
+        return;
+      }
       const [record] = await readStockRecords(transaction, [{ itemKind, itemId }]);
       quantityForKind(onHand, quantityKind(record), { field: "onHand" });
       const balances = { ...record.balances };
@@ -407,10 +480,11 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       if (onHand < before.reserved) throw new InventoryAuthorityError("stock_reserved", "The physical count cannot be lower than stock already reserved for active transfers.", { locationId, reserved: before.reserved, onHand });
       balances[locationId] = { ...before, onHand };
       const now = new Date().toISOString();
-      const valuation = await planCountCoverage({ db, tx: transaction, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
+      const rollPatch = rollMutation(record, "count", { locationId, onHand, rollCounts: data.rollCounts, requestId: eventId });
+      const valuation = await planCountCoverage({ db, tx: transaction, stock: record.stock, rollPatch, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
       writeValuations(transaction, valuation);
-      writeStockRecord(transaction, record, balances, actor, now);
-      const event = movement({ id: eventId, itemKind, itemId, itemName: record.catalog.name, quantity: Math.abs(onHand - before.onHand), type: "stock_count_adjustment", sourceLocationId: onHand < before.onHand ? locationId : "", destinationLocationId: onHand > before.onHand ? locationId : "", previousOnHand: before.onHand, resultingOnHand: onHand, reason: cleanText(data.reason, 800) || "Physical inventory count", now, actor });
+      writeStockRecord(transaction, record, balances, actor, now, rollPatch);
+      const event = movement({ id: eventId, itemKind, itemId, rollCounts: data.rollCounts, locationId, itemName: record.catalog.name, quantity: Math.abs(onHand - before.onHand), type: "stock_count_adjustment", sourceLocationId: onHand < before.onHand ? locationId : "", destinationLocationId: onHand > before.onHand ? locationId : "", previousOnHand: before.onHand, resultingOnHand: onHand, reason: cleanText(data.reason, 800) || "Physical inventory count", now, actor });
       createMovement(transaction, event);
       result = { replayed: false, movement: event, before, after: balances[locationId] };
     });
@@ -455,6 +529,7 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
     await db.runTransaction(async (transaction) => {
       const eventSnapshot = await transaction.get(movementRef(eventId));
       if (eventSnapshot.exists) {
+        verifyCountRetry(eventSnapshot.data(), data, actor);
         result = { replayed: true, movement: { id: eventSnapshot.id, ...eventSnapshot.data() } };
         return;
       }
@@ -469,9 +544,10 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       const after = { ...before, onHand, minimum, target };
       balances[locationId] = after;
       const now = new Date().toISOString();
-      const valuation = await planCountCoverage({ db, tx: transaction, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
+      const rollPatch = rollMutation(record, "count", { locationId, onHand, rollCounts: data.rollCounts, requestId: eventId });
+      const valuation = await planCountCoverage({ db, tx: transaction, stock: record.stock, rollPatch, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
       writeValuations(transaction, valuation);
-      writeStockRecord(transaction, record, balances, actor, now);
+      writeStockRecord(transaction, record, balances, actor, now, rollPatch);
       const event = {
         ...movement({
           id: eventId,
@@ -480,6 +556,8 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
           itemName: record.catalog.name,
           quantity: Math.abs(onHand - before.onHand),
           type: "stock_count_adjustment",
+          rollCounts: data.rollCounts,
+          locationId,
           sourceLocationId: onHand < before.onHand ? locationId : "",
           destinationLocationId: onHand > before.onHand ? locationId : "",
           previousOnHand: before.onHand,
@@ -544,26 +622,44 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
     const locations = await inventoryLocations(db);
     const source = await assertLocation(sourceLocationId, locations, "sourceLocationId");
     const destination = await assertLocation(destinationLocationId, locations, "destinationLocationId");
-    const lines = normalizedTransferLines(data.lines);
+    const fractionalLineIds = new Set();
+    const lines = normalizedTransferLines(data.lines, fractionalLineIds);
     const transferId = deterministicId("IT", stable);
     const transferRef = db.collection("inventoryTransfers").doc(transferId);
     let transfer; let replayed = false;
     await db.runTransaction(async (transaction) => {
       const existing = await transaction.get(transferRef);
-      if (existing.exists) { transfer = { id: existing.id, ...existing.data() }; replayed = true; return; }
+      if (existing.exists) {
+        transfer = { id: existing.id, ...existing.data() };
+        if (lines.some(line => line.rollId) || transfer.lines.some(line => line.rollId)) {
+          const same = transfer.requestedById === actor.uid && transfer.sourceLocationId === sourceLocationId &&
+            transfer.destinationLocationId === destinationLocationId && transfer.lines.length === lines.length &&
+            lines.every((line, i) => line.lineId === transfer.lines[i].lineId && line.rollId === transfer.lines[i].rollId &&
+              line.requestedQuantity === transfer.lines[i].requestedQuantity);
+          if (!same) throw new InventoryAuthorityError("idempotency_conflict", "Este despacho ya se solicitó con otros datos.");
+        }
+        replayed = true;
+        return;
+      }
       const records = await readStockRecords(transaction, lines);
       const recordsByLine = byLine(records);
       const now = new Date().toISOString();
       const enriched = [];
       for (const line of lines) {
         const record = recordsByLine.get(line.lineId);
-        quantityForKind(line.requestedQuantity, quantityKind(record), { field: "requestedQuantity" });
+        const kind = quantityKind(record);
+        quantityForKind(line.requestedQuantity, kind, { field: "requestedQuantity" });
+        if (kind === "product" && fractionalLineIds.has(line.lineId))
+          throw new InventoryAuthorityError("invalid_request", "Indica cantidades enteras para cada pieza.");
         const balances = { ...record.balances };
         const sourceBalance = normalizeBalance(balances[sourceLocationId] || {});
         if (availableStock(sourceBalance) < line.requestedQuantity) throw new InventoryAuthorityError("insufficient_stock", `${record.catalog.name || line.itemId} does not have enough available stock at ${source.name}.`, { itemId: line.itemId, available: availableStock(sourceBalance), requested: line.requestedQuantity });
         balances[sourceLocationId] = { ...sourceBalance, reserved: roundQuantity(sourceBalance.reserved + line.requestedQuantity) };
-        writeStockRecord(transaction, record, balances, actor, now);
-        enriched.push({ ...line, itemName: cleanText(record.catalog.name, 240) || line.itemId, unit: cleanText(record.catalog.inventoryUnit || record.catalog.unit, 80) || "unit", pickedQuantity: 0, receivedQuantity: 0 });
+        const rollPatch = rollMutation(record, "reserve", { locationId: sourceLocationId, quantity: line.requestedQuantity,
+          rollId: line.rollId, reservationId: transferId });
+        const roll = line.rollId && record.stock.rolls.find(r => r.id === line.rollId);
+        writeStockRecord(transaction, record, balances, actor, now, rollPatch);
+        enriched.push({ ...line, ...(roll ? { rollCapacity: roll.capacity } : {}), itemName: cleanText(record.catalog.name, 240) || line.itemId, unit: cleanText(record.catalog.inventoryUnit || record.catalog.unit, 80) || "unit", pickedQuantity: 0, receivedQuantity: 0 });
       }
       transfer = {
         id: transferId, version: 1, sourceLocationId, sourceLocationName: source.name,
@@ -587,6 +683,7 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       const snapshot = await transaction.get(transferRef);
       if (!snapshot.exists) throw new InventoryAuthorityError("transfer_not_found", "The transfer no longer exists.", { transferId });
       const current = { id: snapshot.id, ...snapshot.data() };
+      verifyRollLeg(current, data.lines, "pickedQuantity");
       if (current.status === "in_transit" || current.status === "completed") { transfer = current; replayed = true; return; }
       if (current.status !== "requested") throw new InventoryAuthorityError("invalid_transfer_state", "Only a requested transfer can be picked up.", { status: current.status });
       const records = await readStockRecords(transaction, current.lines);
@@ -603,10 +700,14 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
         if (picked > requested) throw new InventoryAuthorityError("invalid_request", "Picked quantity cannot exceed requested quantity.", { lineId: line.lineId });
         if (source.onHand < picked || source.reserved < requested) throw new InventoryAuthorityError("stock_changed", `${line.itemName} stock changed after this transfer was requested.`, { lineId: line.lineId });
         balances[current.sourceLocationId] = { ...source, onHand: roundQuantity(source.onHand - picked), reserved: roundQuantity(source.reserved - requested) };
-        pendingWrites.push(() => writeStockRecord(transaction, record, balances, actor, now));
+        if (line.rollId && picked !== requested)
+          throw new InventoryAuthorityError("invalid_request", "Retira el rollo completo o cancela el despacho.");
+        const rollPatch = rollMutation(record, "pickup", { locationId: current.sourceLocationId, quantity: picked, requestedQuantity: requested,
+          rollId: line.rollId, reservationId: transferId, rollCapacity: line.rollCapacity });
+        pendingWrites.push(() => writeStockRecord(transaction, record, balances, actor, now, rollPatch));
         if (picked > 0) {
-          const event = movement({ id: deterministicId("IM", `${transferId}:out:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, quantity: picked, type: "transfer_out", sourceLocationId: current.sourceLocationId, destinationLocationId: current.destinationLocationId, transferId, now, actor });
-          const valuation = await planPhysicalValuation({ db, tx: transaction, movement: event, inventoryUse: inventoryUse(record),
+          const event = movement({ id: deterministicId("IM", `${transferId}:out:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, rollId: line.rollId, rollCapacity: line.rollCapacity, quantity: picked, type: "transfer_out", sourceLocationId: current.sourceLocationId, destinationLocationId: current.destinationLocationId, transferId, now, actor });
+          const valuation = await planPhysicalValuation({ db, tx: transaction, stock: record.stock, movement: event, inventoryUse: inventoryUse(record),
             beforeOnHand: source.onHand, pickupMovementId: deterministicId("IM", `${transferId}:out:${line.lineId}`) });
           pendingWrites.push(() => { createMovement(transaction, event); writeValuations(transaction, valuation); });
         }
@@ -629,6 +730,7 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       const snapshot = await transaction.get(transferRef);
       if (!snapshot.exists) throw new InventoryAuthorityError("transfer_not_found", "The transfer no longer exists.", { transferId });
       const current = { id: snapshot.id, ...snapshot.data() };
+      verifyRollLeg(current, data.lines, "receivedQuantity");
       if (current.status === "completed") { transfer = current; replayed = true; return; }
       if (current.status !== "in_transit") throw new InventoryAuthorityError("invalid_transfer_state", "Only an in-transit transfer can be received.", { status: current.status });
       const records = await readStockRecords(transaction, current.lines);
@@ -637,6 +739,8 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
         const record = recordsByLine.get(line.lineId);
         const picked = quantityForKind(line.pickedQuantity, quantityKind(record), { field: "pickedQuantity" });
         const received = quantities.has(line.lineId) ? quantityForKind(quantities.get(line.lineId), quantityKind(record), { field: "receivedQuantity" }) : picked;
+        if (line.rollId && (received !== picked || picked !== line.requestedQuantity))
+          throw new InventoryAuthorityError("invalid_request", "Confirma todos los metros del rollo despachado.");
         return { line, picked, received };
       });
       if (nextQuantities.some(({ picked, received }) => received > picked)) throw new InventoryAuthorityError("invalid_request", "Received quantity cannot exceed picked quantity.");
@@ -651,15 +755,17 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
         const balances = { ...record.balances };
         const destination = normalizeBalance(balances[current.destinationLocationId] || {});
         balances[current.destinationLocationId] = { ...destination, onHand: roundQuantity(destination.onHand + received) };
-        pendingWrites.push(() => writeStockRecord(transaction, record, balances, actor, now));
+        const rollPatch = rollMutation(record, "receive", { locationId: current.destinationLocationId, quantity: received,
+          rollId: line.rollId, reservationId: transferId, rollCapacity: line.rollCapacity });
+        pendingWrites.push(() => writeStockRecord(transaction, record, balances, actor, now, rollPatch));
         if (received > 0) {
-          const event = movement({ id: deterministicId("IM", `${transferId}:in:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, quantity: received, type: "transfer_in", sourceLocationId: current.sourceLocationId, destinationLocationId: current.destinationLocationId, transferId, now, actor });
-          const valuation = await planPhysicalValuation({ db, tx: transaction, movement: event, inventoryUse: inventoryUse(record),
+          const event = movement({ id: deterministicId("IM", `${transferId}:in:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, rollId: line.rollId, rollCapacity: line.rollCapacity, quantity: received, type: "transfer_in", sourceLocationId: current.sourceLocationId, destinationLocationId: current.destinationLocationId, transferId, now, actor });
+          const valuation = await planPhysicalValuation({ db, tx: transaction, stock: record.stock, movement: event, inventoryUse: inventoryUse(record),
             beforeOnHand: destination.onHand, pickupMovementId: deterministicId("IM", `${transferId}:out:${line.lineId}`) });
           pendingWrites.push(() => { createMovement(transaction, event); writeValuations(transaction, valuation); });
         }
         const variance = roundQuantity(Math.max(0, picked - received));
-        if (variance > 0) pendingWrites.push(() => createMovement(transaction, movement({ id: deterministicId("IM", `${transferId}:variance:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, quantity: variance, type: "transfer_variance", transferId, reason: discrepancyNote, now, actor })));
+        if (variance > 0) pendingWrites.push(() => createMovement(transaction, movement({ id: deterministicId("IM", `${transferId}:variance:${line.lineId}`), itemKind: line.itemKind, itemId: line.itemId, itemName: line.itemName, rollId: line.rollId, rollCapacity: line.rollCapacity, quantity: variance, type: "transfer_variance", transferId, reason: discrepancyNote, now, actor })));
         nextLines.push({ ...line, receivedQuantity: received, varianceQuantity: variance });
       }
       for (const write of pendingWrites) write();
@@ -688,7 +794,9 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
         const balances = { ...record.balances };
         const source = normalizeBalance(balances[current.sourceLocationId] || {});
         balances[current.sourceLocationId] = { ...source, reserved: roundQuantity(Math.max(0, source.reserved - quantityForKind(line.requestedQuantity, quantityKind(record), { field: "requestedQuantity" }))) };
-        writeStockRecord(transaction, record, balances, actor, now);
+        const rollPatch = rollMutation(record, "cancel", { locationId: current.sourceLocationId, quantity: line.requestedQuantity,
+          rollId: line.rollId, reservationId: transferId });
+        writeStockRecord(transaction, record, balances, actor, now, rollPatch);
       }
       transfer = { ...current, status: "cancelled", cancelledAt: now, cancelledById: actor.uid, cancelledByName: actor.name, cancellationReason: cleanText(data.reason, 1000) || "Cancelled before pickup", updatedAt: now };
       transaction.set(transferRef, transfer, { merge: true });
@@ -1099,6 +1207,7 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
     const workOrderId = requiredText(data.workOrderId, "workOrderId", "Work Order", 180);
     const quantity = quantityForKind(data.quantity, "material", { positive: true, field: "quantity" });
     await assertLocation(locationId, await inventoryLocations(db), "locationId");
+    const rollId = requestedRollId(data.rollId);
     const eventId = deterministicId("IM", `${stable}:work-order-issue`);
     let result;
     await db.runTransaction(async (transaction) => {
@@ -1106,7 +1215,7 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       if (eventSnapshot.exists) {
         const previous = eventSnapshot.data();
         if (previous.itemId !== itemId || previous.itemKind !== itemKind || previous.sourceLocationId !== locationId ||
-            previous.workOrderId !== workOrderId || previous.quantity !== quantity || previous.performedById !== actor.uid ||
+            previous.workOrderId !== workOrderId || previous.rollId !== rollId || previous.quantity !== quantity || previous.performedById !== actor.uid ||
             (cleanText(data.reason, 800) && previous.reason !== cleanText(data.reason, 800))) throw new InventoryAuthorityError("idempotency_conflict", "This issue request was already used with different details.");
         result = { replayed: true, movement: { id: eventSnapshot.id, ...previous } };
         return;
@@ -1120,10 +1229,16 @@ function createInventoryApi({ db, verifyIdToken } = {}) {
       if (availableStock(source) < quantity) throw new InventoryAuthorityError("insufficient_stock", `${record.catalog.name} does not have enough available stock at the selected location.`, { available: availableStock(source), quantity });
       balances[locationId] = { ...source, onHand: roundQuantity(source.onHand - quantity) };
       const now = new Date().toISOString();
-      const event = movement({ id: eventId, itemKind, itemId, itemName: record.catalog.name, quantity, type: "issue_to_work_order", sourceLocationId: locationId, workOrderId, reason: cleanText(data.reason, 800) || "Issued to Work Order", now, actor });
-      const valuation = await planPhysicalValuation({ db, tx: transaction, movement: event, beforeOnHand: source.onHand, inventoryUse: inventoryUse(record) });
+      const rollPatch = rollMutation(record, "issue", { locationId, quantity, rollId });
+      const rollInfo = rollId ? {
+        rollId,
+        rollCapacity: record.stock.rolls.find(r => r.id === rollId).capacity,
+        rollRemaining: rollPatch.rolls.find(r => r.id === rollId)?.remaining ?? 0,
+      } : {};
+      const event = movement({ id: eventId, itemKind, itemId, itemName: record.catalog.name, ...rollInfo, quantity, type: "issue_to_work_order", sourceLocationId: locationId, workOrderId, reason: cleanText(data.reason, 800) || "Issued to Work Order", now, actor });
+      const valuation = await planPhysicalValuation({ db, tx: transaction, stock: record.stock, movement: event, beforeOnHand: source.onHand, inventoryUse: inventoryUse(record) });
       writeValuations(transaction, valuation);
-      writeStockRecord(transaction, record, balances, actor, now);
+      writeStockRecord(transaction, record, balances, actor, now, rollPatch);
       createMovement(transaction, event);
       result = { replayed: false, movement: event };
     });

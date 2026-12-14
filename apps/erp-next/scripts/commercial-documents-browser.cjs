@@ -14,6 +14,7 @@ const { chromium } = require(
 const { TransactionalFirestore } = require('../../../functions/test-support/transactionalFirestore');
 const { createCommercialWorkspace } = require('../../../functions/commercialWorkspace');
 const { RESERVATION_POLICY_ID } = require('../../../functions/commercialSalesAuthority');
+const { createInventoryApi } = require('../../../functions/inventoryAuthority');
 const app = path.resolve(__dirname, '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demac-document-ui-'));
 const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Aruba' }).format(new Date());
@@ -22,6 +23,8 @@ const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueb
 const catalog = [
   { id: 'service', name: 'Instalación de prueba', active: true, itemType: 'Servicio', basePrice: 250 },
   { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
+  { id: 'wire', name: 'Cable de señal', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'm', basePrice: 10 },
+  { id: 'mount', name: 'Bracket', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'unidad', basePrice: 20 },
 ];
 const directory = { clients: customers, properties, services: catalog };
 const db = new TransactionalFirestore({
@@ -29,6 +32,20 @@ const db = new TransactionalFirestore({
     Object.entries(directory).flatMap(([kind, rows]) => rows.map((row) => [kind + '/' + row.id, row])),
   ),
   'users/demo-office': { role: 'admin', active: true },
+  'vans/VAN-1': { name: 'Van de prueba', active: true },
+  'commercialProductStock/wire': {
+    productId: 'wire', inventoryUse: 'material', active: true, verifiedAt: day + 'T12:00:00Z',
+    balances: { 'VAN-1': { onHand: 159, reserved: 0 }, 'WH-MAIN': { onHand: 18, reserved: 0 } },
+    rolls: [
+      { id: 'R-050', locationId: 'VAN-1', capacity: 50, remaining: 50 },
+      { id: 'R-100', locationId: 'VAN-1', capacity: 100, remaining: 100 },
+      { id: 'R-bb47de255b45b33d7d9e-3', locationId: 'VAN-1', capacity: 50, remaining: 9 },
+    ],
+  },
+  'commercialProductStock/mount': {
+    productId: 'mount', inventoryUse: 'material', active: true, verifiedAt: day + 'T12:00:00Z',
+    balances: { 'VAN-1': { onHand: 2, reserved: 0 } },
+  },
   'commercialProductStock/split': {
     productId: 'split',
     active: true,
@@ -38,9 +55,11 @@ const db = new TransactionalFirestore({
   ['businessSettings/' + RESERVATION_POLICY_ID]: { active: true, mode: 'manual_release' },
 });
 const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: day }) });
+const inventory = createInventoryApi({ db, verifyIdToken: async () => ({ uid: 'demo-office' }) });
 const entry =
   "import './app/globals.css';import React from 'react';import {createRoot} from 'react-dom/client';import {CommercialDocuments} from './components/commercial/documents';createRoot(document.getElementById('app')).render(<CommercialDocuments type={location.pathname.startsWith('/invoice')?'invoice':'estimate'}/>);";
 let dropPaymentResponse = true;
+let dropAdvanceResponse = true;
 async function run() {
   await build({
     absWorkingDir: app,
@@ -70,7 +89,7 @@ async function run() {
               JSON.stringify(directory) +
               ';export const listFirestoreCollection=async c=>records[c];export const getFirestoreDocument=async(c,id)=>records[c].find(v=>v.id===id);',
             'inventory-authority':
-              "export const getInventorySnapshot=async()=>({locations:[{id:'WH-MAIN',type:'warehouse',name:'Depósito',active:true}],items:[{id:'split',itemKind:'product',active:true,balances:{'WH-MAIN':{onHand:2,reserved:0}}}]});",
+              "export const getInventorySnapshot=async()=>fetch('/inventory-snapshot').then(r=>r.json());",
           };
           b.onResolve(
             {
@@ -88,6 +107,11 @@ async function run() {
     ],
   });
   const server = http.createServer(async (req, res) => {
+    if (req.url === '/inventory-snapshot') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(await inventory.getSnapshot()));
+      return;
+    }
     if (req.url === '/api') {
       try {
         let body = '';
@@ -97,6 +121,12 @@ async function run() {
         const result = await api.execute('demo-office', envelope);
         if (envelope.action === 'record_invoice_payment' && dropPaymentResponse) {
           dropPaymentResponse = false;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
+        if (envelope.action === 'record_estimate_payment' && dropAdvanceResponse) {
+          dropAdvanceResponse = false;
           res.writeHead(503);
           res.end();
           return;
@@ -250,9 +280,191 @@ async function run() {
         .evaluate((el) => getComputedStyle(el).backgroundColor),
       'rgb(16, 28, 45)',
     );
+    // A single discount applies to the whole line. An advance survives both a
+    // failed HTTP response and conversion, without creating a new payment.
+    const policy = {
+      catalogItemId: 'split', presetId: '', version: 1, approvedAt: day + 'T04:00:00Z',
+      approvedBy: 'demo-office', reason: 'COSTE-PRIVADO', marketingBps: 500,
+      profitBps: 2000, operationsBps: 800, unitEquipmentCostCents: 60000,
+      unitMaterialsCostCents: 0, unitConsumablesCostCents: 0,
+    };
+    db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-split', policy);
+    const discount = page.getByLabel('Descuento de la línea (Afl)', { exact: true });
+    const fillDiscount = async (value) => {
+      await page.getByLabel('Cliente', { exact: true }).selectOption('demo-client');
+      await page.getByLabel('Artículo 1', { exact: true }).selectOption('split');
+      await page.getByLabel('Cuenta de ingresos', { exact: true }).first().selectOption('residential-split');
+      await discount.fill(value);
+    };
+    await page.goto(origin + '/estimates/');
+    await button('Nueva cotización').click();
+    await fillDiscount('99.99');
+    await page.getByLabel('Cantidad', { exact: true }).fill('2');
+    await button('Revisar importes').click();
+    await button('Emitir cotización').click();
+    await button('Editar cotización').click();
+    assert.equal(await discount.inputValue(), '99.99');
+    await discount.fill('100.25');
+    await button('Revisar importes').click();
+    await button('Guardar revisión').click();
+    await button('Registrar aprobación').waitFor();
+    assert.equal(await button('Registrar anticipo').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    const estimateId = await page.locator('section h2').first().innerText();
+    db.write('users/demo-office', { role: 'office', active: true });
+    await page.goto(origin + '/estimates/?id=' + encodeURIComponent(estimateId));
+    await button('Registrar aprobación').waitFor();
+    assert.equal(await button('Editar cotización').isDisabled(), true);
+    await button('Registrar aprobación').click();
+    await page.getByLabel('Referencia de la aprobación del cliente').fill('FIRMA-002');
+    await button('Confirmar aprobación').click();
+    await button('Registrar anticipo').click();
+    const payAmount = page.getByLabel('Importe en Afl');
+    assert.equal(await payAmount.getAttribute('max'), '1899.75');
+    await payAmount.fill('1900');
+    assert.equal(await payAmount.evaluate((el) => el.validity.rangeOverflow), true);
+    await payAmount.fill('1250.75');
+    await page.getByText('Saldo después del cobro Afl 649,00').waitFor();
+    await page.getByLabel('Método', { exact: true }).selectOption('pos');
+    await page.getByLabel('Referencia', { exact: true }).fill('SWIPE-TEST');
+    await button('Confirmar anticipo').click();
+    await button('Recuperar resultado').waitFor();
+    await page.reload();
+    await button('Recuperar resultado').click();
+    await page.getByText('Saldo Afl 649,00', { exact: true }).waitFor();
+    const payments = () => [...db.store.keys()].filter((k) => k.startsWith('payments/'));
+    assert.equal(payments().length, 3);
+    const payNo = 'DEMAC-PAY-' + day.slice(0, 4) + '-000002';
+    const verifyPrinted = async (advance) => {
+      const wait = page.waitForEvent('popup');
+      await button('Imprimir / guardar PDF').click();
+      const view = await wait;
+      await view.getByText(/SWIPE-TEST/).waitFor();
+      const text = await view.locator('body').innerText();
+      assert.match(text, /Descuento/);
+      assert.match(text, /100,25/);
+      assert.match(text, /649,00/);
+      assert.match(text, /Anticipo/);
+      assert.equal(text.split(payNo).length - 1, 1);
+      assert.doesNotMatch(text, /COSTE-PRIVADO|600,00|marketing|ganancia|reposici[oó]n|residential-split/i);
+      if (advance) assert.doesNotMatch(text, /Factura DEMAC/);
+      assert.ok((await view.pdf()).length > 5000);
+      await view.close();
+    };
+    await verifyPrinted(true);
+    await button('Convertir en factura').click();
+    await page.getByText(/sin registrar un nuevo cobro/).waitFor();
+    await button('Emitir factura').click();
+    await page.waitForURL('**/invoices/?id=*');
+    await page.getByText('Saldo Afl 649,00', { exact: true }).waitFor();
+    assert.equal(payments().length, 3);
+    await verifyPrinted(false);
+    await button('Registrar pago').click();
+    await payAmount.fill('649');
+    await button('Confirmar pago').click();
+    await page.getByText('Saldo Afl 0,00', { exact: true }).waitFor();
+    assert.equal(await button('Registrar pago').count(), 0);
+    assert.equal(payments().length, 4);
+    await page.goto(origin + '/estimates/?id=' + encodeURIComponent(estimateId));
+    await page.getByText('Consulta el saldo actual en la factura vinculada.').waitFor();
+    assert.equal(await button('Registrar anticipo').count(), 0);
+    await page.goto(origin + '/invoices/');
+    await button('Nueva factura').click();
+    await page.getByLabel('Artículo 1', { exact: true }).waitFor();
+    assert.equal(await discount.count(), 0);
+    db.write('users/demo-office', { role: 'admin', active: true });
+    await page.reload();
+    await button('Nueva factura').click();
+    await fillDiscount('10.50');
+    await button('Revisar importes').click();
+    await button('Emitir factura').click();
+    await page.getByText('Saldo Afl 989,50', { exact: true }).waitFor();
+
+    // A technician reports 10 metres and one bracket at this customer's property.
+    // Price per metre and chargeable quantity stay separate from the size of the roll.
+    await page.goto(origin + '/invoices/');
+    await button('Nueva factura').click();
+    await page.getByLabel('Cliente', { exact: true }).selectOption('demo-client');
+    await page.getByLabel('Propiedad', { exact: true }).selectOption('site');
+    await page.getByLabel('Artículo 1', { exact: true }).selectOption('wire');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).first().selectOption('parts-sales');
+    const metres = page.getByLabel('Metros utilizados');
+    await metres.fill('10.125');
+    assert.equal(await metres.evaluate((el) => el.validity.valid), true);
+    await metres.fill('10');
+    await button('Añadir línea').click();
+    await page.getByLabel('Artículo 2', { exact: true }).selectOption('mount');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).nth(1).selectOption('parts-sales');
+    const pieces = page.getByLabel('Cantidad (unidad)');
+    await pieces.fill('0.5');
+    assert.equal(await pieces.evaluate((el) => el.validity.stepMismatch), true);
+    await pieces.fill('1');
+    await button('Revisar importes').click();
+    await page.getByText('Cable de señal · 10 m × Afl 10,00 / m = Afl 100,00', { exact: true }).waitFor();
+    await button('Emitir factura').click();
+    await page.getByText('Saldo Afl 120,00', { exact: true }).waitFor();
+    await button('Reservar stock').first().click();
+    const location = page.getByLabel('Ubicación con 10 m disponibles');
+    await location.selectOption('VAN-1');
+    const picker = page.getByLabel('Rollo utilizado');
+    assert.equal(await button('Confirmar reserva').isDisabled(), true);
+    assert.equal(await picker.locator('option[value="roll/R-bb47de255b45b33d7d9e-3"]').evaluate((el) => el.disabled), true);
+    await picker.selectOption('roll/R-100');
+    await page.getByText('Al entregar 10 m quedarán 90 m en el rollo de 100 m.').waitFor();
+    await location.selectOption('WH-MAIN');
+    assert.equal(await picker.count(), 0);
+    assert.equal(await button('Confirmar reserva').isEnabled(), true);
+    await location.selectOption('VAN-1');
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await button('Confirmar reserva').isDisabled(), true);
+    await picker.selectOption('roll/R-050');
+    await page.getByText('Al entregar 10 m quedarán 40 m en el rollo de 50 m.').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await button('Confirmar reserva').click();
+    await page.getByText('Reservado · VAN-1 · Rollo R-050', { exact: true }).waitFor();
+    assert.equal(db.read('commercialProductStock/wire').balances['VAN-1'].onHand, 159);
+    await button('Entregar mercancía').click();
+    await page.getByLabel('Recibido por').fill('Receptor de prueba');
+    await button('Confirmar entrega').click();
+    await page.getByText('Saldo del rollo después de esta entrega · 40 m').waitFor();
+    const wire = db.read('commercialProductStock/wire');
+    assert.equal(wire.balances['VAN-1'].onHand, 149);
+    assert.equal(wire.balances['VAN-1'].reserved, 0);
+    assert.deepEqual(wire.rolls.map(r => r.remaining), [40, 100, 9]);
+    await button('Reservar stock').click();
+    await page.getByLabel('Ubicación con 1 ud. disponibles').selectOption('VAN-1');
+    assert.equal(await picker.count(), 0);
+    await button('Confirmar reserva').click();
+    await button('Entregar mercancía').click();
+    await page.getByLabel('Recibido por').fill('Receptor de prueba');
+    await button('Confirmar entrega').click();
+    await page.getByText('Entregado · VAN-1 · Receptor de prueba', { exact: true }).waitFor();
+    assert.equal(db.read('commercialProductStock/mount').balances['VAN-1'].onHand, 1);
+    const invoicePrint = page.waitForEvent('popup');
+    await button('Imprimir / guardar PDF').click();
+    const copy = await invoicePrint;
+    await copy.getByText('Cable de señal', { exact: true }).waitFor();
+    const lines = await copy.locator('tbody').innerText();
+    assert.match(lines, /Cable de señal\s+10 m\s+Afl 10,00 \/ m\s+Afl 100,00/);
+    assert.match(lines, /Bracket\s+1 ud\.\s+Afl 20,00 \/ ud\.\s+Afl 20,00/);
+    assert.doesNotMatch(await copy.locator('body').innerText(), /R-050|R-100|VAN-1|40 m/);
+    assert.ok((await copy.pdf()).length > 5000);
+    await copy.close();
+    // A quote can predict fractional lengths without reserving any roll.
+    await page.goto(origin + '/estimates/');
+    await button('Nueva cotización').click();
+    await page.getByLabel('Cliente', { exact: true }).selectOption('demo-client');
+    await page.getByLabel('Artículo 1', { exact: true }).selectOption('wire');
+    await page.getByLabel('Cuenta de ingresos', { exact: true }).selectOption('parts-sales');
+    await page.getByLabel('Metros previstos').fill('1.25');
+    await button('Revisar importes').click();
+    await page.getByText('Cable de señal · 1,25 m × Afl 10,00 / m = Afl 12,50', { exact: true }).waitFor();
+    await button('Emitir cotización').click();
+    await button('Registrar aprobación').waitFor();
+    assert.deepEqual(db.read('commercialProductStock/wire'), wire);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile; estimate edit+approve, invoice conversion, single receipt after response loss + reload, stock reserve+deliver customer PDF, and appointment invoice preserving the recorded price and deposit.',
+      'PASS: Chromium desktop/mobile, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));

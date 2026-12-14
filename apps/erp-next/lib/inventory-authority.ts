@@ -1,3 +1,4 @@
+import { isPieceUnit } from '../../../functions/inventoryUnits.js';
 import { firebaseClientConfig } from './firebase/client-config';
 import { loadFirebaseWebSession, requireFirebaseWebSession } from './firebase/session';
 import { firebaseTransportUrl } from './firebase/isolated-preview';
@@ -13,7 +14,16 @@ export type InventoryLocation = {
 };
 export type InventoryBalance = { onHand: number; reserved: number; minimum: number; target: number };
 export type InventoryItemKind = 'product' | 'material';
+export type InventoryRoll = {
+  id: string;
+  locationId: string;
+  capacity: number;
+  remaining: number;
+  reservationId?: string;
+  reservedQuantity?: number;
+};
 export type InventoryItem = {
+  rolls?: InventoryRoll[];
   id: string;
   itemKind: InventoryItemKind;
   name: string;
@@ -76,6 +86,8 @@ export type InventoryToolAsset = {
 };
 export type InventoryTransferStatus = 'requested' | 'in_transit' | 'completed' | 'cancelled';
 export type InventoryTransferLine = {
+  rollId?: string;
+  rollCapacity?: number;
   lineId: string;
   itemKind: InventoryItemKind;
   itemId: string;
@@ -113,6 +125,7 @@ export type InventoryTransfer = {
   note?: string;
 };
 export type InventoryMovement = {
+  rollId?: string;
   id: string;
   itemKind: string;
   itemId: string;
@@ -186,7 +199,8 @@ function endpoint() {
   return firebaseTransportUrl(`https://us-central1-${firebaseClientConfig.projectId}.cloudfunctions.net/inventoryAuthority`);
 }
 
-export function inventoryQuantityStep(item?: Pick<InventoryItem, 'itemKind' | 'inventoryUse'>) {
+export function inventoryQuantityStep(item?: Pick<InventoryItem, 'itemKind' | 'inventoryUse'> & {unit?: string}) {
+  if (isPieceUnit(item?.unit)) return 1;
   return item?.itemKind === 'material' || item?.inventoryUse === 'material' || item?.inventoryUse === 'consumable' ? 0.001 : 1;
 }
 
@@ -234,19 +248,19 @@ export function createInventoryRequestId(prefix = 'inventory') {
 export function getInventorySnapshot() {
   return callInventoryAuthority<InventorySnapshot>('get_snapshot', {}, 12_000);
 }
-export function setInventoryStockLevel(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; reason?: string }) {
+export function setInventoryStockLevel(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; rollCounts?: number[]; reason?: string }) {
   return callInventoryAuthority('set_stock_level', input, 12_000);
 }
 export function setInventoryLocationPolicy(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; minimum: number; target: number }) {
   return callInventoryAuthority('set_location_policy', input, 12_000);
 }
-export function updateInventoryLocationState(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; expectedOnHand?: number; minimum: number; target: number; reason?: string }) {
+export function updateInventoryLocationState(input: { requestId: string; itemKind: InventoryItemKind; itemId: string; locationId: string; onHand: number; expectedOnHand?: number; rollCounts?: number[]; minimum: number; target: number; reason?: string }) {
   return callInventoryAuthority('update_location_inventory_state', input, 12_000);
 }
 export function allocateLegacyProductStock(input: { requestId: string; itemId: string; allocations: Array<{ locationId: string; quantity: number }> }) {
   return callInventoryAuthority('allocate_legacy_product_stock', input, 12_000);
 }
-export function createInventoryTransfer(input: { requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number }> }, expectedUid?: string) {
+export function createInventoryTransfer(input: { requestId: string; sourceLocationId: string; destinationLocationId: string; assignedPickupStaffId?: string; assignedPickupName?: string; note?: string; lines: Array<{ itemKind: InventoryItemKind; itemId: string; quantity: number; rollId?: string }> }, expectedUid?: string) {
   return callInventoryAuthority<{ success: true; transfer: InventoryTransfer; replayed?: boolean }>('create_transfer', input, 15_000, expectedUid);
 }
 export function pickupInventoryTransfer(input: { requestId: string; transferId: string; note?: string; lines?: Array<{ lineId: string; pickedQuantity: number }> }) {

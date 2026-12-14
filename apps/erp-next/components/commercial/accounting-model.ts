@@ -40,6 +40,7 @@ export type Expense = {
   lines: {
     lineId: string;
     purchase?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; unit: string;
+      rollCount?: number; rollLength?: number; rollLandedCostCents?: number;
       unitLandedCostCents: number; use: 'equipment' | 'material' | 'consumable' | 'internal' };
     accountId: string;
     description: string;

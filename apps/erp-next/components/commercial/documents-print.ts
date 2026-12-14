@@ -1,6 +1,6 @@
 import { commercialRequest } from '@/lib/commercial-workspace';
 import type { DocumentRead } from './documents-detail';
-import { documentLabel, methodLabel, money, type SourceReceipt } from './documents-types';
+import { discountTotal, documentLabel, methodLabel, money, saleQuantity, saleRate, type SourceReceipt } from './documents-types';
 
 // Build the customer copy from selected persisted fields, without account classifications.
 export async function printCommercialDocument(id: string) {
@@ -23,15 +23,17 @@ export async function printCommercialDocument(id: string) {
       receipts.push(...page.receipts);
       cursor = page.nextCursor;
     }
+    const estimate = source.type === 'estimate';
+    const summaryRequired = !estimate || source.status === 'approved' || source.status === 'converted';
     if (
-      source.type === 'invoice' &&
-      (!fresh.paymentSummary ||
+      (summaryRequired || receipts.length > 0 || fresh.paymentSummary) &&
+      (fresh.paymentWarning || !fresh.paymentSummary ||
         new Set(receipts.map((r) => r.id)).size !== receipts.length ||
         receipts.filter((r) => r.status === 'recorded').reduce((sum, r) => sum + r.amountCents, 0) !==
           fresh.paymentSummary.receivedCents ||
         fresh.paymentSummary.balanceCents !== source.totalCents - fresh.paymentSummary.receivedCents)
     ) {
-      throw Error('Los pagos requieren conciliación. Actualiza la factura antes de imprimir.');
+      throw Error('Los pagos requieren conciliación. Actualiza el documento antes de imprimir.');
     }
     if (
       !source.number ||
@@ -39,12 +41,17 @@ export async function printCommercialDocument(id: string) {
       source.currency !== 'AWG' ||
       !Number.isSafeInteger(source.totalCents) ||
       source.lines.some(
-        (line) => !Number.isSafeInteger(line.totalCents) || !Number.isSafeInteger(line.unitCents),
+        (line) => !Number.isSafeInteger(line.totalCents) || !Number.isSafeInteger(line.unitCents) ||
+          !Number.isSafeInteger(line.discountCents ?? 0) || (line.discountCents ?? 0) < 0 ||
+          (!!line.discountCents && (line.totalCents < 0 ||
+            Math.round(line.unitCents * Math.round(line.quantity * 1000) / 1000) !==
+              line.totalCents + line.discountCents)),
       ) ||
       source.lines.reduce((sum, line) => sum + line.totalCents, 0) !== source.totalCents
     ) {
       throw Error('Actualiza el documento antes de imprimirlo.');
     }
+    const discountCents = discountTotal(source.lines);
     const doc = popup.document;
     doc.title = 'DEMAC ' + source.number;
     doc.documentElement.lang = 'es';
@@ -69,25 +76,35 @@ export async function printCommercialDocument(id: string) {
     const table = doc.createElement('table');
     doc.body.append(table);
     const head = table.createTHead().insertRow();
-    for (const name of ['Descripción', 'Cantidad', 'Precio', 'Importe']) add('th', name, head);
+    for (const name of ['Descripción', 'Cantidad', 'Precio', ...(discountCents ? ['Descuento'] : []), 'Importe'])
+      add('th', name, head);
     const body = table.createTBody();
     for (const line of source.lines) {
       const row = body.insertRow();
       add('td', [line.label, line.description].filter(Boolean).join(' · '), row);
-      add('td', String(line.quantity), row);
-      add('td', money(line.unitCents), row);
+      add('td', saleQuantity(line), row);
+      add('td', saleRate(line), row);
+      if (discountCents) add('td', line.discountCents ? money(line.discountCents) : '—', row);
       add('td', money(line.totalCents), row);
+    }
+    if (discountCents) {
+      add('p', 'Subtotal ' + money(source.totalCents + discountCents));
+      add('p', 'Descuentos −' + money(discountCents));
     }
     add('strong', 'Total ' + money(source.totalCents));
     if (fresh.paymentSummary) {
       const { receivedCents, balanceCents } = fresh.paymentSummary;
-      add('p', 'Recibido: ' + money(receivedCents));
-      add('p', (balanceCents < 0 ? 'Crédito' : 'Saldo') + ': ' + money(Math.abs(balanceCents)));
-      if (receipts.length) add('h2', 'Pagos');
+      add('p', (estimate ? 'Anticipos ' : 'Recibido ') + money(receivedCents));
+      if (estimate && source.status === 'converted')
+        add('p', 'Consulta el saldo actual en la factura ' + source.invoiceId + '.');
+      else add('p', (balanceCents < 0 ? 'Crédito ' : 'Saldo ') + money(Math.abs(balanceCents)));
+      if (receipts.length) add('h2', estimate ? 'Anticipos registrados' : 'Pagos');
       for (const receipt of receipts)
         add(
           'p',
           [
+            receipt.number,
+            !estimate && receipt.estimateId ? 'Anticipo' : '',
             receipt.date,
             methodLabel[receipt.method],
             receipt.reference,

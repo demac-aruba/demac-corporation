@@ -340,3 +340,38 @@ test('supplier pricing keeps other existing replacement costs out of physical pu
   assert.equal(quote.recommended,30000n);
   assert.equal(supplierBillCommand(header,[row],'2026-12-08').lines[0].otherReplacementCents,undefined);
 });
+
+test('supplier form buys cable by roll, quotes by metre, and submits partial receipt in base units', async () => {
+  const { newPurchaseLine, previewPurchaseLine, supplierBillCommand, supplierReceiptUnits } =
+    await import('../components/commercial/supplier-bill-model.ts');
+  const at = '2026-12-14';
+  const header = { date:at, supplier:'Proveedor', reference:'C-123', currency:'AWG', wire:'', generalImport:'' };
+  const wire = { ...newPurchaseLine('material'), isNew:true, name:'Cable', itemId:'w', sku:'w', unit:'metros',
+    rollLength:'50', quantity:'2', unitCost:'220.13', marketing:'5', profit:'20', operations:'10', finalPrice:'10' };
+  const preview = previewPurchaseLine(header,wire,at);
+  assert.equal(preview.roll.metres,100);
+  assert.equal(preview.roll.full.landed,22013n);
+  assert.equal(preview.cost.landed,440n);
+  assert.equal(preview.cost.supplierTotal,44026n);
+  assert.equal(preview.cost.landedTotal,44026n);
+  assert.equal(preview.quote.allocation.price,1000n);
+  assert.equal(preview.quote.allocation.restock,440n);
+  const other = previewPurchaseLine(header,{...wire,otherReplacementCents:20},at);
+  assert.equal(other.quote.allocation.restock,460n);
+  const {lines} = supplierBillCommand(header,[wire],at);
+  assert.equal(lines[0].rollLength,50);
+  assert.equal(lines[0].quantity,'2');
+  assert.equal(supplierReceiptUnits(lines[0],100,'1'),50);
+  assert.equal(supplierReceiptUnits(lines[0],100,'2'),100);
+  for (const qty of ['1.1','2','-1','0',''])
+    assert.throws(()=>supplierReceiptUnits(lines[0],50,qty));
+  assert.throws(()=>supplierReceiptUnits(lines[0],55,'1'));
+  assert.throws(()=>supplierReceiptUnits(lines[0],50050,'1001'));
+  for (const field of [{rollLength:''},{rollLength:'2.5'},{rollLength:'100001'},{quantity:'0.5'},
+    {use:'internal'},{unit:'piezas'},{rollLength:undefined,unit:'unidad',quantity:'0.5'}])
+    assert.throws(()=>supplierBillCommand(header,[{...wire,...field}],at));
+  const loose = {...wire,rollLength:undefined,quantity:'1,25',unitCost:'4.40'};
+  assert.equal(Object.hasOwn(supplierBillCommand(header,[loose],at).lines[0],'rollLength'),false);
+  assert.equal(supplierReceiptUnits(loose,1.25,'1,25'),1.25);
+  assert.throws(()=>supplierReceiptUnits({...loose,unit:'pieza'},2,'1,25'));
+});

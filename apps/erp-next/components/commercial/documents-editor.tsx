@@ -5,11 +5,16 @@ import { commercialRequest } from '@/lib/commercial-workspace';
 import { getFirestoreDocument, listFirestoreCollection } from '@/lib/firebase/firestore-rest';
 import type { LiveCrmClient, LiveCrmProperty } from '@/lib/live-crm';
 import type { CatalogItem } from '@/lib/service-catalog';
+import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 import {
   arubaDate,
+  discountTotal,
   documentLabel,
   incomeChoices,
   money,
+  parseAfl,
+  saleQuantity,
+  saleRate,
   type AppointmentSource,
   type DocumentType,
   type CommercialDocument,
@@ -23,6 +28,7 @@ type Row = {
   key: string;
   catalogItemId: string;
   quantity: string;
+  discount: string;
   accountId: string;
   btu: string;
   description: string;
@@ -32,6 +38,7 @@ function blankRow(): Row {
     key: crypto.randomUUID(),
     catalogItemId: '',
     quantity: '1',
+    discount: '',
     accountId: '',
     btu: '',
     description: '',
@@ -50,6 +57,7 @@ export function DocumentEditor({
   type,
   initial,
   canClassify,
+  canDiscount,
   appointmentId,
   locked,
   onSubmit,
@@ -57,6 +65,7 @@ export function DocumentEditor({
 }: {
   type: DocumentType;
   canClassify: boolean;
+  canDiscount: boolean;
   initial: CommercialDocument | null;
   appointmentId: string;
   locked: boolean;
@@ -83,6 +92,7 @@ export function DocumentEditor({
           key: line.id,
           catalogItemId: line.catalogItemId,
           quantity: String(line.quantity),
+          discount: line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
           accountId: line.accountId,
           btu: line.btu ? String(line.btu) : '',
           description: line.description || '',
@@ -90,6 +100,9 @@ export function DocumentEditor({
     ),
     [quote, setQuote] = useState<QuotedSale | null>(null);
   const [classifications, setClassifications] = useState<Record<string, string>>({});
+  const discountCents = quote ? discountTotal(quote.lines) : 0;
+  const discountLocked = !canDiscount && (!!initial?.lines.some((line) => line.discountCents)
+    || rows.some((row) => row.discount !== ''));
   useEffect(() => {
     let current = true;
     setError('');
@@ -215,7 +228,7 @@ export function DocumentEditor({
   );
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!dirs || locked || loading) return;
+    if (!dirs || locked || loading || discountLocked) return;
     setError('');
     try {
       if (appointmentId) {
@@ -239,17 +252,26 @@ export function DocumentEditor({
         date,
         dueDate,
         terms,
-        lines: rows.map(({ catalogItemId, quantity, accountId, btu, description }) => ({
-          catalogItemId,
-          quantity: Number(quantity),
-          accountId,
-          ...(btu ? { btu: Number(btu) } : {}),
-          description,
-        })),
+        lines: rows.map(({ catalogItemId, quantity, accountId, btu, description, discount }, index) => {
+          const cents = discount === '' ? 0 : parseAfl(discount);
+          if (cents === null)
+            throw Error(`Revisa el descuento de la línea ${index + 1}. Usa hasta dos decimales.`);
+          return {
+            catalogItemId,
+            quantity: Number(quantity),
+            accountId,
+            ...(cents ? { discountCents: cents } : {}),
+            ...(btu ? { btu: Number(btu) } : {}),
+            description,
+          };
+        }),
       };
       if (!quote) {
         setLoading(true);
         const result = await commercialRequest<{ quote: QuotedSale }>('quote_document', data);
+        if (result.quote.lines.length !== data.lines.length || result.quote.lines.some(
+          (line, i) => (line.discountCents ?? 0) !== (data.lines[i].discountCents ?? 0),
+        )) throw Error('La cotización no confirmó todos los descuentos. Actualiza los importes antes de emitir.');
         setQuote(result.quote);
       } else {
         await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
@@ -299,7 +321,11 @@ export function DocumentEditor({
           </button>
         </p>
       )}
-      {!dirs ? (
+      {discountLocked ? (
+        <p role="alert" className={styles.error}>
+          Para editar esta cotización con descuentos se requiere permiso de Finanzas.
+        </p>
+      ) : !dirs ? (
         <p role="status">{loading ? 'Cargando datos de emisión…' : 'Datos de emisión pendientes.'}</p>
       ) : (
         <form onSubmit={submit} onChange={() => setQuote(null)}>
@@ -384,6 +410,9 @@ export function DocumentEditor({
               </label>
             </div>
             <h3>Productos, servicios y mano de obra</h3>
+            {!source && canDiscount && (
+              <p>El descuento en Afl se aplica una sola vez al total de cada línea.</p>
+            )}
             {!source && (
               <label>
                 Buscar en el catálogo
@@ -399,7 +428,7 @@ export function DocumentEditor({
                   <div className={styles.entry} key={line.id}>
                     <strong>{line.label || line.description || line.catalogItemId}</strong>
                     <span>
-                      {line.quantity} × {money(line.unitCents)} · {money(line.totalCents)}
+                      {saleQuantity(line)} × {saleRate(line)} · {money(line.totalCents)}
                     </span>
                     {accountSelect(classifications[line.id] || '', (accountId) =>
                       setClassifications((prev) => ({ ...prev, [line.id]: accountId })),
@@ -409,7 +438,9 @@ export function DocumentEditor({
               : rows.map((row, index) => {
                   const selected = dirs.catalog.find((item) => item.id === row.catalogItemId);
                   const wholeUnits = selected?.itemType === 'Producto'
-                    && selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable';
+                    && (isPieceUnit(selected.inventoryUnit)
+                      || (selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable'));
+                  const metered = selected?.itemType === 'Producto' && !wholeUnits && isMeterUnit(selected.inventoryUnit);
                   return (
                     <div key={row.key} className={styles.entry}>
                       <div className={styles.grid}>
@@ -422,6 +453,7 @@ export function DocumentEditor({
                             onChange={(e) =>
                               updateRow(index, {
                                 catalogItemId: e.target.value,
+                                discount: '',
                                 btu: '',
                                 accountId:
                                   options.find((a) => a.id === defaults[e.target.value]?.accountId)?.id || '',
@@ -442,9 +474,11 @@ export function DocumentEditor({
                         </label>
                         {accountSelect(row.accountId, (accountId) => updateRow(index, { accountId }))}
                         <label>
-                          Cantidad{selected?.inventoryUnit ? ' (' + selected.inventoryUnit + ')' : ''}
+                          {metered ? (type === 'invoice' ? 'Metros utilizados' : 'Metros previstos')
+                            : 'Cantidad' + (selected?.inventoryUnit ? ' (' + selected.inventoryUnit + ')' : '')}
                           <input
                             type="number"
+                            inputMode={wholeUnits ? 'numeric' : 'decimal'}
                             min={wholeUnits ? '1' : '0.001'}
                             step={wholeUnits ? '1' : '0.001'}
                             required
@@ -465,7 +499,25 @@ export function DocumentEditor({
                             />
                           </label>
                         ) : null}
+                        {canDiscount && (
+                          <label>
+                            Descuento de la línea (Afl)
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              disabled={!row.catalogItemId}
+                              value={row.discount}
+                              onChange={(e) => updateRow(index, { discount: e.target.value })}
+                            />
+                          </label>
+                        )}
                       </div>
+                      {metered && (
+                        <small>Se cobra por metro. Si se usan varios rollos, añade una línea por rollo.</small>
+                      )}
                       <label>
                         Descripción para el cliente
                         <input
@@ -518,9 +570,14 @@ export function DocumentEditor({
                 <h3>Importes revisados</h3>
                 {quote.lines.map((l, i) => (
                   <p key={l.id || i}>
-                    {l.label} · {l.quantity} × {money(l.unitCents)} · {money(l.totalCents)}
+                    {l.label} · {saleQuantity(l)} × {saleRate(l)}
+                    {!!l.discountCents && ' − ' + money(l.discountCents) + ' de descuento'}
+                    {' = ' + money(l.totalCents)}
                   </p>
                 ))}
+                {discountCents > 0 && (
+                  <span>Subtotal {money(quote.totalCents + discountCents)} · Descuentos −{money(discountCents)}</span>
+                )}
                 <strong>Total {money(quote.totalCents)}</strong>
               </div>
             )}

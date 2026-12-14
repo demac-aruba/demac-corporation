@@ -26,6 +26,7 @@ type Policy = Pick<Amounts, 'profitBps' | 'marketingBps' | 'operationsBps'> & {
 };
 type Item = {
   id: string;
+  kind?: 'product' | 'service';
   label: string;
   quantity: number | string;
   totalCents: number;
@@ -36,7 +37,10 @@ type Item = {
   policyVersion: number;
 };
 type Invoice = { id: string; date: string; number: string; taxBps?: number; lines: Item[] };
-type Read = { invoice: Invoice; snapshot: unknown | null; pendingReason?: string };
+type Read = { invoice: Invoice; snapshot: unknown | null; pendingReason?: string; generalSuppliesAtDispatch?: boolean };
+function dispatchOnly(data: Read, item: Item) {
+  return data.generalSuppliesAtDispatch && !item.frozenLine && (item.kind === 'service' || Boolean(item.presetId));
+}
 const unitField = {
   equipmentCostCents: 'unitEquipmentCostCents',
   materialsCostCents: 'unitMaterialsCostCents',
@@ -68,16 +72,19 @@ function AllocationFields({
   readOnly,
   requireOperations = false,
   showOperations = true,
+  showSupplies = true,
 }: {
   values: Values;
   change: (key: Field, val: string) => void;
   readOnly?: boolean;
   requireOperations?: boolean;
   showOperations?: boolean;
+  showSupplies?: boolean;
 }) {
   return (
     <div className={styles.fields}>
       {fields
+        .filter(([key]) => showSupplies || key !== 'consumablesCostCents')
         .filter(([key]) => showOperations || key !== 'operationsBps')
         .map(([key, label]) => (
           <label key={key}>
@@ -101,6 +108,7 @@ function AllocationFields({
 type Save = (action: string, data: object) => void;
 function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; save: Save }) {
   const policy = item.policy;
+  const service = item.kind === 'service' || Boolean(item.presetId);
   const [operationsMode, setOperationsMode] = useState(
     !policy ? '' : policy.operationsBps == null ? 'residual' : 'target',
   );
@@ -129,7 +137,7 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
           try {
             if (!operationsMode) throw Error('Selecciona cómo asignar el importe para operaciones.');
             const a = submittedFields(
-              requireOperations ? draft : { ...draft, operationsBps: '' },
+              { ...draft, ...(requireOperations ? {} : { operationsBps: '' }), ...(service ? { consumablesCostCents: '0' } : {}) },
               requireOperations,
             );
             save('save_allocation_policy', {
@@ -153,6 +161,7 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
           El impuesto global sobre ventas es del {(salesTaxBpsOn() / 100).toLocaleString('es-AW')} %.
         </p>
         <fieldset disabled={locked}>
+          {service && <p>Al guardar esta regla, la reposición de insumos generales se calculará solo por despacho a la van.</p>}
           <label>
             Regla de operaciones
             <select
@@ -169,6 +178,7 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
           </label>
           <AllocationFields
             values={draft}
+            showSupplies={!service}
             requireOperations={requireOperations}
             showOperations={requireOperations}
             change={(key, value) => setDraft((v) => ({ ...v, [key]: value }))}
@@ -218,7 +228,9 @@ export function DistributionPolicyEditor({
         if (data.invoice?.id !== invoiceId || !data.invoice.lines?.length)
           throw Error('La factura no se pudo verificar.');
         setDrafts(
-          Object.fromEntries(data.invoice.lines.map((line) => [line.id, initialFields(line.frozenLine)])),
+          Object.fromEntries(data.invoice.lines.map((line) => [
+            line.id, initialFields(dispatchOnly(data, line) ? { consumablesCostCents: 0 } : line.frozenLine),
+          ])),
         );
         setResult(data);
       })
@@ -298,6 +310,7 @@ export function DistributionPolicyEditor({
                     </p>
                     <AllocationFields
                       values={drafts[item.id]}
+                      showSupplies={!dispatchOnly(result, item)}
                       readOnly={Boolean(item.frozenLine)}
                       change={(key, value) =>
                         setDrafts((prev) => ({ ...prev, [item.id]: { ...prev[item.id], [key]: value } }))

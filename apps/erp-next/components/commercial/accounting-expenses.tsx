@@ -532,7 +532,12 @@ function Expenses({
                       <td>
                         {line.account.code} · {line.account.name}
                       </td>
-                      <td>{line.description}{line.purchase && <small>{line.purchase.quantity} {line.purchase.unit} · {money(line.purchase.unitLandedCostCents)} puesto en Aruba por unidad</small>}</td>
+                      <td>{line.description}{line.purchase && <small>
+                        {line.purchase.rollLength
+                          ? line.purchase.rollCount + ' × ' + line.purchase.rollLength + ' m = ' + line.purchase.quantity + ' m'
+                          : line.purchase.quantity + ' ' + line.purchase.unit}
+                        {' · '}{money(line.purchase.unitLandedCostCents)} puesto en Aruba por {line.purchase.rollLength ? 'metro' : 'unidad'}
+                      </small>}</td>
                       <td className={styles.number}>{money(line.amountCents)}</td>
                       <td>
                         {line.account.type === 'inventory_asset' &&
@@ -541,7 +546,7 @@ function Expenses({
                             if (line.purchase) {
                               const pending = pendingUnits(row, line);
                               return <>
-                                <span>{receivedUnits(row, line.lineId)} recibidos · {pending} pendientes</span>
+                                <span>{receivedUnits(row, line.lineId)} {line.purchase.unit} recibidos · {pending} {line.purchase.unit} pendientes</span>
                                 {pending > 0 && canManageStock && <button disabled={formOpen || mutation.locked}
                                   onClick={() => setReceiving({ expense: row, line })}>Recibir en depósito</button>}
                               </>;

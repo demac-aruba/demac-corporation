@@ -1,7 +1,8 @@
 'use strict';
 
 const { FieldPath } = require('firebase-admin/firestore');
-const { invoiceCashAllocation, apportion } = require('./commercialCashAllocation');
+const { invoiceCashAllocation, apportion, discountedLineAmounts } = require('./commercialCashAllocation');
+const { advanceResolver } = require('./commercialAdvanceLink');
 const { readParams, encodeCursor } = require('./commercialAccountantReport');
 
 const CURSOR_PREFIX = 'cash-v1:';
@@ -118,18 +119,21 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
   let lineRules = [];
   let matchingPolicy = null;
   if (saved.exists) {
-    const lines = new Map(invoice.lines.map(line => [line.id, line.totalCents]));
+    const lines = new Map(invoice.lines.map(line => [line.id, line]));
     const matches = Array.isArray(policy.lines) && policy.lines.length === lines.size &&
-      policy.lines.every(line => line && lines.has(line.lineId) && lines.get(line.lineId) === line.saleCents);
+      policy.lines.every(line => line && lines.has(line.lineId) && lines.get(line.lineId).totalCents === line.saleCents &&
+        (lines.get(line.lineId).discountCents ?? 0) === (line.discountCents ?? 0));
     allocation = matches ? invoiceCashAllocation({ ...metrics, snapshot: policy })
       : { ...unclassified, policyIssue: 'invalid' };
     if (allocation.status === 'complete') {
       matchingPolicy = policy;
       const byLine = new Map(policy.lines.map(line => [line.lineId, line]));
+      const discounted = policy.version === 3 ? discountedLineAmounts(policy.lines) : null;
       lineRules = invoice.lines.map(item => {
         const rule = byLine.get(item.id);
         return {
           lineId: item.id, label: item.label || item.id, sku: item.sku || '', saleCents: rule.saleCents,
+          ...(rule.discountCents ? { discountCents: rule.discountCents, adjusted: discounted.get(item.id) } : {}),
           taxBps: rule.taxBps, profitBps: rule.profitBps, marketingBps: rule.marketingBps,
           ...(rule.operationsBps != null ? { operationsBps: rule.operationsBps } : {}),
           equipmentCostCents: rule.equipmentCostCents, materialsCostCents: rule.materialsCostCents,
@@ -189,7 +193,8 @@ async function invoiceRow({ db, tx, root, doc, period, invoicePayments, replacem
     return { id: invoice.id, cumulative: allocation, entries };
   }
   return { id: invoice.id, number: invoice.number, date: invoice.date, customerName: invoice.customerName || '',
-    receipts: periodReceipts.map(({ id, date, amountCents, method, status }) => ({ id, date, amountCents, method, status })),
+    receipts: periodReceipts.map(({ id, number, date, amountCents, method, status }) =>
+      ({ id, ...(number ? {number} : {}), date, amountCents, method, status })),
     reconciliationWarnings: warnings, lineRules, ...allocation };
 }
 
@@ -201,10 +206,12 @@ function receiptDetail(doc) {
     receipt.amountCents > 0 && Math.round(Number(receipt.amount?.amount) * 100) === receipt.amountCents &&
     receipt.verificationStatus === 'office_recorded' && identifier(receipt.customerId),
   'Un cobro del período requiere conciliación de identidad, moneda o fecha.');
-  return { id: doc.id, date, amountCents: receipt.amountCents, method: receipt.method, status: receipt.status };
+  return { id: doc.id, ...(receipt.source === 'demac-commercial' && receipt.number ? { number: receipt.number } : {}),
+    date, amountCents: receipt.amountCents, method: receipt.method, status: receipt.status };
 }
 
 async function unappliedReceipts({ tx, root, docs, period }) {
+  const resolveAdvance = advanceResolver(tx, root);
   const nativeDocs = docs.filter(doc => ['appointment-operational', 'demac-commercial'].includes(doc.data().source));
   const lookup = new Map();
   const get = (kind, id) => {
@@ -219,6 +226,13 @@ async function unappliedReceipts({ tx, root, docs, period }) {
     if (receipt.status === 'voided') return null;
     const info = receiptDetail(doc);
     const linked = receipt.source === 'appointment-operational';
+    if (!linked && Object.hasOwn(receipt, 'estimateId')) {
+      const sale = await resolveAdvance(receipt);
+      if (!sale || sale.date > period.to) return {
+        ...info, reason: 'Anticipo de ' + receipt.estimateId + ' pendiente de facturar al cierre.',
+      };
+      return null; // Its original receipt date already contributed to the invoice phase.
+    }
     let invoiceId = receipt.invoiceId;
     if (linked) {
       const claim = await get('appointmentInvoices', receipt.appointmentId);

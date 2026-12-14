@@ -167,12 +167,14 @@ async function readReplenishment({ db, root, data, invoicePayments }) {
           requireThat(dateValid(date) && date >= start && date <= data.to, 'failed-precondition', 'Fecha de reposición inconsistente.');
           if (stage === 1) {
             if (r.movementId !== doc.id || !stockFunds.includes(r.bucket) || !Number.isSafeInteger(r.amountCents)) {
-              warnings.push({id:doc.id,bucket:stockFunds.includes(r.bucket)?r.bucket:null,reason:'movement_cost'});
+              warnings.push({id:doc.id,bucket:stockFunds.includes(r.bucket)?r.bucket:null,reason:'movement_cost',
+                date, itemKind:r.itemKind || ''});
               continue;
             }
             entries.push({key:'physical/'+doc.id,bucket:r.bucket,kind:'physical',amountCents:r.amountCents,
               periodCents:date>=data.from?r.amountCents:0, itemKind:r.itemKind || '',itemId:r.itemId || '',
-              movementId:doc.id,date,matchedPhysicalCents:r.matchedPhysicalCents ?? null,type:r.type || '',transferId:r.transferId || '',saleId:r.saleId || '',workOrderId:r.workOrderId || ''});
+              movementId:doc.id,date,matchedPhysicalCents:r.matchedPhysicalCents ?? null,type:r.type || '',transferId:r.transferId || '',saleId:r.saleId || '',workOrderId:r.workOrderId || '',
+              sourceLocationId:r.sourceLocationId || '',destinationLocationId:r.destinationLocationId || ''});
             if (!r.itemId || !['product','material'].includes(r.itemKind)) warnings.push({id:doc.id,bucket:r.bucket,reason:'unlinked_sku'});
           } else {
             requireThat(r.id===doc.id && stockFunds.includes(r.bucket) && cents(r.amountCents)

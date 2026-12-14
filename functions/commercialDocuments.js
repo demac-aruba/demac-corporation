@@ -4,8 +4,9 @@ const { createHash } = require('node:crypto');
 const { inputLines, paymentInput, catalogCapacity } = require('./appointmentCharges');
 const { resolveServicePriceSnapshot } = require('./servicePricingAuthority');
 const { defaultAccounts, snapshotAccount } = require('./commercialAccounting');
-const { captureOnIssue } = require('./commercialAllocationSettings');
+const { captureOnIssue, validateDiscounts, captureDiscountApproval } = require('./commercialAllocationSettings');
 const { arubaDate } = require('./commercialSalesTax');
+const { isPieceUnit } = require('./inventoryUnits');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 const MAX_LINE_CENTS = 100_000_000;
@@ -102,17 +103,26 @@ async function catalogLines(read, data, accounts, now) {
     const item = items[index];
     if (!item || item.active === false) fail('invalid_catalog_item', 'Selecciona un artículo activo del catálogo.');
     const kind = catalogKind(item);
-    if (kind === 'product' && line.quantityMillis % 1000 && !['material','consumable'].includes(item.inventoryUse)) fail('invalid_quantity', 'Este equipo se entrega por unidades enteras.');
+    if (kind === 'product' && line.quantityMillis % 1000 &&
+        (isPieceUnit(item.inventoryUnit) || !['material','consumable'].includes(item.inventoryUse)))
+      fail('invalid_quantity', 'Este artículo se entrega por unidades enteras.');
     const capacity = catalogCapacity(item);
     if (capacity && line.btu && capacity !== line.btu) fail('invalid_capacity', 'La capacidad debe coincidir con el artículo seleccionado.');
     const btu = capacity || line.btu;
     const price = resolveServicePriceSnapshot({ service: { ...item, id: line.serviceId }, pricingSettings, btu, capturedAt: now });
     const unitCents = Math.round(price.unitPrice * 100);
+    const listCents = lineMoney(unitCents, line.quantityMillis);
+    const discountCents = Object.hasOwn(inputs[index], 'discountCents') ? inputs[index].discountCents : 0;
+    if (!Number.isSafeInteger(discountCents) || discountCents < 0 || discountCents > listCents) {
+      fail('invalid_discount', 'El descuento debe estar entre cero y el importe del renglón.');
+    }
     const account = snapshotAccount(accounts, identity(inputs[index].accountId), 'income');
     return {
       id: line.id, catalogItemId: line.serviceId, sku: text(item.sku, 220), kind, ...(kind === 'product' && item.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), btu, label: text(item.name || item.label, 400) || line.serviceId,
+      ...(kind === 'product' && item.inventoryUnit ? { inventoryUnit:text(item.inventoryUnit,80) } : {}),
       description: line.description ?? (typeof item.description === 'string' ? item.description.trim().slice(0, 1000) : ''), quantity: line.quantityMillis / 1000,
-      accountId: account.id, account, unitCents, totalCents: lineMoney(unitCents, line.quantityMillis), pricingVersion: price.pricingVersion,
+      accountId: account.id, account, unitCents, ...(discountCents ? { discountCents } : {}),
+      totalCents: listCents - discountCents, pricingVersion: price.pricingVersion,
     };
   });
 }
@@ -123,16 +133,21 @@ function sumLines(lines) {
   return totalCents;
 }
 
-async function quoteFor({ data, read, now, today }) {
+async function quoteFor({ data, read, now, today, canDiscount = false, originalLines = [] }) {
+  // Replacing all lines must not let an unauthorized revision silently strip a discount.
+  const discounted = line => Boolean(line?.discountCents);
+  if (!canDiscount && (originalLines.some(discounted) || (Array.isArray(data.lines) && data.lines.some(discounted)))) {
+    fail('permission-denied', 'Solo Finanzas o Dirección pueden crear o editar documentos con descuentos.', 403);
+  }
   const [party, accounts] = await Promise.all([partySnapshot(read, data.customerId, data.propertyId), readAccounts(read)]);
   const lines = await catalogLines(read, data, accounts, now);
   const quote = { ...party, ...documentDates(data, today), terms: text(data.terms), currency: 'AWG', lines, totalCents: sumLines(lines) };
+  if (lines.some(discounted)) await validateDiscounts({ lines, date: quote.date, read });
   return { ...quote, quoteToken: createHash('sha256').update(JSON.stringify(quote)).digest('hex') };
 }
 
-async function issue({ read, type, fields, actorId, now }) {
-  const prefix = type === 'invoice' ? 'INV' : 'EST';
-  const year = fields.date.slice(0, 4);
+async function nextNumber(read, prefix, date) {
+  const year = date.slice(0, 4);
   // A dedicated series avoids colliding with numbers already issued outside DEMAC ERP.
   const counterPath = ROOT + '/counters/' + prefix + '-' + year;
   const previous = await read(counterPath);
@@ -141,16 +156,38 @@ async function issue({ read, type, fields, actorId, now }) {
   }
   const next = (previous?.last || 0) + 1;
   const number = ['DEMAC', prefix, year, String(next).padStart(6, '0')].join('-');
+  return { number, counter: { path: counterPath, value: { last: next } } };
+}
+
+async function issue({ read, type, fields, actorId, now }) {
+  const { number, counter } = await nextNumber(read, type === 'invoice' ? 'INV' : 'EST', fields.date);
   const path = documentPath(number);
   if (await read(path)) fail('number_conflict', 'El número de documento ya está asignado.', 409);
-  const paymentState = type === 'invoice' && !fields.sourceAppointmentId ? { receivedCents: 0, balanceCents: fields.totalCents } : {};
+  const receivedCents = fields.receivedCentsAtIssue ?? 0;
+  const paymentState = type === 'invoice' && !fields.sourceAppointmentId
+    ? { receivedCents, balanceCents: fields.totalCents - receivedCents } : {};
   const document = { ...fields, ...paymentState, id: number, number, type, status: 'issued', version: 1, createdBy: actorId, createdAt: now };
-  const writes = [{ path: counterPath, value: { last: next } }, { path, value: document }];
+  const writes = [counter, { path, value: document }];
   if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now }));
   return { writes, result: { document } };
 }
 
-async function estimateTransition({ action, data, actorId, now, today, read }) {
+// Older approved estimates predate advances and have neither field.
+function commercialBalance(document) {
+  const { totalCents } = document;
+  let { receivedCents, balanceCents } = document;
+  if (document.type === 'estimate' && receivedCents === undefined && balanceCents === undefined) {
+    receivedCents = 0;
+    balanceCents = totalCents;
+  }
+  if (!Number.isSafeInteger(totalCents) || !Number.isSafeInteger(receivedCents) || receivedCents < 0 ||
+      !Number.isSafeInteger(balanceCents) || balanceCents < 0 || balanceCents !== totalCents - receivedCents) {
+    fail('payment_balance', 'Revisa los cobros y el saldo pendiente del documento.', 409);
+  }
+  return { receivedCents, balanceCents };
+}
+
+async function estimateTransition({ action, data, actorId, now, today, read, canDiscount }) {
   const estimateId = identity(data.estimateId);
   const path = documentPath(estimateId);
   const estimate = await read(path);
@@ -161,7 +198,7 @@ async function estimateTransition({ action, data, actorId, now, today, read }) {
     if (data.date !== estimate.date || data.customerId !== estimate.customerId || (data.propertyId || '') !== estimate.propertyId) {
       fail('estimate_identity', 'El cliente, la propiedad y la fecha de emisión pertenecen al documento original.');
     }
-    const { quoteToken, ...quote } = await quoteFor({ data, read, now, today });
+    const { quoteToken, ...quote } = await quoteFor({ data, read, now, today, canDiscount, originalLines: estimate.lines });
     if (data.quoteToken !== quoteToken) fail('quote_changed', 'Revisa los importes y las cuentas antes de guardar la revisión.', 409);
     const revisionPath = path + '/revisions/' + estimate.version;
     if (await read(revisionPath)) fail('revision_conflict', 'El historial del estimate requiere revisión.', 409);
@@ -173,15 +210,24 @@ async function estimateTransition({ action, data, actorId, now, today, read }) {
     if (estimate.dueDate && estimate.dueDate < today) fail('expired_estimate', 'El estimate ha vencido. Emite una propuesta vigente.', 409);
     const approvalReference = text(data.approvalReference, 400);
     if (!approvalReference) fail('approval_required', 'Indica la referencia de la aprobación del cliente.');
-    const document = { ...estimate, version: estimate.version + 1, status: 'approved', approvalReference, approvedAt: now, approvedBy: actorId };
-    return { writes: [{ path, value: document }], result: { document } };
+    const document = { ...estimate, version: estimate.version + 1, status: 'approved', approvalReference, approvedAt: now, approvedBy: actorId,
+      receivedCents: 0, balanceCents: estimate.totalCents };
+    const writes = [{ path, value: document }];
+    if (document.lines.some(line => line.discountCents)) {
+      writes.push(await captureDiscountApproval({ estimate: document, read, actorId, now }));
+    }
+    return { writes, result: { document } };
   }
   if (estimate.status !== 'approved' || estimate.invoiceId || !estimate.approvalReference) fail('invalid_transition', 'Solo se puede convertir una vez un estimate aprobado.', 409);
   const dates = documentDates(data, today);
   if (dates.date < estimate.date) fail('invalid_date', 'La factura debe tener fecha igual o posterior al estimate.');
   const { customerId, customerName, propertyId, propertyName, currency, terms, lines, totalCents } = estimate;
+  // One bidirectional link applies all earlier advances. The original receipts keep
+  // their business dates, numbers, estimate IDs and methods, including on retries.
+  const { receivedCents } = commercialBalance(estimate);
   const planned = await issue({ read, type: 'invoice', actorId, now, fields: {
     ...dates, customerId, customerName, propertyId, propertyName, currency, terms, lines, totalCents,
+    receivedCentsAtIssue: receivedCents,
     sourceEstimateId: estimate.id, sourceEstimateVersion: estimate.version, approvalReference: estimate.approvalReference,
   } });
   planned.writes.push({ path, value: { ...estimate, status: 'converted', version: estimate.version + 1, invoiceId: planned.result.document.id, convertedAt: now, convertedBy: actorId } });
@@ -209,12 +255,14 @@ async function issueAppointment({ data, actorId, now, today, read, readAppointme
     if ((!item && !nativeService) || !byLine.has(lineId)) fail('invalid_closure', 'La línea de la cita necesita revisión de catálogo y cuenta.', 409);
     const [line] = inputLines([{ id: lineId, quantity: source.quantity }]);
     const kind = nativeService ? 'service' : catalogKind(item);
-    if ((kind === 'product' && line.quantityMillis % 1000 && !['material','consumable'].includes(item?.inventoryUse)) || source.totalCents !== lineMoney(source.unitCents, line.quantityMillis)) {
+    if ((kind === 'product' && line.quantityMillis % 1000 && (isPieceUnit(item?.inventoryUnit) ||
+        !['material','consumable'].includes(item?.inventoryUse))) || source.totalCents !== lineMoney(source.unitCents, line.quantityMillis)) {
       fail('invalid_closure', 'Las cantidades o importes de la cita requieren revisión.', 409);
     }
     const account = snapshotAccount(accounts, byLine.get(lineId), 'income');
     return {
       id: lineId, catalogItemId, sku: text(item?.sku, 220), kind, ...(kind === 'product' && item?.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), presetId: nativeService ? source.presetId : '', label: text(source.label || item?.name || source.presetId, 1000),
+      ...(kind === 'product' && item?.inventoryUnit ? {inventoryUnit:text(item.inventoryUnit,80)} : {}),
       description: text(source.description, 1000), quantity: line.quantityMillis / 1000, accountId: account.id, account,
       unitCents: source.unitCents, totalCents: source.totalCents, pricingVersion: source.pricingVersion || 'appointment-closing',
     };
@@ -229,44 +277,57 @@ async function issueAppointment({ data, actorId, now, today, read, readAppointme
   return planned;
 }
 
-async function recordInvoicePayment({ data, actorId, now, read }) {
-  const invoiceId = identity(data.invoiceId);
-  const path = documentPath(invoiceId);
+async function recordCommercialPayment({ action, data, actorId, now, read }) {
+  const advance = action === 'record_estimate_payment';
+  const link = advance ? 'estimateId' : 'invoiceId';
+  const documentId = identity(data[link]);
+  const path = documentPath(documentId);
   const requestId = identity(data.requestId);
   const receiptId = 'demac-commercial-' + createHash('sha256').update(JSON.stringify([actorId, requestId])).digest('hex');
   const receiptPath = 'payments/' + receiptId;
-  const [invoice, priorReceipt] = await Promise.all([read(path), read(receiptPath)]);
-  if (!invoice || invoice.id !== invoiceId || invoice.type !== 'invoice' || invoice.status !== 'issued') {
+  const [sale, priorReceipt] = await Promise.all([read(path), read(receiptPath)]);
+  if (advance) {
+    if (!sale || sale.id !== documentId || sale.type !== 'estimate' || sale.status !== 'approved' ||
+        sale.invoiceId || !sale.approvalReference) {
+      fail('invalid_transition', 'Registra anticipos solo en un estimate aprobado y sin convertir.', 409);
+    }
+  } else if (!sale || sale.id !== documentId || sale.type !== 'invoice' || sale.status !== 'issued') {
     fail('invoice_missing', 'Selecciona una factura emitida.', 404);
   }
-  if (invoice.sourceAppointmentId) fail('use_appointment_receipts', 'Registra el pago desde la cita vinculada.', 409);
-  if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion !== invoice.version || priorReceipt) {
-    fail('version_conflict', 'Actualiza la factura antes de continuar.', 409);
+  if (sale.sourceAppointmentId) fail('use_appointment_receipts', 'Registra el pago desde la cita vinculada.', 409);
+  if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion !== sale.version || priorReceipt) {
+    fail('version_conflict', 'Actualiza el documento antes de continuar.', 409);
   }
   businessDate(data.receivedDate);
   const payment = paymentInput({ amount: data.amount, method: data.method, reference: data.reference, receivedDate: data.receivedDate }, new Date(now));
-  if (!Number.isSafeInteger(invoice.receivedCents) || invoice.receivedCents < 0 || !Number.isSafeInteger(invoice.balanceCents) ||
-      invoice.balanceCents !== invoice.totalCents - invoice.receivedCents || payment.amountCents > invoice.balanceCents) {
-    fail('payment_balance', 'Revisa el pago y el saldo pendiente de la factura.', 409);
+  const { receivedCents, balanceCents } = commercialBalance(sale);
+  if (payment.amountCents > balanceCents) {
+    fail('payment_balance', 'El cobro supera el saldo pendiente del documento.', 409);
   }
-  const receipt = { id: receiptId, invoiceId, source: 'demac-commercial', currency: 'AWG',
-    customerId: invoice.customerId, customerName: invoice.customerName, propertyId: invoice.propertyId, createdBy: actorId, createdAt: now,
+  const { number, counter } = await nextNumber(read, 'PAY', payment.receivedDate);
+  // A separate uniqueness claim protects the sequence even if its counter is lost.
+  // The canonical payment ID remains bound to actor and command, not to a number.
+  const numberPath = ROOT + '/paymentNumbers/' + number;
+  if (await read(numberPath)) fail('number_conflict', 'El número de recibo ya está asignado.', 409);
+  const receipt = { id: receiptId, number, [link]: documentId, source: 'demac-commercial', currency: 'AWG',
+    customerId: sale.customerId, customerName: sale.customerName, propertyId: sale.propertyId, createdBy: actorId, createdAt: now,
     ...payment, amount: { amount: payment.amountCents / 100, currency: 'AWG' }, status: 'recorded', verificationStatus: 'office_recorded' };
-  const document = { ...invoice, receivedCents: invoice.receivedCents + receipt.amountCents,
-    balanceCents: invoice.balanceCents - receipt.amountCents, version: invoice.version + 1 };
-  return { writes: [{ path: receiptPath, value: receipt }, { path, value: document }], result: { document, receipt } };
+  const document = { ...sale, receivedCents: receivedCents + receipt.amountCents,
+    balanceCents: balanceCents - receipt.amountCents, version: sale.version + 1 };
+  return { writes: [counter, { path: numberPath, value: { receiptId } }, { path: receiptPath, value: receipt },
+    { path, value: document }], result: { document, receipt } };
 }
 
 // Called inside the API's authenticated transaction. The caller also writes its request receipt
 // and immutable actor audit in that transaction. Returns a plan, with no external side effects.
-async function planCommercialDocument({ action, data, actorId, now, read, readAppointmentForInvoice }) {
+async function planCommercialDocument({ action, data, actorId, now, read, readAppointmentForInvoice, canDiscount = false }) {
   identity(actorId);
   const instant = new Date(now);
   const captured = instant.toISOString();
   const today = arubaDate(instant);
-  const context = { action, data, actorId, now: captured, today, read, readAppointmentForInvoice };
+  const context = { action, data, actorId, now: captured, today, read, readAppointmentForInvoice, canDiscount };
   if (['update_estimate', 'approve_estimate', 'convert_estimate'].includes(action)) return estimateTransition(context);
-  if (action === 'record_invoice_payment') return recordInvoicePayment(context);
+  if (action === 'record_invoice_payment' || action === 'record_estimate_payment') return recordCommercialPayment(context);
   if (action === 'create_appointment_invoice') return issueAppointment(context);
   if (!['quote_document', 'create_estimate', 'create_invoice'].includes(action)) fail('unknown_action', 'Acción comercial desconocida.');
   const { quoteToken, ...quote } = await quoteFor(context);

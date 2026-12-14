@@ -147,6 +147,38 @@ test('receipt uses cents, Aruba date, immutable identity and source; no direct p
   await rejects(run('record_invoice_payment', { ...pay, expectedVersion: 3, requestId: 'other' }), 'use_appointment_receipts');
 });
 
+test('only approved estimates accept advances including full payment, with independent annual PAY series', async () => {
+  const { run, create, records } = workspace();
+  const estimate = await create();
+  const pay = { estimateId: estimate.id, expectedVersion: 1, amount: '900.00',
+    method: 'pos', reference: 'PAY-TEST', receivedDate: basic.date, requestId: 'first' };
+  await rejects(run('record_estimate_payment', pay), 'invalid_transition');
+  const { document: approved } = await run('approve_estimate', {
+    estimateId: estimate.id, expectedVersion: 1, approvalReference: 'Aceptado',
+  });
+  const first = await run('record_estimate_payment', { ...pay, expectedVersion: approved.version });
+  assert.equal(first.receipt.number, 'DEMAC-PAY-2026-000001');
+  assert.equal(first.document.balanceCents, 43750);
+  const next = { ...pay, amount: '437.50', expectedVersion: first.document.version, requestId: 'second' };
+  records.delete(root + '/counters/PAY-2026');
+  await rejects(run('record_estimate_payment', next), 'number_conflict');
+  records.set(root + '/counters/PAY-2026', { last: 999999 });
+  await rejects(run('record_estimate_payment', next), 'invalid_counter');
+  const nextYear = { now: '2027-01-01T13:00:00Z' };
+  const second = await run('record_estimate_payment', { ...next, receivedDate: '2027-01-01' }, nextYear);
+  assert.equal(second.receipt.number, 'DEMAC-PAY-2027-000001');
+  assert.equal(second.document.balanceCents, 0);
+  assert.equal(records.get(root + '/paymentNumbers/' + second.receipt.number).receiptId, second.receipt.id);
+  const { document: invoice } = await run('convert_estimate', {
+    estimateId: estimate.id, expectedVersion: second.document.version, date: '2027-01-01',
+  }, nextYear);
+  assert.equal(invoice.balanceCents, 0);
+  assert.equal(invoice.receivedCents, invoice.totalCents);
+  assert.equal(invoice.sourceEstimateId, estimate.id);
+  assert.equal(invoice.number, 'DEMAC-INV-2027-000001');
+  assert.equal([...records.keys()].filter(k => k.startsWith('payments/')).length, 2);
+});
+
 function appointmentFixture() {
   const closure = { appointmentId: 'appointment-1', customerId, propertyId: 'site', chargeVersion: 5, lines: [
     { id: 'actual-labor', catalogItemId: 'install', description: 'Reparación aprobada', quantity: 1, unitCents: 13500, totalCents: 13500 },

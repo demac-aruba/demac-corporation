@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildAllocationSnapshot, invoiceCashAllocation } = require('./commercialCashAllocation');
+const { buildAllocationSnapshot, discountedLineAmounts, invoiceCashAllocation } = require('./commercialCashAllocation');
 
 function policy(saleCents, options = {}) {
   return { saleCents, taxBps: 700, profitBps: 1200, marketingBps: 500,
@@ -215,6 +215,93 @@ test('each cent of the signed operating reconciliation is preserved across small
       if (i === gross) assert.equal(Math.abs(target.pendingCents) + Math.abs(variance.pendingCents),0);
       previousTarget = target.throughCents;
       previousVariance = variance.throughCents;
+    }
+  }
+});
+
+test('line discounts keep fixed replacement, tax on net and private weights throughout uneven installments', () => {
+  const snapshot = buildAllocationSnapshot([
+    policy(90000, { lineId:'air', discountCents:10000, equipmentCostCents:60000, profitBps:2000, marketingBps:500, operationsBps:800 }),
+    policy(17000, { lineId:'pipe', discountCents:3000, materialsCostCents:7600, profitBps:3000, marketingBps:1000, operationsBps:1500 }),
+    policy(10000, { lineId:'labor', discountCents:2500, profitBps:2000, marketingBps:1200 }),
+    policy(1000, { lineId:'regular', profitBps:1000, marketingBps:1500, operationsBps:4000 }),
+  ]);
+  assert.equal(snapshot.version, 3);
+  assert.deepEqual(Object.fromEntries(discountedLineAmounts(snapshot.lines)), {
+    air: { tax:6300, profit:14364, marketing:3591, operations:5745 },
+    pipe: { tax:1190, profit:4479, marketing:1492, operations:2239 },
+    labor: { tax:700, profit:2000, marketing:1200, operations:6100 },
+  });
+  const expected = { tax:8260, profit:20943, marketing:6433, equipment:60000, materials:7600, consumables:0, operations:14764 };
+  const data = { totalCents:118000, snapshot, receipts:[payment('advance','2026-12-01',77681), payment('later',second.date,40319)] };
+  const week = report(data), next = report({ ...data, from:second.date, to:second.date });
+  assert.equal(week.outstandingCents, 40319);
+  assert.deepEqual(destinations(week, 'accrualInPeriodCents'), expected);
+  assert.deepEqual(destinations(next, 'throughCents'), expected);
+  assert.equal(next.outstandingCents, 0);
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(next.buckets[key].accrualInPeriodCents, 0);
+    assert.equal(week.buckets[key].periodCents + next.buckets[key].periodCents, value);
+  }
+  for (const period of [week, next]) {
+    const { target, variance } = period.operationsBreakdown;
+    assert.equal(target.periodCents + variance.periodCents, period.buckets.operations.periodCents);
+  }
+  assert.equal(report({...data, snapshot:{...snapshot, version:2}}).policyIssue, 'invalid');
+});
+
+test('discounted operations uses the original remainder or explicit target including zero', () => {
+  const line = policy(90000, {lineId:'split', discountCents:10000, equipmentCostCents:60000, profitBps:2000, marketingBps:500});
+  const run = override => report({totalCents:90000, snapshot:buildAllocationSnapshot([{...line,...override}])});
+  const residual = run({});
+  assert.equal(residual.operationsBreakdown, null);
+  assert.equal(residual.buckets.operations.plannedCents, 5745);
+  assert.equal(run({operationsBps:0}).buckets.operations.plannedCents, 0);
+  assert.equal(run({operationsBps:800}).operationsBreakdown.variance.plannedCents, 5745 - 7200);
+  assert.equal(run({operationsBps:0, marketingBps:0, profitBps:0}).buckets.operations.plannedCents, 23700);
+  assert.equal(run({taxBps:600}).buckets.tax.plannedCents, 5400);
+  for (const discountCents of [-100, null, 0, 0.5, Number.MAX_SAFE_INTEGER])
+    assert.throws(() => run({discountCents}), {code:'allocation_policy'});
+  assert.throws(() => run({equipmentCostCents:83701}), {code:'allocation_policy'});
+  assert.equal(run({equipmentCostCents:83700}).buckets.operations.plannedCents, 0);
+});
+
+test('the tax rounding cent of a mixed invoice is covered once, or pricing requires review', () => {
+  const regular = policy(4, {lineId:'regular', equipmentCostCents:4, profitBps:0, marketingBps:0});
+  const discount = policy(4, {lineId:'discount', discountCents:1, operationsBps:0});
+  const snapshot = buildAllocationSnapshot([regular, discount]);
+  const sale = report({totalCents:8, snapshot, receipts:[payment('eight', first.date, 8)]});
+  assert.equal(sale.buckets.tax.plannedCents, 1);
+  assert.equal(sale.buckets.operations.plannedCents, 0);
+  assert.equal(discountedLineAmounts(snapshot.lines).get('discount').tax, 1);
+  const tight = {...discount, materialsCostCents:4};
+  assert.throws(() => buildAllocationSnapshot([regular,tight]), {code:'allocation_policy'});
+  const covered = buildAllocationSnapshot([{...regular,equipmentCostCents:3},tight]);
+  assert.equal(discountedLineAmounts(covered.lines).get('discount').tax, 0);
+  assert.equal(report({totalCents:8,snapshot:covered}).buckets.operations.plannedCents, 0);
+  const tiny = Array.from({length:20}, (_, i) => policy(1, {lineId:'tiny'+i, discountCents:1}));
+  const tinyPlan = buildAllocationSnapshot(tiny);
+  assert.equal(report({totalCents:20,snapshot:tinyPlan}).buckets.tax.plannedCents, 1);
+  assert.equal([...discountedLineAmounts(tiny).values()].reduce((sum,row)=>sum+row.tax,0), 1);
+});
+
+test('a discount protects exact proportional tax and stock at 70% and every cent reconciles', () => {
+  const line = policy(90000, {lineId:'air',discountCents:10000,equipmentCostCents:60000,profitBps:2000,marketingBps:500,operationsBps:800});
+  const plan = buildAllocationSnapshot([line]);
+  const at = cents => invoiceCashAllocation({ ...period, totalCents:90000, snapshot:plan, receipts:[payment('card',invoiceDate,cents)] });
+  const paid = at(63000);
+  assert.equal(paid.buckets.tax.periodCents,4410);
+  assert.equal(paid.buckets.equipment.periodCents,42000);
+  for (const base of [0, 50, 10101, 62949, 89900]) {
+    let previous = null;
+    for (let cents = base+1; cents <= base+100; cents++) {
+      const buckets = at(cents).buckets;
+      assert.equal(Object.values(buckets).reduce((total,b) => total+b.throughCents,0),cents);
+      for (const [key,value] of Object.entries(buckets)) {
+        assert.ok(value.throughCents >= (previous?.[key].throughCents || 0));
+        assert.ok(value.throughCents <= value.plannedCents);
+      }
+      previous = buckets;
     }
   }
 });

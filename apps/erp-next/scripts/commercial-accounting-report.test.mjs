@@ -158,3 +158,28 @@ test('period with mixed item targets retains historic residuals and counts the o
     ...material.operationsBreakdown, variance: amounts(0),
   }}], []));
 });
+
+test('applying a previous advance discloses its destinations separately from current cash', async () => {
+  const { summarizeDistribution, destinationKeys } = await import('../components/commercial/cash-distribution-model.ts');
+  const amount = { tax: 4410, equipment: 42000, operations: 16590 };
+  const bill = {
+    id:'new', status:'complete', receipts:[], cashBeforeCents:63000, cashInPeriodCents:0,
+    allocatedCashInPeriodCents:0, accrualInPeriodCents:90000, outstandingCents:27000,
+    buckets:Object.fromEntries(destinationKeys.map(key => {
+      const beforeCents = amount[key] || 0;
+      const plannedCents = beforeCents * 10 / 7;
+      return [key,{plannedCents,beforeCents,periodCents:0,throughCents:beforeCents,
+        pendingCents:plannedCents-beforeCents,accrualInPeriodCents:plannedCents}];
+    })),
+  };
+  const totals = summarizeDistribution([bill],[]);
+  assert.equal(totals.cash,0);
+  assert.equal(totals.reserved,0);
+  assert.equal(totals.invoiced,90000);
+  assert.equal(totals.priorAdvances.total,63000);
+  assert.equal(totals.priorAdvances.byDestination.equipment,42000);
+  assert.equal(totals.priorAdvances.byDestination.tax,4410);
+  bill.accrualInPeriodCents=0;
+  for (const bucket of Object.values(bill.buckets)) bucket.accrualInPeriodCents=0;
+  assert.equal(summarizeDistribution([bill],[]).priorAdvances.total,0);
+});

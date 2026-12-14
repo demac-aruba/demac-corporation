@@ -8,6 +8,7 @@ export function CatalogAllocationFields({ draft, change, price, priceMode, physi
   draft: RuleDraft; change: (draft: RuleDraft) => void; price: string; priceMode: string; physicalProduct: boolean; setPrice: (value: string) => void;
 }) {
   const fixed = ['fixed', 'per_unit'].includes(priceMode);
+  const priorSupply = !physicalProduct && !/^0+(?:[.,]0+)?$/.test(draft.consumables.trim());
   let preview, error = '';
   try { preview = catalogPricePreview(policyValues(draft), fixed ? price : ''); }
   catch (cause) { error = cause instanceof Error ? cause.message : 'Revisa los importes.'; }
@@ -18,9 +19,15 @@ export function CatalogAllocationFields({ draft, change, price, priceMode, physi
   );
   return <div className={styles.policyFields}>
     <p>Introduce el costo unitario a reponer, puesto en Aruba. Incluye transporte e importación una sola vez. Usa cero en los destinos que no correspondan.</p>
-    <div className={styles.grid3}>
-      {input('equipment', 'Equipos y productos (Afl)')}{input('materials', 'Materiales (Afl)')}{input('consumables', 'Insumos (Afl)')}
+    <div className={physicalProduct ? styles.grid3 : styles.grid2}>
+      {input('equipment', 'Equipos y productos (Afl)')}{input('materials', 'Materiales medibles (Afl)')}
+      {physicalProduct && input('consumables', 'Insumos facturables (Afl)')}
     </div>
+    {!physicalProduct && <p>Los insumos de uso general se reponen al despacharlos a la van. No se cargan por servicio.</p>}
+    {priorSupply && <p className={styles.error}>Revisa el costo anterior de insumos antes de guardar la regla.
+      <button type="button" className={styles.button} onClick={() => change({ ...draft, consumables: '0' })}>
+        Quitar insumos de esta regla
+      </button></p>}
     {physicalProduct && ['equipment','materials','consumables'].every(k => /^0+(?:[.,]0+)?$/.test(String(draft[k as keyof RuleDraft]).trim())) && <label className={styles.checkbox}><input type="checkbox" checked={draft.confirmedZeroCost}
       onChange={e => change({ ...draft, confirmedZeroCost: e.target.checked })} />Confirmo que este producto tiene costo de reposición cero.</label>}
     <p>Impuesto global sobre ventas · <strong>{(salesTaxBpsOn() / 100).toLocaleString('es-AW')} %</strong></p>

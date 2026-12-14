@@ -946,3 +946,180 @@ test("opening stock uses its approved per-unit catalog basis including explicit 
     if (expected !== null) assert.equal(event.costEvidence.policyVersion, 1);
   }
 });
+
+function cableFixture(warehouse = 0) {
+  const itemId = "prod-12k";
+  const cable = { itemKind: "product", itemId };
+  const seed = productSeed(warehouse, 0);
+  Object.assign(seed.services[itemId], { inventoryUse: "material", inventoryUnit: "m", name: "Cable de señal", basePrice: 10 });
+  seed.workOrders["WO-2"] = { status: "Confirmada", vanId: "VAN-1" };
+  const db = makeDb(seed);
+  const api = apiFor(db);
+  const count = (rollCounts, onHand, requestId = "add-rolls") => api.setStockLevel({
+    requestId, ...cable, locationId: WAREHOUSE_LOCATION_ID, onHand, rollCounts,
+  }, actor);
+  const move = (rollId, quantity, requestId, sourceLocationId = "WH-MAIN", destinationLocationId = "VAN-1") =>
+    api.createTransfer({ requestId, sourceLocationId, destinationLocationId, lines: [{ ...cable, rollId, quantity }] }, actor);
+  const ship = async (rollId, quantity, requestId, from, to) => {
+    const { transfer } = await move(rollId, quantity, requestId, from, to);
+    await api.pickupTransfer({ requestId: requestId + "-out", transferId: transfer.id }, actor);
+    await api.receiveTransfer({ requestId: requestId + "-in", transferId: transfer.id }, actor);
+    return transfer;
+  };
+  const issue = (rollId, quantity, requestId, workOrderId = "WO-1", locationId = "VAN-1") =>
+    api.issueToWorkOrder({ requestId, ...cable, rollId, quantity, workOrderId, locationId }, actor);
+  const item = async () => (await api.getSnapshot()).items.find(value => value.id === itemId);
+  return { db, api, cable, count, move, ship, issue, item };
+}
+
+test("50 m and 100 m rolls of one SKU keep independent van balances after customer use", async () => {
+  const { db, api, count, ship, issue, item } = cableFixture();
+  await count([50,100],150);
+  const start = await item();
+  assert.equal(start.companyOnHand,150);
+  assert.equal(start.price,10);
+  const [small, large] = start.rolls;
+  assert.notEqual(small.id,large.id);
+  assert.deepEqual([small.capacity,large.capacity],[50,100]);
+  assert.equal((await count([50,100],150)).replayed,true);
+  await assert.rejects(count([100,50],150), {code:"idempotency_conflict"});
+  assert.equal(stock(db).rolls.length,2);
+
+  const one = await ship(small.id,50,"ship-50m");
+  const two = await ship(large.id,100,"ship-100m");
+  assert.equal(one.lines[0].rollCapacity,50);
+  assert.equal(two.lines[0].rollCapacity,100);
+  assert.equal(balance(db,"WH-MAIN").onHand,0);
+  assert.equal(balance(db,"VAN-1").onHand,150);
+  assert.equal((await item()).companyOnHand,150);
+
+  const use = await issue(small.id,10,"customer-one");
+  assert.equal(use.movement.quantity*start.price,100);
+  assert.equal(use.movement.rollId,small.id);
+  assert.equal(use.movement.rollRemaining,40);
+  assert.equal((await issue(small.id,10,"customer-one")).replayed,true);
+  await assert.rejects(issue(large.id,10,"customer-one"),{code:"idempotency_conflict"});
+  assert.equal(balance(db,"VAN-1").onHand,140);
+  await assert.rejects(issue(small.id,41,"short-roll"),{code:"insufficient_stock"});
+  await assert.rejects(issue(undefined,10,"bypass-id"),{code:"insufficient_stock"});
+  await assert.rejects(issue(small.id,1.0001,"precision"),{code:"invalid_request"});
+  const second = await issue(small.id,2.125,"customer-two","WO-2");
+  assert.equal(second.movement.rollRemaining,37.875);
+  assert.deepEqual((await item()).rolls.map(r=>r.remaining),[37.875,100]);
+  assert.equal((await item()).companyOnHand,137.875);
+
+  await ship(small.id,37.875,"return-small","VAN-1","WH-MAIN");
+  assert.equal(balance(db,"VAN-1").onHand,100);
+  assert.equal(balance(db,"WH-MAIN").onHand,37.875);
+  assert.deepEqual((await item()).rolls.find(r=>r.id===small.id),
+    {...small,remaining:37.875});
+  await assert.rejects(issue(small.id,5,"wrong-van"),{code:"invalid_request"});
+  assert.equal((await issue(large.id,100,"finish-roll")).movement.rollRemaining,0);
+  assert.equal((await item()).rolls.length,1);
+  assert.equal((await item()).companyOnHand,37.875);
+  assert.equal((await api.getSnapshot()).movements.filter(e => e.type === "issue_to_work_order").length,3);
+});
+
+test("dispatch reserves exactly one selected roll, supports cancellation and keeps it whole in transit", async () => {
+  const { db, api, cable, count, move, item } = cableFixture();
+  await count([50,100],150);
+  const [small, large] = (await item()).rolls;
+  const invalid = {code:"invalid_request"};
+  await assert.rejects(move(small.id,10,"cut-transfer"),invalid);
+  await assert.rejects(move(undefined,10,"no-source"),{code:"insufficient_stock"});
+  await assert.rejects(api.createTransfer({requestId:"two-lines", sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",
+    lines:[small,large].map(r=>({...cable,rollId:r.id,quantity:r.capacity}))},actor), invalid);
+  const {transfer} = await move(small.id,50,"reserve-roll");
+  assert.equal((await move(small.id,50,"reserve-roll")).replayed,true);
+  await assert.rejects(move(large.id,100,"reserve-roll"),{code:"idempotency_conflict"});
+  await assert.rejects(move(small.id,50,"on-hold-2"),{code:"insufficient_stock"});
+  const held = (await item()).rolls[0];
+  assert.equal(held.reservationId,transfer.id);
+  assert.equal(held.reservedQuantity,50);
+  await api.cancelTransfer({requestId:"cancel-roll",transferId:transfer.id},actor);
+  assert.deepEqual((await item()).rolls[0],small);
+  assert.equal(balance(db,"WH-MAIN").reserved,0);
+  const sale = (await move(small.id,50,"reserve-again")).transfer;
+  const args = { requestId:"pickup-roll", transferId:sale.id };
+  await assert.rejects(api.pickupTransfer({...args,lines:[{...cable,pickedQuantity:30}]},actor),invalid);
+  assert.equal(balance(db,"WH-MAIN").onHand,150);
+  await api.pickupTransfer(args,actor);
+  assert.equal((await api.pickupTransfer(args,actor)).replayed,true);
+  const transit = await item();
+  assert.deepEqual([transit.companyOnHand, transit.inTransit, transit.rolls.length],[150,50,1]);
+  assert.equal(transit.rolls[0].id,large.id);
+  const claim = { ...args, requestId:"receive-roll" };
+  await assert.rejects(api.receiveTransfer({...claim,lines:[{...cable,receivedQuantity:49}],discrepancyNote:"short"},actor),invalid);
+  assert.equal((await item()).inTransit,50);
+  await api.receiveTransfer(claim,actor);
+  assert.equal((await api.receiveTransfer(claim,actor)).replayed,true);
+  assert.equal((await item()).rolls.find(r=>r.id===small.id).locationId,"VAN-1");
+  assert.equal((await item()).companyOnHand,150);
+});
+
+test("roll opening is additive, keeps loose stock distinct and blocks counts that erase identified metres",async()=>{
+  const {db,api,cable,count,item,issue,move}=cableFixture(5.5);
+  await assert.rejects(count([50],50),{code:"invalid_request"});
+  await assert.rejects(count([50.5],56),{code:"invalid_request"});
+  const data={...cable,requestId:"open-roll",locationId:"WH-MAIN",onHand:55.5,rollCounts:[50],minimum:0,target:0};
+  await api.updateLocationInventoryState(data,actor);
+  assert.equal((await api.updateLocationInventoryState(data,actor)).replayed,true);
+  await assert.rejects(api.updateLocationInventoryState({...data,requestId:"bad-count",onHand:49,rollCounts:undefined},actor),
+    {code:"invalid_request"});
+  await assert.rejects(count(undefined,30,"bad-count-2"),{code:"invalid_request"});
+  await assert.rejects(move(undefined,6,"loose-short"),{code:"insufficient_stock"});
+  await issue(undefined,5.5,"loose-use","WO-1","WH-MAIN");
+  assert.equal(balance(db,"WH-MAIN").onHand,50);
+  assert.equal((await item()).rolls[0].remaining,50);
+  stock(db).rolls[0].privateCostCents=123456;
+  assert.equal("privateCostCents" in (await item()).rolls[0],false);
+  const denied = await api.handle({method:"POST",headers:{authorization:"Bearer synthetic"},body:{action:"create_transfer",data:{
+    requestId:"loose-no",sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",lines:[{...cable,quantity:1}]}}});
+  assert.equal(denied.status,409);
+  assert.equal(denied.body.error.code,"insufficient_stock");
+});
+
+test("bracket quantities are whole units even when sold as materials", async () => {
+  const {db,api,cable,count,issue,move} = cableFixture(2);
+  Object.assign(db.stores.get("services").get(cable.itemId), {name:"Bracket",inventoryUnit:"unidad"});
+  await assert.rejects(count([50],52),{code:"invalid_request"});
+  await assert.rejects(move("fake",1,"wrong-unit"),{code:"invalid_request"});
+  await assert.rejects(move(undefined,1.5,"fraction-dispatch"),{code:"invalid_request"});
+  await assert.rejects(api.createTransfer({requestId:"fractions-merged",sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",
+    lines:[0.5,0.5].map(quantity=>({...cable,quantity}))},actor),{code:"invalid_request"});
+  const {transfer}=await move(undefined,2,"two-brackets");
+  await api.pickupTransfer({transferId:transfer.id,requestId:"pickup-brackets"},actor);
+  await api.receiveTransfer({transferId:transfer.id,requestId:"receive-brackets"},actor);
+  await assert.rejects(issue(undefined,0.5,"half-piece"),{code:"invalid_request"});
+  await issue(undefined,1,"use-bracket");
+  assert.equal(balance(db,"VAN-1").onHand,1);
+});
+
+test("malformed roll scans cannot change a pending transfer or claim another roll", async () => {
+  const { api, cable, count, move, item } = cableFixture();
+  await count([50,50],100);
+  const [first,second] = (await item()).rolls;
+  const {transfer} = await move(first.id,50,"request-scan");
+  const leg = {requestId:"scan-dispatch",transferId:transfer.id,lines:[{...cable,rollId:second.id,quantity:50}]};
+  await assert.rejects(api.pickupTransfer(leg,actor),{code:"invalid_request"});
+  assert.equal((await item()).rolls.find(r=>r.id===first.id).reservedQuantity,50);
+  await api.pickupTransfer({...leg,lines:[{...leg.lines[0],rollId:first.id}]},actor);
+  await assert.rejects(api.receiveTransfer({...leg,requestId:"wrong-claim"},actor),{code:"invalid_request"});
+  const transit = await item();
+  assert.equal(transit.inTransit,50);
+  assert.equal(transit.rolls[0].id,second.id);
+  assert.equal("inTransitRollCount" in transit,false);
+  assert.equal(transit.companyOnHand,100);
+});
+
+test("an inactive operator cannot create a metered transfer via HTTP", async () => {
+  const { db, api, cable, count, item } = cableFixture();
+  await count([50],50);
+  const rollId=(await item()).rolls[0].id;
+  db.stores.get("users").get(actor.uid).active=false;
+  const reply = await api.handle({method:"POST",headers:{authorization:"Bearer synthetic"},body:{action:"create_transfer",
+    data:{requestId:"blocked-dispatch",sourceLocationId:"WH-MAIN",destinationLocationId:"VAN-1",lines:[{...cable,rollId,quantity:50}]}}});
+  assert.equal(reply.status,403);
+  assert.equal(db.stores.get("inventoryTransfers").size,0);
+  assert.equal(balance(db,"WH-MAIN").reserved,0);
+});

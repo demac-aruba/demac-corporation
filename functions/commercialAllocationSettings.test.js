@@ -257,3 +257,116 @@ test('the global business-date helper follows Aruba midnight and rejects invalid
   assert.equal(salesTaxBpsOn('2026-12-07'), 700);
   assert.throws(()=>salesTaxBpsOn('2026-02-30'), RangeError);
 });
+
+test('discount approval verifies cost and protects advances against catalog changes or mismatched conversion', async () => {
+  const w = setup();
+  const sku = {catalogItemId:'split'};
+  const data = { customerId:'demo', date:'2026-12-04',
+    lines:[{...sku, accountId:'residential-split', quantity:1, discountCents:100000}] };
+  const quote = () => w.docAction('quote_document', data, issued, {canDiscount:true});
+  await assert.rejects(quote(), {code:'failed-precondition'});
+  await w.save(sku, policy);
+  const approved = await quote();
+  const {document: estimate} = await w.docAction('create_estimate', {...data, quoteToken:approved.quote.quoteToken},
+    issued, {canDiscount:true});
+  const approve = () => w.docAction('approve_estimate', {estimateId:estimate.id, expectedVersion:1, approvalReference:'Autorizado'});
+  await w.save(sku, {...policy, unitEquipmentCostCents:465001}, 1, issued);
+  await assert.rejects(quote(), {code:'allocation_policy'});
+  await assert.rejects(approve(), {code:'allocation_policy'});
+  assert.equal((await w.read(ROOT+'/documents/'+estimate.id)).status, 'issued');
+  await w.save(sku, {...policy, unitEquipmentCostCents:425000}, 2, issued);
+  const approval = await approve();
+  assert.doesNotMatch(JSON.stringify(approval), /CostCents|Bps|policies/);
+  await w.docAction('record_estimate_payment', {estimateId:estimate.id, expectedVersion:2,
+    requestId:'advance-example', amount:'3000', method:'cash', receivedDate:data.date});
+  await w.save(sku, {...policy, unitEquipmentCostCents:500000}, 3, issued);
+  const convert = () => w.docAction('convert_estimate', {estimateId:estimate.id, expectedVersion:3, date:data.date});
+  const path = ROOT+'/allocationPending/'+estimate.id;
+  const frozen = await w.read(path);
+  w.db.delete(path);
+  await assert.rejects(convert(), {code:'failed-precondition'});
+  w.db.set(path, {...frozen, basis:'wrong-basis'});
+  await assert.rejects(convert(), {code:'failed-precondition'});
+  w.db.set(path, {...frozen, policies:[{...frozen.policies[0], catalogItemId:'install'}]});
+  await assert.rejects(convert(), {code:'failed-precondition'});
+  w.db.set(path, {...frozen, policies:[{...frozen.policies[0], unitEquipmentCostCents:400000}]});
+  await assert.rejects(convert(), {code:'failed-precondition'});
+  assert.equal(await w.read(ROOT+'/counters/INV-2026'), null);
+  w.db.set(path, frozen);
+  const {document} = await convert();
+  assert.equal(document.totalCents, 500000);
+  assert.equal(document.balanceCents, 200000);
+  assert.equal(document.lines[0].unitCents,600000);
+  assert.doesNotMatch(JSON.stringify(document), /CostCents|Bps/);
+  const saved = (await w.query('get_invoice_allocation',{invoiceId:document.id})).snapshot;
+  assert.equal(saved.version, 3);
+  assert.equal(saved.lines[0].equipmentCostCents,425000);
+  assert.equal(saved.lines[0].discountCents,100000);
+  await w.save(sku, {...policy, profitBps:2000}, 4, later);
+  assert.deepEqual((await w.query('get_invoice_allocation',{invoiceId:document.id})).snapshot, saved);
+});
+
+test('a discounted estimate validates mixed rounding and preserves even the regular terms at approval', async () => {
+  const w = setup();
+  w.db.get('services/split').basePrice = 0.05;
+  w.db.get('services/install').basePrice = 0.04;
+  await w.save({catalogItemId:'split'}, {...policy,unitEquipmentCostCents:4});
+  const item = {catalogItemId:'install'};
+  await w.save(item, {...labor,profitBps:0,marketingBps:0,unitMaterialsCostCents:4});
+  const data = { customerId:'demo', date:'2026-12-04', lines:[
+    {catalogItemId:'split', accountId:'residential-split', quantity:1, discountCents:1},
+    {catalogItemId:'install', accountId:'labor-installation', quantity:1},
+  ] };
+  const price = () => w.docAction('quote_document', data, issued, {canDiscount:true});
+  await assert.rejects(price(), {code:'allocation_policy'});
+  await w.save(item, {...labor,profitBps:0,marketingBps:0,unitMaterialsCostCents:3}, 1, issued);
+  const {quote}=await price();
+  const {document:estimate}=await w.docAction('create_estimate',{...data,quoteToken:quote.quoteToken},issued,{canDiscount:true});
+  await w.docAction('approve_estimate',{estimateId:estimate.id,expectedVersion:1,approvalReference:'Autorizado'});
+  await w.save(item, {...labor,profitBps:0,marketingBps:0,unitMaterialsCostCents:4},2,issued);
+  const {document}=await w.docAction('convert_estimate',{estimateId:estimate.id,expectedVersion:2,date:data.date});
+  const {snapshot}=await w.query('get_invoice_allocation',{invoiceId:document.id});
+  assert.equal(snapshot.lines[1].materialsCostCents,3);
+});
+
+test('a known discounted line is immutable while a missing regular line awaits Finance classification', async () => {
+  const w = setup();
+  await w.save({catalogItemId:'install'}, labor);
+  const data = { customerId:'demo', date:'2026-12-04', lines:[
+    {catalogItemId:'install', accountId:'labor-installation', quantity:1.25, discountCents:50000},
+    {catalogItemId:'split', accountId:'residential-split', quantity:1},
+  ] };
+  const {quote} = await w.docAction('quote_document',data,issued,{canDiscount:true});
+  const {document} = await w.docAction('create_invoice', {...data, quoteToken:quote.quoteToken},issued,{canDiscount:true});
+  const {invoice}=await w.query('get_invoice_allocation',{invoiceId:document.id});
+  const first = invoice.lines[0].frozenLine;
+  assert.equal(first.discountCents,50000);
+  assert.equal(first.saleCents,350000);
+  assert.equal(first.materialsCostCents,100000);
+  const complete = row => w.invoke('freeze_invoice_allocation', {invoiceId:document.id, reason, lines:[row,
+    {lineId:'line-2', taxBps:700, profitBps:1000, marketingBps:300,
+      equipmentCostCents:410000, materialsCostCents:0, consumablesCostCents:0}]},later);
+  await assert.rejects(complete({...first, discountCents:100}), {code:'invalid-argument'});
+  const {discountCents,...rates} = first;
+  assert.equal((await complete(rates)).snapshot.lines[0].discountCents,discountCents);
+});
+
+test('dispatch replenishes general supplies once, including when a service has an old policy', async () => {
+  const w = setup();
+  const service={catalogItemId:'install'}, old={...labor, unitConsumablesCostCents:3000};
+  await assert.rejects(w.save(service, old),{code:'invalid-argument'});
+  await assert.rejects(w.save({presetId:'standard_service'},old),{code:'invalid-argument'});
+  await w.save({catalogItemId:'split'},policy);
+  const pending=await w.issue();
+  const pendingLine = (await w.query('get_invoice_allocation',{invoiceId:pending.id})).invoice.lines[0].frozenLine;
+  await assert.rejects(w.invoke('freeze_invoice_allocation', {invoiceId:pending.id, reason, lines:[pendingLine,
+    {lineId:'line-2', profitBps:1000, marketingBps:500, equipmentCostCents:0,
+      materialsCostCents:0, consumablesCostCents:100}]}, later), {code:'invalid-argument'});
+  await w.save(service,labor);
+  w.db.get(ROOT+'/allocationPolicies/item-install').unitConsumablesCostCents = 3000;
+  const issued = await w.issue();
+  const {snapshot}=await w.query('get_invoice_allocation',{invoiceId:issued.id});
+  assert.equal(snapshot.lines[1].consumablesCostCents,0);
+  assert.equal(snapshot.lines[1].materialsCostCents,100000);
+  assert.equal(w.db.get(ROOT+'/allocationPolicies/item-install').unitConsumablesCostCents,3000);
+});

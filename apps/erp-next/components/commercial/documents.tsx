@@ -13,6 +13,7 @@ import {
   statusLabel,
   type DocumentType,
   type CommercialDocument,
+  type SourceReceipt,
 } from './documents-types';
 import styles from './documents.module.css';
 
@@ -132,7 +133,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
     try {
       storePending(window.sessionStorage, command);
       setPending(command);
-      let result: { document?: CommercialDocument };
+      let result: { document?: CommercialDocument; receipt?: SourceReceipt };
       try {
         result = await commercialRequest(command.action, command.data, command.requestId, command.userId);
       } catch (e) {
@@ -173,7 +174,11 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
           );
           return;
         }
-        setNotice(doc.number + ' · Operación registrada.');
+        setNotice(result.receipt?.number
+          ? result.receipt.number + (command.action === 'record_estimate_payment'
+            ? ' · Anticipo registrado en Cash.'
+            : ' · Pago registrado.')
+          : doc.number + ' · Operación registrada.');
         setEditor(false);
         setEditingDoc(null);
         setAppointment('');
@@ -263,6 +268,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
           key={editingDoc?.id || appointmentId || 'new'}
           type={type}
           canClassify={access.canClassify}
+          canDiscount={access.canDiscount}
           initial={editingDoc}
           appointmentId={appointmentId}
           locked={lock}
@@ -320,7 +326,12 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
                     <td>{d.customerName}</td>
                     <td>{d.date}</td>
                     <td>{statusLabel[d.status]}</td>
-                    <td>{money(d.totalCents)}</td>
+                    <td>
+                      {money(d.totalCents)}
+                      {d.type === 'estimate' && d.status === 'approved' && !!d.receivedCents && d.balanceCents != null && (
+                        <small>Anticipos {money(d.receivedCents)} · Pendiente {money(d.balanceCents)}</small>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
