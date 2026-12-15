@@ -392,6 +392,7 @@ test("reschedule_appointment keeps the canonical customer reschedule lifecycle p
       optionId: "OPT-NEW",
       reason: "Customer requested another schedule",
       note: "Customer-facing reschedule",
+      routeWarningAcknowledged: true,
       changeKind: "customer_reschedule",
     },
   }));
@@ -399,6 +400,7 @@ test("reschedule_appointment keeps the canonical customer reschedule lifecycle p
   assert.equal(captured.appointmentId, "APT-REAL-1");
   assert.equal(captured.offerId, "OFR-NEW");
   assert.equal(captured.optionId, "OPT-NEW");
+  assert.equal(captured.routeWarningAcknowledged, true);
   assert.equal(captured.changeKind, "customer_reschedule");
   assert.equal(captured.context.excludeAppointmentId, "APT-REAL-1");
 });

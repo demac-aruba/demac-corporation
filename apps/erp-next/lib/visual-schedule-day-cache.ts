@@ -1,6 +1,7 @@
 import type { BrowserAppointmentRecord } from './browser-operational';
 import { loadLiveSchedulingAppointmentsFast } from './live-scheduling-fast';
 import {
+  liveCapacityRevision,
   loadLiveOperationalCapacityState,
   type LiveOperationalCapacityState,
 } from './live-operational-capacity';
@@ -17,16 +18,30 @@ const CACHE_TTL_MS = 60_000;
 const dayCache = new Map<string, VisualScheduleDayContext>();
 const windowLoads = new Map<string, Promise<void>>();
 
+// Preloaded adjacent days may outlive a weekly schedule edit. Drop their
+// projections along with the operational cache, including old in-flight reads.
+let cachedRevision = 0;
+function syncRevision() {
+  if (cachedRevision !== liveCapacityRevision()) {
+    cachedRevision = liveCapacityRevision();
+    dayCache.clear();
+    windowLoads.clear();
+  }
+  return cachedRevision;
+}
+
 function fresh(value: VisualScheduleDayContext | undefined) {
   return Boolean(value && Date.now() - value.loadedAt < CACHE_TTL_MS);
 }
 
 export function peekVisualScheduleDay(dateKey: string) {
+  syncRevision();
   const value = dayCache.get(dateKey);
   return fresh(value) ? value ?? null : null;
 }
 
 async function loadWindow(centerDate: string) {
+  const revision = syncRevision();
   const existing = windowLoads.get(centerDate);
   if (existing) return existing;
 
@@ -36,6 +51,7 @@ async function loadWindow(centerDate: string) {
     loadLiveSchedulingAppointmentsFast({ startDate, endDate }),
     loadLiveOperationalCapacityState({ startDate, endDate }),
   ]).then(([appointmentsResult, stateResult]) => {
+    if (revision !== syncRevision()) return;
     const appointments = appointmentsResult.status === 'fulfilled' ? appointmentsResult.value : [];
     const capacityState = stateResult.status === 'fulfilled' ? stateResult.value : null;
     const loadedAt = Date.now();
@@ -71,7 +87,7 @@ export async function loadVisualScheduleDay(dateKey: string, force = false) {
     if (cached) return cached;
   }
   await loadWindow(dateKey);
-  const result = dayCache.get(dateKey);
+  const result = peekVisualScheduleDay(dateKey);
   if (!result) throw new Error('The live scheduling context could not be resolved for this date.');
   return result;
 }

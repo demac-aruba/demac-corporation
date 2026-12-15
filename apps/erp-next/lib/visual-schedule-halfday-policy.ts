@@ -1,6 +1,9 @@
+import { datedPartialDayAllows } from './van-schedule-history';
+
 export type VisualHalfDayWindow = {
   workdayStart?: string;
   workdayEnd?: string;
+  scheduleEffectiveFrom?: string;
 };
 
 function minutes(value: string | undefined) {
@@ -11,6 +14,7 @@ function minutes(value: string | undefined) {
 
 export function halfDayAllowsSlot(window: VisualHalfDayWindow | undefined, slotStart: string) {
   if (!window) return true;
+  if (window.scheduleEffectiveFrom) return datedPartialDayAllows(window, slotStart);
   const slot = minutes(slotStart);
   if (!Number.isFinite(slot)) return false;
   const start = minutes(window.workdayStart);
@@ -22,6 +26,7 @@ export function halfDayAllowsSlot(window: VisualHalfDayWindow | undefined, slotS
 
 export function optionFitsHalfDay(window: VisualHalfDayWindow | undefined, optionStart: string, optionEnd: string) {
   if (!window) return true;
+  if (window.scheduleEffectiveFrom) return datedPartialDayAllows(window, optionStart, optionEnd);
   const start = minutes(optionStart);
   const end = minutes(optionEnd);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;

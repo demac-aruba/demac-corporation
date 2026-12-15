@@ -5,6 +5,7 @@ import { useAuth } from './auth/auth-provider';
 import {
   activeStaffAbsence,
   canonicalVanId,
+  canonicalVanScheduleForDate,
   loadCanonicalOperationsState,
   resolveCanonicalCrew,
   staffDisplayName,
@@ -155,7 +156,7 @@ export function CanonicalVansPanel() {
     <section className="fa-van-grid">{canonicalVans.map((van) => {
       const vanId = state ? canonicalVanId(van.id, state.vans) : van.id;
       const crew = state ? resolveCanonicalCrew(van, today, state) : null;
-      const halfDay = state?.vanHalfDaySchedules.find((schedule) => canonicalVanId(schedule.vanId, state.vans) === vanId);
+      const halfDay = state ? canonicalVanScheduleForDate(vanId, today, state.vans, state.vanHalfDaySchedules) : undefined;
       const blocked = ['Mantenimiento', 'Fuera de servicio', 'Sin personal'].includes(crew?.daily?.status || van.status || '');
       const group = scheduleGroupByVan.get(vanId);
       return <article className="panel fa-van-card" key={vanId}>

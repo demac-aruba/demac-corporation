@@ -402,6 +402,66 @@ test("customer reschedule revalidates capacity and preserves Work Order fields o
   assert.equal(db.read("bookingOffers/OFR-RESCHEDULE-1").appointmentId, "APT-LIVE-1");
 });
 
+test("reschedule requires explicit consent to the selected route and records the accepted zones only once", async () => {
+  const chosen = option();
+  const warning = { fromZone: "San Nicolas", fromTime: "08:30", toZone: "Noord" };
+  chosen.assignments[0].routeWarning = warning;
+  const { db, lifecycle } = fixture({ "bookingOffers/OFR-RESCHEDULE-1": openOffer(chosen) });
+  const args = { appointmentId: "APT-LIVE-1", offerId: "OFR-RESCHEDULE-1", offerVersion: 1,
+    optionId: chosen.id, reason: "Requested by customer", actor: { id: "dispatcher" } };
+  for (const acknowledgement of [undefined, false, "true"]) {
+    await assert.rejects(lifecycle.rescheduleAppointment({ ...args, routeWarningAcknowledged: acknowledgement }),
+      error => error.details.reason === "route-warning-acknowledgement-required");
+  }
+  assert.equal(db.writes, 0);
+  await lifecycle.rescheduleAppointment({ ...args, routeWarningAcknowledged: true });
+  const event = db.read("appointments/APT-LIVE-1").lifecycleHistory.at(-1);
+  assert.equal(event.actorId, "dispatcher");
+  assert.deepEqual(event.acceptedRouteWarnings, [{ vanId: "VAN-2", startTime: "13:30", ...warning }]);
+  const committed = db.writes;
+  await assert.rejects(lifecycle.rescheduleAppointment({ ...args, routeWarningAcknowledged: true }),
+    error => error.code === "offer_not_open");
+  assert.equal(db.writes, committed);
+});
+
+test("a new or changed route warning must be shown on a new offer before acceptance", async () => {
+  const originalWarning = { fromZone: "Santa Cruz", fromTime: "08:30", toZone: "Noord" };
+  for (const offeredWarning of [undefined, originalWarning]) {
+    const chosen = option();
+    if (offeredWarning) chosen.assignments[0].routeWarning = offeredWarning;
+    const { db, lifecycle, provider } = fixture({ "bookingOffers/OFR-RESCHEDULE-1": openOffer(chosen) });
+    provider.revalidateSelection = async ({ option: selected }) => ({
+      available: true,
+      option: { ...selected, assignments: selected.assignments.map(assignment => ({
+        ...assignment, routeWarning: { ...originalWarning, fromZone: "San Nicolas" },
+      })) },
+    });
+    await assert.rejects(lifecycle.rescheduleAppointment({ appointmentId: "APT-LIVE-1", offerId: "OFR-RESCHEDULE-1",
+      offerVersion: 1, optionId: chosen.id, reason: "Change date", routeWarningAcknowledged: true }),
+    error => error.details.reason === "route-warning-changed");
+    assert.equal(db.writes, 0);
+  }
+});
+
+test("a route change discovered during the commit requests a new offer without writing anything", async () => {
+  const { db, lifecycle, provider } = fixture({ "bookingOffers/OFR-RESCHEDULE-1": openOffer() });
+  provider.validateTransaction = async () => ({ available: false, reason: "route-warning-changed" });
+  await assert.rejects(lifecycle.rescheduleAppointment({ appointmentId: "APT-LIVE-1", offerId: "OFR-RESCHEDULE-1",
+    offerVersion: 1, optionId: "OPT-NEW", reason: "Requested change" }),
+  error => error.code === "availability_changed" && error.details.reason === "route-warning-changed");
+  assert.equal(db.writes, 0);
+});
+
+test("a customer reschedule offer cannot be consumed as an operational move", async () => {
+  const offer = operationalOffer();
+  offer.metadata = { routeRescheduleAppointmentId: "APT-LIVE-1" };
+  const { db, lifecycle } = fixture({ "bookingOffers/OFR-RESCHEDULE-1": offer });
+  await assert.rejects(lifecycle.rescheduleAppointment({ appointmentId: "APT-LIVE-1", offerId: offer.id,
+    offerVersion: 1, optionId: "OPT-NEW", reason: "Move", changeKind: "operational_move" }),
+  error => error.details.reason === "reschedule-offer-target-mismatch");
+  assert.equal(db.writes, 0);
+});
+
 test("operational drag uses its server-created offer directly and skips duplicate provider revalidation", async () => {
   const { db, lifecycle, provider } = fixture({ "bookingOffers/OFR-RESCHEDULE-1": operationalOffer() });
   const result = await lifecycle.rescheduleAppointment({

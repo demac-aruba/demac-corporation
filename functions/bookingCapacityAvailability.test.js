@@ -6,7 +6,20 @@ const {
   endTimeFromOccupiedSlots,
   workOrderBlocksOperationalMoveCapacity,
 } = require("./bookingCapacityAvailability");
-const { isHalfDay, occupiedSlots, resolveAssignment } = require("./bookingSchedulingPrimitives");
+const { isHalfDay, occupiedSlots, resolveAssignment, rescheduleRouteWarning } = require("./bookingSchedulingPrimitives");
+
+test("manual distance warning considers adjacent visits across lunch and uses the configured zone limit", () => {
+  const north = { label: "Noord", position: 90 };
+  const south = { label: "San Nicolas", position: 10 };
+  const afternoon = [{ id: "later", time: "13:30", zoneInfo: south }];
+  const morning = [{ id: "earlier", time: "10:30", zoneInfo: south }];
+  assert.deepEqual(rescheduleRouteWarning(north, afternoon, "10:30", 40), {
+    fromTime: "13:30", fromZone: "San Nicolas", toZone: "Noord",
+  });
+  assert.equal(rescheduleRouteWarning(north, morning, "14:30", 40).fromTime, "10:30");
+  assert.equal(rescheduleRouteWarning(north, morning, "14:30", 80), null);
+  assert.equal(rescheduleRouteWarning(null, morning, "14:30", 40), null);
+});
 
 test('bounded overtime ownership stays occupied when service effort is shorter than its assigned spots', () => {
   const { workOrderCapacityInterval } = require('./bookingCapacityAvailability');

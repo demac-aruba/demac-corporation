@@ -510,6 +510,9 @@ function createInventoryApi({ db, verifyIdToken, commercialEnabled = process.env
       const now = new Date().toISOString();
       if (commercialEnabled && before.onHand !== onHand && before.onHand > 0 && !data.rollCounts && cleanText(data.reason, 800).length < 4)
         throw new InventoryAuthorityError("invalid_request", "Registra el motivo de la diferencia de inventario.");
+      // New roll identities require compatible reservation writers. An existing count can still replay above.
+      if (!commercialEnabled && data.rollCounts !== undefined)
+        throw new InventoryAuthorityError("module_disabled", "El registro de rollos requiere activar el inventario comercial.");
       const rollPatch = rollMutation(record, "count", { locationId, onHand, rollCounts: data.rollCounts, requestId: eventId });
       const valuation = await planCountCoverage({ db, tx: transaction, stock: record.stock, rollPatch, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
       writeValuations(transaction, valuation);
@@ -576,6 +579,9 @@ function createInventoryApi({ db, verifyIdToken, commercialEnabled = process.env
       const now = new Date().toISOString();
       if (commercialEnabled && before.onHand !== onHand && before.onHand > 0 && !data.rollCounts && cleanText(data.reason, 800).length < 4)
         throw new InventoryAuthorityError("invalid_request", "Registra el motivo de la diferencia de inventario.");
+      // New roll identities require compatible reservation writers. An existing count can still replay above.
+      if (!commercialEnabled && data.rollCounts !== undefined)
+        throw new InventoryAuthorityError("module_disabled", "El registro de rollos requiere activar el inventario comercial.");
       const rollPatch = rollMutation(record, "count", { locationId, onHand, rollCounts: data.rollCounts, requestId: eventId });
       const valuation = await planCountCoverage({ db, tx: transaction, stock: record.stock, rollPatch, itemKind, itemId, locationId, beforeOnHand: before.onHand, onHand, inventoryUse: inventoryUse(record) });
       writeValuations(transaction, valuation);

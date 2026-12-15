@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { BrowserAppointmentRecord } from '../../lib/browser-operational';
 import {
   checkOfficeCreateAvailability,
   checkOfficeRescheduleAvailability,
   createOfficeLifecycleRequestId,
   getOfficeAppointment,
+  OfficeBookingRequestError,
   rescheduleOfficeAppointment,
   type OfficeAvailabilityResult,
   type OfficeBookingOption,
@@ -97,7 +98,7 @@ type VisualPickerProps = {
   confirmingLabel: string;
   footerNote: string;
   loadAvailability: (dateKey: string) => Promise<OfficeAvailabilityResult>;
-  confirmSelection: (availability: OfficeAvailabilityResult, option: OfficeBookingOption) => Promise<void>;
+  confirmSelection: (availability: OfficeAvailabilityResult, option: OfficeBookingOption, routeWarningAcknowledged: boolean) => Promise<void>;
   onClose: () => void;
 };
 
@@ -220,6 +221,8 @@ function VisualCapacitySchedulePicker({
   const [scheduling, setScheduling] = useState(false);
   const [error, setError] = useState('');
   const [scheduleWarning, setScheduleWarning] = useState('');
+  const [availabilityRevision, setAvailabilityRevision] = useState(0);
+  const routeWarningId = useId();
   const requestSequence = useRef(0);
   const availabilityCache = useRef(new Map<string, OfficeAvailabilityResult>());
 
@@ -235,6 +238,17 @@ function VisualCapacitySchedulePicker({
     ? manualRescheduleCandidateOption(dayOptions, dateKey, selectedPrimaryVanId, selectedOptionKey)
     : dayOptions.find((option) => optionKey(option) === selectedOptionKey) ?? null,
   [dateKey, dayOptions, manualVanSelection, selectedOptionKey, selectedPrimaryVanId]);
+  const routeWarnings = manualVanSelection && selectedOption
+    ? selectedOption.assignments.flatMap((assignment) => assignment.routeWarning
+      ? [{ vanId: assignment.vanId, start: optionAssignmentStart(selectedOption, assignment), ...assignment.routeWarning }]
+      : [])
+    : [];
+  const needsRouteConfirmation = routeWarnings.length > 0;
+  const internalBlockedSlots = availability?.metadata?.requestedDate === dateKey
+    ? availability.metadata.internalBlockedSlots : undefined;
+  const internalBlockKeys = useMemo(() => Array.isArray(internalBlockedSlots)
+    ? new Set(internalBlockedSlots.map((block) => `${block.vanId}|${block.time}`))
+    : null, [internalBlockedSlots]);
   const selectedPrimaryChoice = useMemo(
     () => manualPrimaryChoices.find((choice) => choice.vanId === selectedPrimaryVanId) ?? null,
     [manualPrimaryChoices, selectedPrimaryVanId],
@@ -318,7 +332,7 @@ function VisualCapacitySchedulePicker({
       setContextLoading(false);
       setScheduleWarning((current) => current || 'The live schedule context could not be loaded. Booking Authority remains the final capacity authority.');
     });
-  }, [dateKey]);
+  }, [dateKey, availabilityRevision]);
 
   useEffect(() => {
     if (!manualVanSelection || !selectedPrimaryVanId) return;
@@ -337,14 +351,23 @@ function VisualCapacitySchedulePicker({
     setDateKey(next);
   };
 
-  const confirm = async () => {
-    if (!availability?.offer || !selectedOption || !canConfirm || scheduling) return;
+  const confirm = async (routeWarningAcknowledged: boolean) => {
+    if (!availability?.offer || !selectedOption || !canConfirm || scheduling || availabilityLoading
+      || needsRouteConfirmation !== routeWarningAcknowledged) return;
     setScheduling(true);
     setError('');
     try {
-      await confirmSelection(availability, selectedOption);
+      await confirmSelection(availability, selectedOption, routeWarningAcknowledged);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The scheduling change could not be completed.');
+      if (manualVanSelection && cause instanceof OfficeBookingRequestError && cause.reason === 'route-warning-changed') {
+        availabilityCache.current.delete(dateKey);
+        setAvailability(null);
+        setSelectedOptionKey('');
+        setSelectedPrimaryVanId('');
+        setError('The route changed while you were choosing. Refresh availability to review the new route.');
+      } else {
+        setError(cause instanceof Error ? cause.message : 'The scheduling change could not be completed.');
+      }
     } finally {
       setScheduling(false);
     }
@@ -358,6 +381,7 @@ function VisualCapacitySchedulePicker({
   const allocationChoices = selectedPrimaryResolution.nextStep === 'time'
     ? selectedPrimaryResolution.completePrimaryChoices
     : selectedPrimaryResolution.supportChoices;
+  const confirmDisabled = !selectedOption || !availability?.offer || availabilityLoading || !canConfirm || scheduling;
 
   return <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !scheduling) onClose(); }}>
     <section className={styles.modal} role="dialog" aria-modal="true" aria-label={title}>
@@ -384,7 +408,10 @@ function VisualCapacitySchedulePicker({
         {closure ? <div className={styles.warning}><strong>{closure}</strong><span>This date is operationally closed. Navigate to another day.</span></div> : null}
         {availabilityLoading ? <div className={styles.info}><strong>Checking Booking Authority</strong><span>The live schedule is available while verified complete-match options are being calculated.</span></div> : null}
         {scheduleWarning ? <div className={styles.info}><strong>Capacity note</strong><span>{scheduleWarning}</span></div> : null}
-        {error ? <div className={styles.error}><strong>Attention</strong><span>{error}</span></div> : null}
+        {error ? <div className={styles.error} role="alert"><strong>Attention</strong><span>{error}</span>
+          {manualVanSelection && !availability && !availabilityLoading ? <button type="button" className={styles.cancel}
+            onClick={() => setAvailabilityRevision((version) => version + 1)}>Refresh availability</button> : null}
+        </div> : null}
 
         {manualVanSelection ? <section className={styles.assignmentBuilder} aria-label="Choose reschedule Vans">
           <div className={styles.assignmentStep}>
@@ -519,11 +546,15 @@ function VisualCapacitySchedulePicker({
                   {timelineStarts.map((slot) => {
                     const owned = jobs.find((entry) => jobOwnsCapacityStart(entry.assignment, slot));
                     const policyAvailable = !closure && visualVanSlotAvailableByPolicy(capacityState, vanId, dateKey, slot);
-                    const isAvailable = policyAvailable && !owned;
+                    const blocked = manualVanSelection && internalBlockKeys?.has(`${vanId}|${slot}`);
+                    const unverified = manualVanSelection && !internalBlockKeys && policyAvailable;
+                    const isAvailable = policyAvailable && !owned && !blocked && !unverified;
+                    const unavailableReason = blocked ? 'Internal block' : unverified ? 'Availability unverified'
+                      : halfDay && !policyAvailable ? 'Half-day schedule' : 'Not available';
                     return <div key={slot} className={owned ? styles.bookedSlot : isAvailable ? styles.availableSlot : styles.closedSlot}>
                       <strong>{formatTime(slot)}–{formatTime(slotEnd(slot))}</strong>
-                      <span>{owned ? owned.appointment.customer : isAvailable ? 'Available' : halfDay && !policyAvailable ? 'Half-day schedule' : 'Not available'}</span>
-                      <b>{owned ? 'Booked' : isAvailable ? 'Open' : 'Off'}</b>
+                      <span>{owned ? owned.appointment.customer : isAvailable ? 'Available' : unavailableReason}</span>
+                      <b>{owned ? 'Booked' : blocked ? 'Blocked' : unverified ? 'Unverified' : isAvailable ? 'Open' : 'Off'}</b>
                     </div>;
                   }).flatMap((row, index) => {
                     const previous = timelineStarts[index - 1];
@@ -544,11 +575,26 @@ function VisualCapacitySchedulePicker({
       </div>
 
       <footer className={styles.footer}>
+        {needsRouteConfirmation ? <section className={styles.routeWarning} id={routeWarningId} role="status">
+          <strong>Long distance between visits</strong>
+          {routeWarnings.map((warning) => <p key={`${warning.vanId}|${warning.start}`}>
+            {vanLabel(warning.vanId)} has a visit in <strong>{warning.fromZone}</strong> at {formatTime(warning.fromTime)}.
+            {' '}This appointment is in <strong>{warning.toZone}</strong> at {formatTime(warning.start)}.
+          </p>)}
+          <strong>Do you want to use this route?</strong>
+        </section> : null}
         <div className={styles.footerHint}><span>ⓘ</span><p><strong>{manualVanSelection ? 'You choose the primary Van and any support that is actually required; Booking Authority validates the complete allocation.' : 'Only complete Booking Authority matches are selectable.'}</strong> Open-looking slots are visual context; half-day and operational rules are enforced, and no slot becomes a reservation until the complete allocation is confirmed.</p></div>
         <div className={styles.selection}>
           <div><span>SELECTED OPTION</span>{selectedOption && selectedPrimary ? <><strong>{selectedPrimary.vanName || vanLabel(selectedPrimary.vanId)} · {formatLongDate(selectedOption.date)}</strong><small>{candidateSummary(selectedOption)} · {hoursLabel(selectedDuration)}{selectedSupport.length ? ` · support: ${selectedSupport.map((support) => support.assignment.vanName || vanLabel(support.assignment.vanId)).join(' + ')}` : ' · no support Van required'}</small></> : manualVanSelection && selectedPrimaryChoice ? <><strong>{selectedPrimaryChoice.vanName || vanLabel(selectedPrimaryChoice.vanId)} selected as primary</strong><small>{selectedPrimaryResolution.nextStep === 'time' ? 'Choose one available schedule time.' : selectedPrimaryResolution.nextStep === 'support' ? `${selectedPrimaryResolution.remainingQuantity} work unit${selectedPrimaryResolution.remainingQuantity === 1 ? '' : 's'} still need an exact support allocation.` : 'No complete allocation is available for this Van on the selected date.'}</small></> : <><strong>No allocation selected</strong><small>{manualVanSelection ? 'Choose the primary Van. Support is requested only when the primary cannot cover all work.' : 'Select a green complete-match block above.'}</small></>}</div>
           <div className={styles.workSummary}><span>WORK SUMMARY</span><strong>{quantity} {workLabel} unit{quantity === 1 ? '' : 's'}</strong><small>{footerNote}</small></div>
-          <div className={styles.actions}><button type="button" className={styles.cancel} onClick={onClose} disabled={scheduling}>Cancel</button><button type="button" className={styles.confirm} disabled={!selectedOption || !availability?.offer || availabilityLoading || !canConfirm || scheduling} onClick={() => void confirm()}>{scheduling ? confirmingLabel : confirmLabel}</button></div>
+          <div className={styles.actions}>
+            <button type="button" className={styles.cancel} onClick={onClose} disabled={scheduling}>Cancel</button>
+            {needsRouteConfirmation ? <button key="approve-route" type="button" className={styles.confirm}
+              aria-describedby={routeWarningId} disabled={confirmDisabled} onClick={() => void confirm(true)}>
+              {scheduling ? confirmingLabel : `Yes, ${confirmLabel.toLowerCase()}`}
+            </button> : <button key="confirm" type="button" className={styles.confirm}
+              disabled={confirmDisabled} onClick={() => void confirm(false)}>{scheduling ? confirmingLabel : confirmLabel}</button>}
+          </div>
         </div>
       </footer>
     </section>
@@ -673,7 +719,7 @@ export function AppointmentRescheduleSchedulePicker({ appointment, onClose, onRe
         changeKind: 'customer_reschedule',
       });
     }}
-    confirmSelection={async (availability, option) => {
+    confirmSelection={async (availability, option, routeWarningAcknowledged) => {
       if (!availability.offer) throw new Error('Booking Authority did not return a valid reschedule offer.');
       await rescheduleOfficeAppointment({
         appointmentId: appointment.id,
@@ -681,6 +727,7 @@ export function AppointmentRescheduleSchedulePicker({ appointment, onClose, onRe
         offerId: availability.offer.id,
         offerVersion: availability.offer.version,
         optionId: option.id,
+        ...(routeWarningAcknowledged ? { routeWarningAcknowledged: true } : {}),
         reason,
         note,
         changeKind: 'customer_reschedule',

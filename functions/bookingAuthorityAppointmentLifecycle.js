@@ -4,6 +4,7 @@ const {
   cleanText,
   normalizeBookingRequest,
   normalizeOfferOption,
+  sameRouteWarning,
   validateOfferSelection,
 } = require("./bookingAuthorityCore");
 const {
@@ -114,7 +115,37 @@ function scheduleSnapshot(appointment = {}) {
   });
 }
 
-function historyEvent({ kind, actor, reason, note, now, from, to, customerNotificationRecommended }) {
+function changedRouteWarningError() {
+  return new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED,
+    "The route has changed. Refresh the available times and review the new route before confirming.",
+    { reason: "route-warning-changed" });
+}
+
+function acknowledgedRouteWarnings({ offered, refreshed, acknowledged }) {
+  const shown = offered.assignments.filter(assignment => assignment.routeWarning);
+  for (const assignment of refreshed.assignments) {
+    const warning = assignment.routeWarning;
+    if (!warning) continue;
+    const matching = shown.some(previous => previous.vanId === assignment.vanId
+      && previous.time === assignment.time
+      && sameRouteWarning(previous.routeWarning, warning));
+    if (!matching) {
+      throw changedRouteWarningError();
+    }
+  }
+  if (shown.length && acknowledged !== true) {
+    throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST,
+      "Confirm that you accept the route between these locations before rescheduling.",
+      { reason: "route-warning-acknowledgement-required" });
+  }
+  return shown.map(assignment => ({
+    vanId: assignment.vanId,
+    startTime: assignment.time || offered.time,
+    ...assignment.routeWarning,
+  }));
+}
+
+function historyEvent({ kind, actor, reason, note, now, from, to, customerNotificationRecommended, acceptedRouteWarnings }) {
   const actorInfo = actorFields(actor);
   return compactObject({
     id: `LIFE-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -127,6 +158,7 @@ function historyEvent({ kind, actor, reason, note, now, from, to, customerNotifi
     from,
     to,
     customerNotificationRecommended: customerNotificationRecommended === true,
+    ...(acceptedRouteWarnings?.length ? { acceptedRouteWarnings } : {}),
   });
 }
 
@@ -490,6 +522,7 @@ function createBookingAppointmentLifecycle({
     note = "",
     actor = {},
     changeKind = "customer_reschedule",
+    routeWarningAcknowledged = false,
     context = {},
   } = {}) {
     const id = cleanText(appointmentId, 180);
@@ -563,7 +596,18 @@ function createBookingAppointmentLifecycle({
       const currentTemporaryHold = isTemporaryHoldAppointment(current);
       const appointmentState = currentTemporaryHold ? BOOKING_CREATE_MODES.TEMPORARY_HOLD : BOOKING_CREATE_MODES.CONFIRMED;
       const currentOffer = currentOfferSnapshot.exists ? { id: currentOfferSnapshot.id, ...currentOfferSnapshot.data() } : null;
-      validateOfferSelection({ offer: currentOffer, offerVersion, optionId, now });
+      const currentSelection = validateOfferSelection({ offer: currentOffer, offerVersion, optionId, now });
+      const routeRescheduleAppointmentId = currentOffer.metadata?.routeRescheduleAppointmentId;
+      if (routeRescheduleAppointmentId && (routeRescheduleAppointmentId !== id || normalizedChangeKind !== "customer_reschedule")) {
+        throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST,
+          "This offer is valid only for the original customer reschedule.",
+          { reason: "reschedule-offer-target-mismatch" });
+      }
+      const acceptedRouteWarnings = acknowledgedRouteWarnings({
+        offered: currentSelection,
+        refreshed: refreshedOption,
+        acknowledged: routeWarningAcknowledged,
+      });
       const currentRequest = normalizeBookingRequest(currentOffer.request);
       if (currentRequest.customerId !== cleanText(current.customerId, 160) || currentRequest.propertyId !== cleanText(current.propertyId, 160)
         || cleanText(currentRequest.dwellingId, 180) !== cleanText(current.dwellingId, 180)) {
@@ -606,6 +650,7 @@ function createBookingAppointmentLifecycle({
         now,
       });
       if (!validation || validation.available !== true) {
+        if (validation?.reason === "route-warning-changed") throw changedRouteWarningError();
         throw new BookingAuthorityError(
           BOOKING_ERROR_CODES.SLOT_CONFLICT,
           "The selected appointment capacity was occupied before the change could be committed.",
@@ -697,6 +742,7 @@ function createBookingAppointmentLifecycle({
         from: previousSchedule,
         to: nextSchedule,
         customerNotificationRecommended,
+        acceptedRouteWarnings,
       });
       const lifecycleHistory = [...(Array.isArray(current.lifecycleHistory) ? current.lifecycleHistory : []), event];
       const lifecycleMetadata = normalizedChangeKind === "details_edited"

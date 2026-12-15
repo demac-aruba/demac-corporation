@@ -1,7 +1,7 @@
 'use strict';
 
 const { BOOKING_ERROR_CODES, BookingAuthorityError, cleanText, hashKey } = require('./bookingAuthorityCore');
-const { arubaDateParts, capacitySlotsForOwnership, isHalfDay, minutesTime, timeMinutes,
+const { arubaDateParts, capacitySlotsForOwnership, halfDayRule, minutesTime, timeMinutes,
   orderBlocksCapacity } = require('./bookingSchedulingPrimitives');
 const { assignmentCapacityInterval } = require('./bookingCapacityAvailability');
 const { assertNoLinkedCommercialEvidence, assertNoFieldExecutionEvidence } = require('./projectCommercialGuard');
@@ -69,7 +69,7 @@ async function readContext({ db, get, appointmentId, now }) {
   if (!Number.isSafeInteger(currentSlots) || currentSlots < 1 || currentSlots > 6
     || Number(order.scheduledSlots) !== currentSlots) fail('Current Regular Booking slots disagree with the Work Order.');
   if (!Array.isArray(halfDaySnapshot.docs)) fail('Historical Van capacity policy could not be read.');
-  const halfDay = isHalfDay(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()));
+  const halfDay = halfDayRule(assignment.vanId, appointment.date, halfDaySnapshot.docs.map(doc => doc.data()), { physicalIds: true });
   const quantity = Number(assignment.quantity);
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 6
     || (order.airConditionerCount !== undefined && Number(order.airConditionerCount) !== quantity)

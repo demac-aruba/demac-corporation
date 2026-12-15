@@ -11,7 +11,7 @@ const {
   arubaDateParts,
   capacitySlotsForOwnership,
   hashId,
-  isHalfDay,
+  halfDayRule,
   normalizeRouteConfig,
   propertyZone,
   resolveAssignment,
@@ -412,7 +412,7 @@ function createAdhocSupportAuthority({
       );
       const routeConfig = routeConfigFromSettings(canonical.businessSettings);
       const slotStarts = capacitySlotsForOwnership(targetTime, requestedSlots,
-        isHalfDay(requestedVanId, targetDate, canonical.vanHalfDaySchedules));
+        halfDayRule(requestedVanId, targetDate, canonical.vanHalfDaySchedules));
       if (slotStarts.length !== requestedSlots || slotStarts.some((slot, index) =>
         timeMinutes(slot) !== timeMinutes(targetTime) + index * 60)) {
         throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT,

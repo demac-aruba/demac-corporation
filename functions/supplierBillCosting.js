@@ -8,6 +8,7 @@ exports.purchaseCost = purchaseCost;
 exports.saleQuote = saleQuote;
 exports.evaluateLine = evaluateLine;
 exports.summarizeBill = summarizeBill;
+exports.discountForecast = discountForecast;
 exports.changeRate = changeRate;
 exports.openDraft = openDraft;
 const { arubaDate, salesTaxBpsOn } = require('./commercialSalesTax');
@@ -179,6 +180,35 @@ function summarizeBill(bill, projectedLines) {
     const salesTaxBps = draftSalesTaxBps(bill);
     return { totals, analysis, finalCount, suggestedCount, pendingLines, internalCount, salesTaxBps };
 }
+// Project the same basket at optional promotional unit prices. Never replace the
+// editable price or compare baskets with different sets of valid sale lines.
+function discountForecast(bill, projectedLines) {
+    const errors = bill.lines.map(() => '');
+    const results = bill.lines.map((line, i) => projectedLines?.[i] ?? evaluateLine(bill, line, 'projected'));
+    let count = 0;
+    const lines = bill.lines.map((line, i) => {
+        const price = line.discountPrice?.trim();
+        if (!sellable(line.use) || !price) return line;
+        const base = results[i].quote?.allocation;
+        if (!base) {
+            errors[i] = 'Completa el costo, los porcentajes y el precio base.';
+            return line;
+        }
+        const offer = { ...line, finalPrice: price };
+        const result = evaluateLine(bill, offer, 'projected');
+        const discounted = result.quote?.allocation;
+        if (!discounted || discounted.price > base.price) {
+            errors[i] = !discounted ? 'Usa un precio de 0 o más, con hasta dos decimales.'
+                : 'El precio con descuento no puede superar el precio base de Afl ' + amount(base.price) + '.';
+            return line;
+        }
+        count++;
+        results[i] = result;
+        return offer;
+    });
+    const summary = count && !errors.some(Boolean) ? summarizeBill({ ...bill, lines }, results) : null;
+    return { results, summary, errors, count };
+}
 function changeRate(bill, generalImport) {
     if (generalImport === bill.generalImport)
         return bill;
@@ -246,6 +276,10 @@ function openDraft(json) {
         }
         if (row.importOverride !== null && !shortText(row.importOverride))
             throw new Error('Porcentaje inválido.');
+        if (row.discountPrice !== undefined) {
+            if (!shortText(row.discountPrice)) throw new Error('Precio con descuento inválido.');
+            line.discountPrice = row.discountPrice;
+        }
         if (row.market !== undefined) {
             if (!marketRecord(row.market)) throw new Error('Referencia de mercado inválida.');
             const { price, source, date, simulated } = row.market;

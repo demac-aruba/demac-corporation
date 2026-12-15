@@ -1,7 +1,6 @@
 const {
-  EXTRA_MORNING_SLOT,
-  MORNING_SLOTS,
-  REGULAR_SLOTS,
+  bookingSlots,
+  halfDayRule,
   endTime,
   isHalfDay,
   orderBlocksCapacity,
@@ -15,9 +14,7 @@ function text(value) {
 }
 
 function canonicalDaySlots(vanId, dateKey, halfDaySchedules = []) {
-  return isHalfDay(text(vanId), text(dateKey), halfDaySchedules)
-    ? [...MORNING_SLOTS, EXTRA_MORNING_SLOT]
-    : [...REGULAR_SLOTS];
+  return [...bookingSlots(halfDayRule(text(vanId), text(dateKey), halfDaySchedules))];
 }
 
 function reservedSlotsForOrder(order, services = [], halfDaySchedules = []) {

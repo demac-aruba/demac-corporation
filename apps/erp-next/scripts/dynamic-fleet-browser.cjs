@@ -6,6 +6,8 @@ if (![tooling, output].every(v => v && path.isAbsolute(v))) throw Error('Absolut
 const { build } = require(path.join(tooling, 'node_modules/esbuild'));
 const { chromium } = require(path.join(tooling, 'node_modules/playwright'));
 const retained = require('./scheduling-refresh-browser.cjs');
+const { TransactionalFirestore } = require('../../../functions/test-support/transactionalFirestore');
+const { createVanWeeklyScheduleAuthority } = require('../../../functions/vanWeeklyScheduleAuthority');
 const stubs = { ...retained.stubs };
 delete stubs['live-operational-capacity'];
 stubs['shared-projects'] = `export const PROJECTS_CHANGED_EVENT='projects-changed';export async function loadSchedulingProjects(){return [];}export async function loadSharedProjects(){return {projects:[]};}`;
@@ -40,7 +42,35 @@ async function main(){
  try {for(const width of [1440,390]){
   const context=await browser.newContext({viewport:{width,height:1000}}), page=await context.newPage();const errors=[],external=[],groupWrites=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await context.route('**/*',route=>{const url=route.request().url();if(url.startsWith(origin))return route.continue();if(url==='https://us-central1-demo-dynamic-fleet.cloudfunctions.net/officeBookingAuthority'){const req=route.request().postDataJSON();if(req.action==='list_internal_blocks')return route.fulfill({json:{blocks:[]}});if(req.action==='save_van_schedule_groups')groupWrites.push(req.data);assert.ok(['get_van_schedule_groups','save_van_schedule_groups'].includes(req.action));return route.fulfill({json:{success:true,version:1,groups:[]}});}external.push(url);return route.abort();});
+  const weeklyWrites = [];
+  await context.route('**/*', async route => {
+    const url = route.request().url();
+    if (url.startsWith(origin)) return route.continue();
+    if (url !== 'https://us-central1-demo-dynamic-fleet.cloudfunctions.net/officeBookingAuthority') {
+      external.push(url);
+      return route.abort();
+    }
+    const req = route.request().postDataJSON();
+    if (req.action === 'list_internal_blocks') return route.fulfill({ json: { blocks: [] } });
+    if (req.action === 'save_van_weekly_schedule') {
+      // Only the new, out-of-service Van should need a weekly command in this flow.
+      assert.equal(req.data.vanId, 'VAN-13');
+      assert.equal(req.data.effectiveFrom, '2026-10-27');
+      const van = await page.evaluate(() => window.raw.vans.find(item => item.id === 'VAN-13'));
+      assert.equal(van.status, 'Fuera de servicio');
+      const db = new TransactionalFirestore({
+        'users/operator': { active: true, role: 'office' }, 'vans/VAN-13': van,
+      });
+      const command = createVanWeeklyScheduleAuthority({ db, clock: () => new Date('2026-10-27T12:00:00Z') });
+      const result = await command.execute({ ...req, uid: 'operator' });
+      weeklyWrites.push(result.schedule);
+      await page.evaluate(rule => window.raw.vanHalfDaySchedules.push(rule), result.schedule);
+      return route.fulfill({ json: result });
+    }
+    if (req.action === 'save_van_schedule_groups') groupWrites.push(req.data);
+    assert.ok(['get_van_schedule_groups','save_van_schedule_groups'].includes(req.action));
+    return route.fulfill({ json: { success: true, version: 1, groups: [] } });
+  });
   await page.clock.install({time:new Date('2026-10-27T12:00:00Z')});await page.goto(origin);
   await page.locator('[data-van-lane]').nth(3).waitFor();
   assert.equal(await page.locator('[data-van-lane]').count(),4);
@@ -53,6 +83,7 @@ async function main(){
   await page.getByText(/profile saved. Available for light work/).waitFor();
   assert.equal(await page.evaluate(()=>window.raw.vans.find(v=>v.name==='Van 5').status),'Trabajo liviano');
   assert.equal(await page.evaluate(()=>window.writes.some(w=>w.name==='vanHalfDaySchedules')),false,'Status save must preserve the Friday rule');
+  assert.equal(weeklyWrites.length, 0, 'Changing activation cannot append a weekly change');
   await page.getByRole('button',{name:'Test Schedule',exact:true}).click();
   await page.locator('[data-van-lane][aria-label="Van 5 schedule"]').waitFor();
   assert.equal(await page.locator('[data-van-lane]').count(),5);
@@ -78,6 +109,10 @@ async function main(){
   await page.getByRole('button',{name:'Test Vans',exact:true}).click();await page.getByRole('button',{name:'＋ Add Van',exact:true}).first().click();
   assert.equal(await page.getByLabel('Canonical ID',{exact:true}).inputValue(),'VAN-13');
   await page.getByRole('button',{name:'Save Van Profile',exact:true}).click();await page.getByText(/Van 13 profile and schedule saved/).waitFor();
+  assert.equal(weeklyWrites.length, 1);
+  assert.equal(weeklyWrites[0].scheduleHistory.length, 1);
+  assert.equal(weeklyWrites[0].scheduleHistory[0].effectiveFrom, '2026-10-27');
+  assert.equal(await page.evaluate(()=>window.writes.some(w=>w.name==='vanHalfDaySchedules')),false,'No direct weekly schedule writes');
   await page.getByRole('button',{name:'Test Schedule',exact:true}).click();await page.locator('[data-van-lane]').first().waitFor();
   assert.equal(await page.locator('[data-van-lane][aria-label="Van 13 schedule"]').count(),0);
   await page.evaluate(()=>{window.raw.vans.forEach(v=>v.status='Fuera de servicio');window.dispatchEvent(new Event('focus'));});

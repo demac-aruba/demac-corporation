@@ -1,3 +1,4 @@
+import { datedPartialDayStarts } from './van-schedule-history';
 import type { BrowserAppointmentRecord } from './browser-operational';
 import type { CalendarDispatchJob } from './scheduling-capacity';
 import { getRuntimeSchedulingSettings } from './scheduling';
@@ -273,6 +274,7 @@ function canonicalSlotStarts(
   const regular = getRuntimeSchedulingSettings().serviceStartTimes;
   const halfDay = liveVanHalfDaySchedule(state, vanId, dateKey);
   if (!halfDay) return regular;
+  if (halfDay.scheduleEffectiveFrom) return datedPartialDayStarts(halfDay);
   const windowStart = timeToMinutes(validTime(halfDay.workdayStart) || '08:00');
   const windowEnd = timeToMinutes(validTime(halfDay.workdayEnd) || '13:00');
   const extraMorning = validTime(halfDay.extraMorningSlot) || '11:30';

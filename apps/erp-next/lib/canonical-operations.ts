@@ -1,4 +1,5 @@
 import { listFirestoreCollection } from './firebase/firestore-rest';
+import { scheduleForDate, scheduleLane, type VanScheduleHistory } from './van-schedule-history';
 import { crewForDate, type CrewHistoryEntry } from './van-roster-history';
 import { normalizeWorkforceSkills, type WorkforceEmployee } from './workforce-readiness';
 
@@ -99,7 +100,7 @@ export type CanonicalStaffAbsence = {
   updatedAt?: string;
 };
 
-export type CanonicalVanHalfDaySchedule = {
+export type CanonicalVanHalfDaySchedule = VanScheduleHistory & {
   id: string;
   vanId?: string;
   weekday?: number;
@@ -168,6 +169,20 @@ export function canonicalVanId(value: unknown, vans: CanonicalVan[] = []) {
   }
 
   return canonicalVanIdFromValue(raw);
+}
+
+export function canonicalVanScheduleForDate(
+  vanId: string, date: string, vans: CanonicalVan[], schedules: CanonicalVanHalfDaySchedule[],
+) {
+  if (!vanId) return undefined;
+  for (const rule of schedules) {
+    if (rule.active === false) continue;
+    const legacyLane = canonicalVanId(rule.vanId, vans);
+    if (legacyLane !== vanId && rule.scheduleVanId !== vanId) continue;
+    const effective = scheduleForDate(rule, date);
+    if (scheduleLane(effective, legacyLane) === vanId) return effective.weekday != null ? effective : undefined;
+  }
+  return undefined;
 }
 
 export function weekdayLabel(value: unknown) {

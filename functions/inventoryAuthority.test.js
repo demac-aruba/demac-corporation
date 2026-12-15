@@ -954,7 +954,7 @@ function cableFixture(warehouse = 0) {
   Object.assign(seed.services[itemId], { inventoryUse: "material", inventoryUnit: "m", name: "Cable de señal", basePrice: 10 });
   seed.workOrders["WO-2"] = { status: "Confirmada", vanId: "VAN-1" };
   const db = makeDb(seed);
-  const api = apiFor(db);
+  const api = createInventoryApi({ db, commercialEnabled: true, verifyIdToken: async () => ({ uid: "office-1", email: "office@example.com" }) });
   const count = (rollCounts, onHand, requestId = "add-rolls") => api.setStockLevel({
     requestId, ...cable, locationId: WAREHOUSE_LOCATION_ID, onHand, rollCounts,
   }, actor);
@@ -971,6 +971,23 @@ function cableFixture(warehouse = 0) {
   const item = async () => (await api.getSnapshot()).items.find(value => value.id === itemId);
   return { db, api, cable, count, move, ship, issue, item };
 }
+
+test("disabled commerce blocks both roll opening paths without interrupting loose counts or replay", async () => {
+  const { db, cable, api: active } = cableFixture();
+  const inactive = createInventoryApi({ db, commercialEnabled: false, verifyIdToken: async () => ({ uid: "office-1" }) });
+  const data = { ...cable, locationId: "WH-MAIN", requestId: "roll-gated", onHand: 50, rollCounts: [50], minimum: 0, target: 0 };
+  for (const action of ["set_stock_level", "update_location_inventory_state"]) {
+    await assert.rejects(inactive.execute({ action, data, actor }), { code: "module_disabled" });
+    assert.equal(balance(db, "WH-MAIN").onHand, 0);
+    assert.equal(stock(db).rolls, undefined);
+  }
+  await inactive.setStockLevel({ ...cable, locationId: "WH-MAIN", onHand: 2, requestId: "loose-baseline" }, actor);
+  const opening = { ...data, onHand: 52 };
+  await active.setStockLevel(opening, actor);
+  assert.equal((await inactive.setStockLevel(opening, actor)).replayed, true);
+  assert.equal(balance(db, "WH-MAIN").onHand, 52);
+  assert.equal(stock(db).rolls.length, 1);
+});
 
 test("50 m and 100 m rolls of one SKU keep independent van balances after customer use", async () => {
   const { db, api, count, ship, issue, item } = cableFixture();

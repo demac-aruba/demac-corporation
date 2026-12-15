@@ -30,8 +30,8 @@
 .table td, .table th { padding:8px 6px; border-block:1px solid var(--border); }
 .table small { display:block; margin-top:2px; }
 .page .inputHelp { margin-top:4px; color:var(--muted); font-size:13px; }
-.table .inputError { color:var(--danger); font-size:13px; }
-.table input[aria-invalid="true"] { border-color:var(--danger); }
+.table .inputError { font-size:13px; }
+
 .table tr[data-selected="true"] { background:var(--brand-soft); }
 .table input { min-width:48px; }
 .table .description { width:21%; min-width:155px; }
@@ -81,3 +81,24 @@
 .viewSwitch { display:flex; flex-wrap:wrap; gap:16px; border-bottom:1px solid var(--border); }
 .page .viewSwitch button { color:var(--muted); border:0; border-radius:0; border-bottom:2px solid transparent; background:transparent; padding:9px 3px; }
 .page .viewSwitch button[aria-pressed="true"] { color:var(--brand); border-bottom-color:currentColor; }
+.purchaseBreakdown { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:10px; padding-top:10px; margin:0; border-top:1px solid var(--border); }
+.purchaseBreakdown > div { padding:4px 12px; border-left:2px solid var(--border); }
+.purchaseBreakdown > div:last-child { border-color:var(--brand); color:var(--brand); }
+.purchaseBreakdown dt, .purchaseBreakdown small { color:var(--muted); font-size:12px; font-weight:500; }
+.purchaseBreakdown dd { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px; margin:4px 0 0; font-size:16px; font-variant-numeric:tabular-nums; font-weight:700; overflow-wrap:anywhere; }
+.comparison { width:100%; text-align:right; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
+.comparison td, .comparison th { padding:8px 10px; white-space:nowrap; }
+.comparison th:first-child { text-align:left; position:sticky; left:0; background:var(--surface); }
+.comparison tbody tr:nth-child(2) th { background:var(--brand-soft); }
+.itemIntro { flex:1 1 310px; }
+.prices + .deficit { margin-top:8px; }
+.comparison thead, .comparison tbody tr:last-child { font-size:12px; color:var(--muted); }
+.comparison tbody tr:nth-child(2) { background:var(--brand-soft); font-weight:700; }
+.comparison [data-negative="true"], .funds [data-negative="true"], .deficit, .table .inputError { color:color-mix(in srgb,var(--danger) 65%,var(--text)); }
+.deficit { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--danger-soft); border-radius:6px; font-weight:600; }
+.deficit svg { flex-shrink:0; }
+.table .discount { min-width:108px; width:10%; }
+.table .discount input { border-color:var(--brand-2); }
+.table .discount small { font-size:11px; }
+.table .discount .inputError { overflow-wrap:anywhere; }
+.table input[aria-invalid="true"] { border-color:var(--danger); }

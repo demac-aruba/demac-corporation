@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChargeIcon } from '../scheduling/appointment-charge-icons';
-import { amount, blankBill, blankLine, changeRate, evaluateLine, MAX_LINES, openDraft, sellable, summarizeBill } from '../../lib/supplier-bill-draft';
+import { amount, blankBill, blankLine, changeRate, discountForecast, evaluateLine, MAX_LINES, openDraft, percentOf, sellable, summarizeBill } from '../../lib/supplier-bill-draft';
 import type { BillDraft, BillLine, ItemUse } from '../../lib/supplier-bill-draft';
 import { totalSupplierCostInput } from '../../lib/supplier-cost-input';
 import { PriceCalculationSummary } from './price-calculation-summary';
@@ -45,7 +45,7 @@ function SupplierCostInput({ label, value, edit }: { label: string; value: strin
 
 export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) {
   const [bill, setBill] = useState<BillDraft>(() => exampleDraft ?? blankBill());
-  const [view, setView] = useState<'items' | 'analysis'>(exampleDraft ? 'analysis' : 'items');
+  const [view, setView] = useState<'items' | 'analysis'>('items');
   const [selected, select] = useState(0);
   const [message, setMessage] = useState('');
   const file = useRef<HTMLInputElement>(null);
@@ -56,10 +56,12 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
   const results = bill.lines.map(line => evaluateLine(bill, line, 'projected'));
   const summary = summarizeBill(bill, results);
   const taxLabel = (summary.salesTaxBps / 100).toLocaleString('es') + '%';
+  const forecast = discountForecast(bill, results);
   const line = bill.lines[selected];
   const result = results[selected];
   const suggestedPrice = result.quote ? amount(result.quote.recommended).replace(/,/g, '') : '';
   const allocation = result.quote?.allocation;
+  const offer = forecast.summary && line.discountPrice?.trim() ? forecast.results[selected].quote?.allocation : null;
   useEffect(() => {
     if (view === 'items' && focusRow.current !== null) {
       rows.current?.rows[focusRow.current]?.querySelector('input')?.focus();
@@ -125,13 +127,13 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
     }
   }
 
-  function reset(next: BillDraft, nextView: 'items' | 'analysis' = 'items') {
+  function reset(next: BillDraft) {
     if (hasChanges && !window.confirm('¿Reemplazar el cálculo actual? Descarga una copia para conservarlo.')) return;
-    setBill(next); select(0); setView(nextView); setMessage('');
+    setBill(next); select(0); setView('items'); setMessage('');
   }
   function example() {
     if (exampleDraft) {
-      reset(exampleDraft, 'analysis');
+      reset(exampleDraft);
       return;
     }
     reset({ ...blankBill(), supplier: 'Proveedor de ejemplo', invoiceNumber: 'Ejemplo de cálculo', generalImport: '50', lines: [
@@ -159,7 +161,7 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
       <button aria-pressed={view === 'analysis'} onClick={() => setView('analysis')}><ChargeIcon name="grid" />Análisis de compra</button>
     </nav>
     {message && <p role="status" className={s.status}>{message}</p>}
-    {view === 'analysis' ? <PricePurchaseAnalysis bill={bill} results={results} summary={summary} editItem={editItem} updateLine={updateLine} /> : <div className={s.editorFields}>
+    {view === 'analysis' ? <PricePurchaseAnalysis bill={bill} results={results} summary={summary} forecast={forecast} editItem={editItem} updateLine={updateLine} /> : <div className={s.editorFields}>
     <p className={s.notice}><ChargeIcon name="info" /> Calculadora de planificación. Guarda una copia con «Descargar cálculo» antes de salir. Para retomarla, usa «Abrir cálculo». No registra compras ni cambia inventario o QuickBooks.</p>
     <div className={s.panel + ' ' + s.fields}>
       <Field label="Proveedor (opcional)" value={bill.supplier} edit={v => editHeader('supplier', v)} />
@@ -173,11 +175,16 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
       <div className={s.tax}><ChargeIcon name="info" /> Impuesto sobre venta · {taxLabel} global</div>
     </div>
 
-    <section className={s.panel}><header className={s.bar}><div><h2><ChargeIcon name="clipboard" />Artículos a calcular</h2><p className={s.inputHelp}>En Proveedor puedes sumar importes con +. El total se aplica al salir de la casilla.</p></div><button onClick={addLine} disabled={bill.lines.length >= MAX_LINES}><ChargeIcon name="plus" />Agregar artículo</button></header>
+    <section className={s.panel}><header className={s.bar}><div className={s.itemIntro}><h2><ChargeIcon name="clipboard" />Artículos a calcular</h2><p className={s.inputHelp}>Proveedor admite sumas con + al salir de la casilla. Deja el precio con descuento vacío para mantener el precio normal.</p></div><button onClick={addLine} disabled={bill.lines.length >= MAX_LINES}><ChargeIcon name="plus" />Agregar artículo</button></header>
       <div className={s.scroll}><table className={s.table}><thead><tr><th>Artículo</th><th>Cant.</th><th>Proveedor<br/>{imported ? 'USD' : 'Afl'}/u</th>
-        {imported && <th>Importación + shipping</th>}<th>Landed<br/>Afl/u</th><th>Marketing %</th><th>Ganancia %</th><th>Oper. objetivo %</th><th>Recomendado<br/>Afl</th><th>Precio final<br/>Afl</th></tr></thead>
+        {imported && <th>Importación + shipping</th>}<th>Landed<br/>Afl/u</th><th>Marketing %</th><th>Ganancia %</th><th>Oper. objetivo %</th><th>Recomendado<br/>Afl</th><th>Precio final<br/>Afl</th><th className={s.discount}>Precio con<br/>descuento · Afl</th></tr></thead>
         <tbody ref={rows}>{bill.lines.map((item, index) => {
           const row = results[index];
+          const discountError = forecast.errors[index];
+          const regular = row.quote?.allocation?.price;
+          const promo = forecast.results[index].quote?.allocation?.price;
+          const saving = !discountError && item.discountPrice?.trim() && regular != null && promo != null
+            ? percentOf(regular - promo, regular) : null;
           const name = (label: string) => label + ' · línea ' + (index + 1);
           const patch = (key: keyof BillLine, value: string) => updateLine(index, { [key]: value });
           return <tr key={index} data-selected={index === selected} onFocus={() => select(index)} onClick={() => select(index)}>
@@ -190,14 +197,21 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
             <td>{row.cost ? amount(row.cost.landed) : '—'}</td>
             {priceFields.map(([key, label]) => <td key={key}>{sellable(item.use) ? <LineInput label={name(label)} value={item[key]} edit={v => patch(key, v)} /> : '—'}</td>)}
             <td className={s.suggested}>{row.quote ? amount(row.quote.recommended) : '—'}</td>
-            <td>{sellable(item.use) ? <><LineInput label={name('Precio final')} value={item.finalPrice} edit={v => patch('finalPrice', v)} /></> : 'Uso interno'}</td>
+            <td>{sellable(item.use) ? <LineInput label={name('Precio final')} value={item.finalPrice} edit={v => patch('finalPrice', v)} /> : 'Uso interno'}</td>
+            <td className={s.discount}>{sellable(item.use) ? <>
+              <input aria-label={name('Precio con descuento')} inputMode="decimal" maxLength={16} placeholder="Opcional"
+                value={item.discountPrice ?? ''} onChange={e => patch('discountPrice', e.target.value)}
+                aria-invalid={!!discountError} aria-describedby={discountError ? 'discount-error-' + index : undefined} />
+              {discountError ? <small role="alert" id={'discount-error-' + index} className={s.inputError}>{discountError}</small>
+                : saving !== null && <small>{amount(saving)}% de descuento</small>}
+            </> : '—'}</td>
           </tr>;
         })}</tbody>
       </table></div>
       <footer className={s.bar}><span>Total proveedor <b>{imported ? 'USD' : 'Afl'} {purchaseAmount('supplier')}</b></span><span>Landed estimado <b>Afl {purchaseAmount('landed')}</b></span></footer>
     </section>
 
-    <PriceCalculationSummary summary={summary} />
+    <PriceCalculationSummary summary={summary} forecast={forecast} bill={bill} />
 
     <div className={s.details}>
       <section className={s.panel}><header className={s.bar}><h2><ChargeIcon name="money" />Costo por unidad</h2></header>
@@ -209,13 +223,19 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
       <section className={s.panel}><header className={s.bar}><h2><ChargeIcon name="edit" />Precio de venta por unidad</h2></header><div className={s.body}>
         {sellable(line.use) ? <><div className={s.prices}><div>Recomendado<strong>Afl {result.quote ? amount(result.quote.recommended) : '—'}</strong></div>
           <Field numeric label="Tu precio final (Afl)" value={line.finalPrice} edit={v => updateLine(selected, { finalPrice: v })} />
+          <Field numeric label="Con descuento (Afl)" value={line.discountPrice ?? ''} edit={v => updateLine(selected, { discountPrice: v })} />
           <button className={s.primary} disabled={!result.quote} onClick={() => updateLine(selected, { finalPrice: suggestedPrice })}><ChargeIcon name="check" />Usar precio sugerido</button></div>
-          {allocation && <><p className={s.allocationLabel}>Distribución del {line.finalPrice.trim() ? 'precio final' : 'precio sugerido'} · por unidad</p><div className={s.funds}>{([['Reposición', allocation.restock], ['Impuesto · ' + taxLabel, allocation.taxes], ['Marketing · ' + line.marketing + '%', allocation.marketing], ['Ganancia · ' + line.profit + '%', allocation.profit], ['Operaciones', allocation.operations]] as const).map(([label, value]) => <div key={label}><small>{label}</small><b>Afl {amount(value)}</b></div>)}</div>
-          {allocation.operations < 0n && <p role="alert">Este precio no cubre reposición, impuesto, marketing y ganancia: operaciones queda en negativo.</p>}</>}</> :
+          {forecast.errors[selected] && <p className={s.deficit}>{forecast.errors[selected]}</p>}
+          {[allocation, offer].map((funds, index) => funds && <div key={index}>
+            <p className={s.allocationLabel}>{index === 1 ? 'Con descuento' : line.finalPrice.trim() ? 'Precio final' : 'Precio sugerido'} · Afl {amount(funds.price)} por unidad</p>
+            <div className={s.funds}>{([['Reposición', funds.restock], ['Impuesto · ' + taxLabel, funds.taxes], ['Marketing · ' + line.marketing + '%', funds.marketing], ['Ganancia · ' + line.profit + '%', funds.profit], ['Operaciones', funds.operations]] as const).map(([label, value]) =>
+              <div key={label}><small>{label}</small><b data-negative={value < 0n}>Afl {amount(value)}</b></div>)}</div>
+            {funds.operations < 0n && <p role="alert">Operaciones queda en negativo después de separar reposición, impuesto, marketing y ganancia.</p>}
+          </div>)}</> :
           <p>Costo de compra para {line.use === 'tool' ? 'control de herramientas' : 'despacho de insumos'}.</p>}
       </div></section>
     </div>
-    <details className={s.formula}><summary>Cómo se calcula el precio sugerido</summary><p>Proveedor en USD × 1.80 = costo en florines. Banco = costo en florines × % banco. Importación + shipping = (costo en florines + banco) × % de importación del artículo.</p><p>Precio sugerido = landed cost ÷ (1 − {taxLabel} − marketing% − ganancia% − operaciones objetivo%). {bill.version === 2 && 'El sugerido se ajusta al centavo necesario para cubrir la reposición y cada reserva. '}Los porcentajes de distribución se calculan sobre el precio de venta. La ganancia es una reserva prevista; no equivale a la utilidad neta contable.</p><p>Importación se escribe manualmente; el origen no asigna porcentajes. Los cargos se redondean por unidad a dos decimales antes de multiplicar por la cantidad. Escribe decimales con punto o coma, sin separadores de miles.</p></details>
+    <details className={s.formula}><summary>Cómo se calcula el precio sugerido</summary><p>Proveedor en USD × 1.80 = costo en florines. Banco = costo en florines × % banco. Importación + shipping = (costo en florines + banco) × % de importación del artículo.</p><p>Precio sugerido = landed cost ÷ (1 − {taxLabel} − marketing% − ganancia% − operaciones objetivo%). {bill.version === 2 && 'El sugerido se ajusta al centavo necesario para cubrir la reposición y cada reserva. '}Los porcentajes de distribución se calculan sobre el precio de venta. La ganancia es una reserva prevista; no equivale a la utilidad neta contable.</p><p>El precio con descuento se aplica a toda la cantidad del artículo. Si el precio final está vacío, la comparación usa el sugerido. El descuento mantiene la reposición y recalcula impuesto, marketing y ganancia sobre la nueva venta. El saldo queda para operaciones.</p><p>Importación se escribe manualmente; el origen no asigna porcentajes. Los cargos se redondean por unidad a dos decimales antes de multiplicar por la cantidad. Escribe decimales con punto o coma, sin separadores de miles.</p></details>
     </div>}
   </section>;
 }

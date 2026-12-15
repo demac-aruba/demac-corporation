@@ -2,6 +2,7 @@ const {
   BOOKING_ERROR_CODES,
   BookingAuthorityError,
   cleanText,
+  sameRouteWarning,
 } = require("./bookingAuthorityCore");
 const {
   EXTRA_MORNING_SLOT,
@@ -11,14 +12,17 @@ const {
   bookingSlots,
   arubaDateParts,
   hashId,
+  halfDayRule,
   isHalfDay,
   normalizeTime,
   normalizeRouteConfig,
   orderBlocksCapacity,
   propertyZone,
+  rescheduleRouteWarning,
   resolveAssignment,
   resolveCrewMembership,
   snapshotItems,
+  timeMinutes,
   vanCanReceiveAppointments,
 } = require("./bookingSchedulingPrimitives");
 const {
@@ -27,6 +31,7 @@ const {
   capacityLockSlots,
   internalSlotKey,
   intervalsOverlap,
+  routeVisit,
   workOrderBlocksOperationalMoveCapacity,
   workOrderCapacityInterval,
 } = require("./bookingCapacityAvailability");
@@ -146,8 +151,14 @@ function routeConfigFromSettings(settings) {
   return normalizeRouteConfig((settings || []).find((item) => item.id === "whatsapp-copilot-routing"));
 }
 
+function officeRescheduleId(context) {
+  return context.channel === "office" && context.changeKind === "customer_reschedule"
+    ? cleanText(context.excludeAppointmentId, 180) : "";
+}
+
 function explicitOfficeRoutePolicy({ context = {}, request = {}, option = null } = {}) {
   if (context.channel !== "office" || context.changeKind === "operational_move") return "enforced";
+  if (officeRescheduleId(context)) return "advisory";
   const requestedDate = cleanText(request.constraints?.requestedDate, 20);
   const requestedTime = cleanText(request.constraints?.requestedTime, 20);
   const explicitPrimaryTarget = Boolean(
@@ -160,11 +171,44 @@ function explicitOfficeRoutePolicy({ context = {}, request = {}, option = null }
   return explicitPrimaryTarget || revalidatingExplicitTarget ? "advisory" : "enforced";
 }
 
-function routeConfigForPolicy(settings, policy) {
+function routeConfigForPolicy(settings, policy, warnOnDistantRoute = false) {
   return {
     ...routeConfigFromSettings(settings),
     routePolicy: policy === "advisory" ? "advisory" : "enforced",
+    warnOnDistantRoute,
   };
+}
+
+async function validateRescheduleDay(transaction, db, request, option, sameDayOrders) {
+  const vanIds = new Set(option.assignments.map(assignment => assignment.vanId));
+  const orders = sameDayOrders.filter(order => vanIds.has(order.vanId));
+  const propertyIds = new Set(orders.length ? [request.propertyId, ...orders.map(order => order.propertyId)] : []);
+  const propertyRefs = [...propertyIds].filter(id => typeof id === "string" && id && !id.includes("/"))
+    .map(id => db.collection("properties").doc(id));
+  // The selected date is already validated below for workload-support offers.
+  const [calendar, closures, settings, ...propertySnapshots] = await Promise.all([
+    option.workloadSupport ? null : transaction.get(db.collection("businessSettings").doc("business-calendar")),
+    option.workloadSupport ? null : transaction.get(db.collection("calendarClosures").where("date", "==", option.date)),
+    orders.length ? transaction.get(db.collection("businessSettings").doc("whatsapp-copilot-routing")) : null,
+    ...propertyRefs.map(ref => transaction.get(ref)),
+  ]);
+  if (closures && dateClosed(option.date, calendar.data(), snapshotItems(closures))) {
+    return { available: false, reason: "company-calendar-closed" };
+  }
+  if (!orders.length) return null;
+  const routeConfig = normalizeRouteConfig(settings.data());
+  const properties = new Map(propertySnapshots.map(snapshot => [snapshot.id, snapshot.data()]));
+  const target = properties.get(request.propertyId);
+  const targetZone = propertyZone(target, target?.addressRaw, routeConfig);
+  for (const assignment of option.assignments) {
+    const visits = orders.filter(order => order.vanId === assignment.vanId)
+      .map(order => routeVisit(order, properties.get(order.propertyId), routeConfig));
+    const warning = rescheduleRouteWarning(targetZone, visits, assignment.time || option.time, routeConfig.maximumAnchorDistance);
+    if (warning && !sameRouteWarning(warning, assignment.routeWarning)) {
+      return { available: false, reason: "route-warning-changed", vanId: assignment.vanId };
+    }
+  }
+  return null;
 }
 
 function operationalRulesFromSettings(settings) {
@@ -201,7 +245,7 @@ function exactCustomerProperty(data, request) {
 function buildCapacityLocks(option, halfDaySchedules = []) {
   const locks = [];
   for (const assignment of option.assignments || []) {
-    const halfDay = isHalfDay(assignment.vanId, option.date, halfDaySchedules);
+    const halfDay = halfDayRule(assignment.vanId, option.date, halfDaySchedules);
     const startTime = assignment.time || option.time;
     const slots = capacityLockSlots({
       time: startTime,
@@ -293,7 +337,7 @@ function officeCapacitySummary({ request, result, data, routeConfig, date, time,
   const available = (start, spots) => !closed && van && candidateAvailability({ date, time: start,
     allocation: { quantity: 1, durationMinutes: spots * 60, slots: spots, fullDay: false },
     van, assignment: crew, data, routeConfig, candidateZone: result.candidateZone });
-  const starts = van ? bookingSlots(isHalfDay(vanId, date, data.vanHalfDaySchedules)).filter(start => start >= time) : [];
+  const starts = van ? bookingSlots(halfDayRule(vanId, date, data.vanHalfDaySchedules)).filter(start => start >= time) : [];
   const availableStarts = starts.filter(start => available(start, 1));
   let primarySpots = 0;
   for (let spots = 1; spots <= starts.length; spots += 1) {
@@ -706,7 +750,8 @@ function createSchedulingProvider({ db }) {
       }
       const { property } = exactCustomerProperty(data, request);
       const routePolicy = explicitOfficeRoutePolicy({ context, request });
-      const routeConfig = routeConfigForPolicy(data.businessSettings, routePolicy);
+      const rescheduleId = officeRescheduleId(context);
+      const routeConfig = routeConfigForPolicy(data.businessSettings, routePolicy, Boolean(rescheduleId));
 
       if (operationalMove) {
         const exact = operationalMoveResult({
@@ -814,6 +859,13 @@ function createSchedulingProvider({ db }) {
         requiredPrimaryVanId: requiredPrimaryVanId || "",
         includeRequestedDateAlternatives,
         routePolicy,
+        ...(rescheduleId ? { routeRescheduleAppointmentId: rescheduleId } : {}),
+        ...(includeRequestedDateAlternatives ? {
+          internalBlockedSlots: [...data.internalSlotKeys]
+            .map(key => key.split("|"))
+            .filter(([date]) => date === requestedDate)
+            .map(([, vanId, time]) => ({ vanId, time })),
+        } : {}),
         ...(capacitySummary ? { capacitySummary } : {}),
         ...(selectionPolicy
           ? {
@@ -847,6 +899,10 @@ function createSchedulingProvider({ db }) {
     async revalidateSelection({ request, offer, option, context = {}, now = new Date() }) {
       const nowParts = arubaDateParts(now);
       const today = nowParts.date;
+      const rescheduleId = officeRescheduleId(context);
+      if (offer?.metadata?.routeRescheduleAppointmentId && offer.metadata.routeRescheduleAppointmentId !== rescheduleId) {
+        return { available: false, reason: "reschedule-offer-mismatch" };
+      }
       const operationalMove = context.changeKind === "operational_move";
       const backdated = backdatingIntent({ context, offer });
       const officeExactTarget = context.channel === "office"
@@ -863,18 +919,17 @@ function createSchedulingProvider({ db }) {
         return { available: false, reason: "selected-time-passed" };
       }
 
-      const loaded = operationalMove
-        ? await loadSchedulingData(db, option.date, option.date)
-        : await loadSchedulingData(
-          db,
-          backdated || officeExactTarget ? option.date : today,
-          backdated || officeExactTarget ? option.date : addDays(today, MAX_SEARCH_DAYS),
-        );
+      const selectedDateOnly = operationalMove || backdated || officeExactTarget || Boolean(rescheduleId);
+      const loaded = await loadSchedulingData(db, selectedDateOnly ? option.date : today,
+        selectedDateOnly ? option.date : addDays(today, MAX_SEARCH_DAYS));
       const data = dataWithoutAppointment(loaded, context.excludeAppointmentId);
       const { property } = exactCustomerProperty(data, request);
       const routePolicy = explicitOfficeRoutePolicy({ context, request, option });
-      const routeConfig = routeConfigForPolicy(data.businessSettings, routePolicy);
-      const candidateZone = propertyZone(property, option.address, routeConfig);
+      const routeConfig = routeConfigForPolicy(data.businessSettings, routePolicy, Boolean(rescheduleId));
+      if (rescheduleId && dateClosed(option.date, data.businessSettings.find(item => item.id === "business-calendar"), data.calendarClosures)) {
+        return { available: false, reason: "company-calendar-closed" };
+      }
+      const candidateZone = propertyZone(property, rescheduleId ? property.addressRaw : option.address, routeConfig);
       if (option.workloadSupport && !workloadScopeUnchanged(option, request, data)) {
         return { available: false, reason: "support-workload-changed" };
       }
@@ -920,12 +975,17 @@ function createSchedulingProvider({ db }) {
         option: {
           ...option,
           endTime: primary?.endTime || option.endTime,
+          capacityEndTime: primary?.capacityEndTime || option.capacityEndTime,
           assignments: refreshedAssignments,
         },
       };
     },
 
-    async validateTransaction({ transaction, db: transactionDb, request, option, appointmentId, context = {} }) {
+    async validateTransaction({ transaction, db: transactionDb, request, offer, option, appointmentId, context = {} }) {
+      const rescheduleId = officeRescheduleId(context);
+      if (offer?.metadata?.routeRescheduleAppointmentId && offer.metadata.routeRescheduleAppointmentId !== rescheduleId) {
+        return { available: false, reason: "reschedule-offer-mismatch" };
+      }
       const sameDayQuery = transactionDb.collection("workOrders").where("date", "==", option.date);
       const [sameDaySnapshot, serviceSnapshot, halfDaySnapshot, vanSnapshot] = await Promise.all([
         transaction.get(sameDayQuery),
@@ -987,7 +1047,7 @@ function createSchedulingProvider({ db }) {
         .filter((order) => order.appointmentId !== appointmentId);
 
       for (const assignment of option.assignments) {
-        const halfDay = isHalfDay(assignment.vanId, option.date, halfDaySchedules);
+        const halfDay = halfDayRule(assignment.vanId, option.date, halfDaySchedules);
         const startTime = assignment.time || option.time;
         const requestedInterval = assignmentCapacityInterval({
           time: startTime,
@@ -999,6 +1059,11 @@ function createSchedulingProvider({ db }) {
           halfDay,
         });
         if (!requestedInterval) return { available: false, reason: "invalid-capacity-interval" };
+        // The same start can still fit after a schedule edit, but own a
+        // different last spot (11:30 vs 13:30). Never persist stale ends.
+        if (assignment.capacityEndTime && timeMinutes(assignment.capacityEndTime) !== requestedInterval.capacityEnd) {
+          return { available: false, reason: "capacity-window-changed", vanId: assignment.vanId };
+        }
         const conflict = sameDayOrders.some((order) => {
           if (order.vanId !== assignment.vanId && !(option.workloadSupport
             && (order.technicianIds || []).some(id => assignment.technicianIds.includes(id)))) return false;
@@ -1010,6 +1075,10 @@ function createSchedulingProvider({ db }) {
         }
       }
 
+      if (rescheduleId) {
+        const changed = await validateRescheduleDay(transaction, transactionDb, request, option, sameDayOrders);
+        if (changed) return changed;
+      }
       return {
         available: true,
         capacityLocks: buildCapacityLocks(option, halfDaySchedules),

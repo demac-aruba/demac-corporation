@@ -5,7 +5,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { reconcileAckGateway } = require('./whatsapp-reconnect-ack-compat.cjs');
+const { reconcileAckGateway, reconcileAckBundle } = require('./whatsapp-reconnect-ack-compat.cjs');
 const { notificationCompatibility } = require('./whatsapp-reconnect-notification-compat.cjs');
 
 const js = names => names.map(name => name + '.js');
@@ -109,8 +109,13 @@ function applyModule({ name, file, candidate, root, base, reviewed }) {
       cwd: candidate, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
     });
     let result = merged.stdout;
-    if (merged.status === 1 && name === 'wacliOutboundAck' && file === 'whatsappWacliGateway.js') {
+    // git merge-file reports the number of conflicts (capped at 127). A
+    // previously prepared ACK can overlap twice when checked again.
+    const ackConflict = name === 'wacliOutboundAck' && merged.status > 0 && merged.status <= 127;
+    if (ackConflict && file === 'whatsappWacliGateway.js') {
       result = reconcileAckGateway({ current, original, approved });
+    } else if (ackConflict && file === 'whatsappReferenceBundle.js') {
+      result = reconcileAckBundle({ current, original, approved });
     } else {
       assert.equal(merged.status, 0, 'Unresolved deployed source drift in ' + file);
     }

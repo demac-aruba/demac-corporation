@@ -17,6 +17,7 @@ export type BillLine = {
     profit: string;
     operations: string;
     finalPrice: string;
+    discountPrice?: string;
     confirmed: boolean;
     market?: MarketReference;
 };
@@ -138,6 +139,13 @@ export declare function summarizeBill(bill: BillDraft, projectedLines?: Readonly
     salesTaxBps: number;
     pendingLines: number[];
     internalCount: number;
+};
+/** Optional projected lines must be the original (undiscounted) evaluations, in bill order. */
+export declare function discountForecast(bill: BillDraft, projectedLines?: ReadonlyArray<ReturnType<typeof evaluateLine>>): {
+    results: ReturnType<typeof evaluateLine>[];
+    summary: ReturnType<typeof summarizeBill> | null;
+    errors: string[];
+    count: number;
 };
 export declare function openDraft(json: string): BillDraft;
 export {};

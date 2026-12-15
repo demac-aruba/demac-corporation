@@ -1339,6 +1339,7 @@ function createOfficeBookingApi({
         optionId: data.optionId,
         reason: data.reason,
         note: data.note,
+        routeWarningAcknowledged: data.routeWarningAcknowledged === true,
         actor,
         changeKind,
         context: {
