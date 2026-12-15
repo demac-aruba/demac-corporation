@@ -11,7 +11,7 @@ export type ChargeState = { schemaVersion: 1; version: number; originalEstimate:
 export type PaymentSnapshot = { amountCents: number; method: PaymentMethod; reference: string; receivedAt: string; receivedDate?: string; note?: string };
 export type AppointmentPayment = PaymentSnapshot & { id: string; source: string; createdAt: string; createdByName: string; updatedAt?: string; updatedByName?: string; status: 'recorded' | 'voided'; voidReason?: string; voidedAt?: string; voidedByName?: string };
 export type ChargeHistory = { id: string; action: string; at: string; actor: { id: string; name: string }; reason?: string; amountCents?: number; after?: ChargeQuote; version: number; paymentId?: string; paymentBefore?: PaymentSnapshot; paymentAfter?: PaymentSnapshot };
-export type ChargeRecord = { success: true; state: ChargeState | null; payments: AppointmentPayment[]; history: ChargeHistory[]; blocker: string; candidateEvidence?: ChargeCandidateEvidence; appointmentStatus: string; workItems?: ChargeLineInput[]; paymentCorrections?: boolean };
+export type ChargeRecord = { success: true; nativeInvoiceId?: string; state: ChargeState | null; payments: AppointmentPayment[]; history: ChargeHistory[]; blocker: string; candidateEvidence?: ChargeCandidateEvidence; appointmentStatus: string; workItems?: ChargeLineInput[]; paymentCorrections?: boolean };
 export function paymentDate(value: { receivedAt?: string; receivedDate?: string }) {
   if (value.receivedDate) return value.receivedDate;
   const timestamp = Date.parse(value.receivedAt || '');

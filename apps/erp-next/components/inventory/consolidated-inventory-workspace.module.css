@@ -169,3 +169,40 @@
 .toolDrawer>header,.addToolFooter{flex:0 0 auto}
 .toolDrawerBody,.addToolBody{min-height:0;flex:1 1 0;align-content:start;grid-auto-rows:max-content}
 .addToolBody{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+
+.warehouseActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.warehouseActions a {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.warehouseActions a:hover, .warehouseActions a:focus-visible {
+  border-color: var(--brand);
+}
+
+.rollBalances,.rollBalance,.countRolls{display:grid;gap:5px;min-width:0}
+.rollBalances{margin-top:7px;max-width:270px;color:var(--muted);font-size:10px}
+.rollBalances summary{cursor:pointer;color:var(--brand);font-weight:700}
+.rollBalance{margin-top:4px;gap:3px;border-left:2px solid var(--brand);padding:3px 8px;background:var(--surface-2);overflow-wrap:anywhere}
+.rollBalance b,.countRolls b{color:var(--text)}
+.rollBalance progress{width:100%;height:6px;accent-color:var(--brand)}
+.countRolls{grid-column:1/-1;gap:9px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);color:var(--muted);font-size:11px}
+.countInputs,.rollBuilder{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;align-items:end;gap:7px}
+.countInputs input,.lineBuilder select,.rollBuilder>*,.rollBuilder select,.rollBuilder input,.form label,.form input,.form select{min-width:0}
+.countSummary{display:flex;align-items:center;justify-content:space-between}
+.rollBuilder{grid-column:1/-1}
+.transferDraft span,.transferLines strong,.rollBuilder label{overflow-wrap:anywhere}
+.modal{max-height:92dvh;overflow:auto}
+@media(max-width:760px){.rollBuilder{grid-template-columns:minmax(0,1fr)}.countInputs{grid-template-columns:repeat(2,minmax(0,1fr))}.countInputs button{grid-column:1/-1}}
+
+.mobileLocationMetrics strong, .summaryStats strong, .snapshotRow span { white-space: normal; overflow-wrap: anywhere; }

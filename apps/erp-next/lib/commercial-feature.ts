@@ -1,0 +1,1 @@
+export { commercialWorkspaceEnabled } from './navigation';

@@ -45,6 +45,7 @@ class TransactionalFirestore {
       const revision = this.revision, snapshot = new Map([...this.store].map(([key,value]) => [key,clone(value)])), writes = [];
       const tx = {
         get: async ref => { if (writes.length) throw Error('Transaction read after write'); return ref.snapshot(snapshot); },
+        create: (ref, value) => { if (snapshot.has(ref.path) || writes.some(write => write.ref.path === ref.path)) throw Error('Create existing document'); writes.push({ ref, value: clone(value) }); },
         set: (ref, value, options) => writes.push({ ref, value: clone(value), merge: options?.merge }),
         update: (ref, value) => { if (!snapshot.has(ref.path)) throw Error('Update missing document'); writes.push({ ref, value: clone(value), merge: true }); },
         delete: ref => writes.push({ ref, remove: true }),

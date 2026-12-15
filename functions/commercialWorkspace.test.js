@@ -1,0 +1,415 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { TransactionalFirestore } = require('./test-support/transactionalFirestore');
+const { createCommercialWorkspace } = require('./commercialWorkspace');
+const { createCommercialWorkspaceHandler } = require('./commercialWorkspaceHttp');
+const at = new Date('2026-12-07T18:00:00Z');
+const base = 'commercialWorkspaces/DEMAC';
+const sale = {
+  customerId: 'walkin',
+  date: '2026-12-07',
+  lines: [{ catalogItemId: 'service', quantity: 1, accountId: 'labor-split' }],
+};
+const expenseInput = {
+  date: '2026-12-07',
+  supplier: 'Prueba',
+  currency: 'AWG',
+  reference: '445',
+  expectedVersion: 0,
+  lines: [{ accountId: 'fuel', description: 'Gasolina', amountCents: 5550 }],
+};
+const rejectCode = (p, code) => assert.rejects(p, (e) => e.code === code);
+
+function fixture() {
+  const db = new TransactionalFirestore({
+    'users/office': { role: 'office', active: true },
+    'users/finance': { role: 'finance', active: true },
+    'users/auditor': { role: 'auditor', active: true },
+    'users/driver': { role: 'technician', active: true },
+    'users/former': { role: 'admin', active: false },
+    'clients/walkin': { name: 'Cliente sintético' },
+    'services/service': { name: 'Servicio', active: true, itemType: 'Servicio', basePrice: 125 },
+  });
+  const config = { enabled: true, startDate: '2026-12-01' };
+  const workspace = createCommercialWorkspace({ db, getConfig: () => config, clock: () => at });
+  const cmd = (action, data = {}, requestId, uid = 'office') =>
+    workspace.execute(uid, { action, data, requestId });
+  return { db, config, cmd };
+}
+
+test('module gate and provisioned role are checked again before reads and replay', async () => {
+  const { db, config, cmd } = fixture();
+  config.enabled = false;
+  await rejectCode(cmd('list_accounts'), 'module-disabled');
+  config.enabled = true;
+  for (const uid of ['driver', 'former', 'missing'])
+    await rejectCode(cmd('list_accounts', {}, undefined, uid), 'permission-denied');
+  for (const action of ['archive_account', 'void_expense', 'get_report', 'get_bank_reconciliation', 'get_opening_review', 'issue_credit_note', 'record_invoice_refund'])
+    await rejectCode(cmd(action, {}, 'request-security-01'), 'permission-denied');
+  assert.ok((await cmd('list_accounts', {}, undefined, 'auditor')).accounts.length);
+  await rejectCode(cmd('save_expense', expenseInput, 'receipt-role-test', 'auditor'), 'permission-denied');
+  await cmd('save_expense', expenseInput, 'receipt-role-test');
+  db.write('users/office', { role: 'office', active: false });
+  await rejectCode(cmd('save_expense', expenseInput, 'receipt-role-test'), 'permission-denied');
+});
+
+test('idempotent receipts and atomic concurrent numbering with isolated sales and stock', async () => {
+  const { db, config, cmd } = fixture();
+  const { quote } = await cmd('quote_document', sale);
+  const input = { ...sale, quoteToken: quote.quoteToken };
+  config.startDate = '2026-12-08';
+  await rejectCode(cmd('create_invoice', input, 'request-sale-00001'), 'failed-precondition');
+  assert.ok(![...db.store.keys()].some((k) => k.includes('/documents/') || k.includes('/counters/')));
+  config.startDate = '2026-12-01';
+  const [a, b, c] = await Promise.all([
+    cmd('create_invoice', input, 'request-sale-00001'),
+    cmd('create_invoice', input, 'request-sale-00001'),
+    cmd('create_invoice', input, 'request-sale-00002'),
+  ]);
+  assert.deepEqual(a, b);
+  assert.notEqual(a.document.number, c.document.number);
+  assert.equal([...db.store.keys()].filter((k) => k.startsWith(base + '/documents/')).length, 2);
+  assert.ok(![...db.store.keys()].some((k) => k.startsWith('payments/') || k.startsWith('inventoryMovements/')));
+  await rejectCode(cmd('create_invoice', { ...input, terms: 'Otra' }, 'request-sale-00001'), 'already-exists');
+  const first = await cmd('list_documents', { type: 'invoice', limit: 1 });
+  const second = await cmd('list_documents', { type: 'invoice', limit: 1, cursor: first.nextCursor });
+  assert.notEqual(first.documents[0].id, second.documents[0].id);
+  assert.equal(second.nextCursor, null);
+  const details = await cmd('get_document', { id: a.document.id });
+  assert.equal(details.paymentSummary.balanceCents, 12500);
+  assert.deepEqual(details.receipts, []);
+});
+
+test('direct receipt updates once, returns an actual receipt and the same amount independently of the request ID on read', async () => {
+  const { cmd } = fixture();
+  const { quote } = await cmd('quote_document', sale);
+  const { document } = await cmd(
+    'create_invoice',
+    { ...sale, quoteToken: quote.quoteToken },
+    'create-receipt-fixture',
+  );
+  const pay = {
+    invoiceId: document.id,
+    expectedVersion: document.version,
+    amount: '25',
+    method: 'transfer',
+    reference: 'T-101',
+    receivedDate: '2026-12-07',
+  };
+  const a = await cmd('record_invoice_payment', pay, 'receive-money-001');
+  assert.deepEqual(a, await cmd('record_invoice_payment', pay, 'receive-money-001'));
+  const { receipts, paymentSummary } = await cmd('get_document', { id: document.id });
+  assert.deepEqual(receipts, [
+    {
+      id: a.receipt.id,
+      number: 'DEMAC-PAY-2026-000001',
+      date: '2026-12-07',
+      amountCents: 2500,
+      method: 'transfer',
+      reference: 'T-101',
+      status: 'recorded',
+    },
+  ]);
+  assert.deepEqual(paymentSummary, { receivedCents: 2500, balanceCents: 10000 });
+});
+
+async function approvedEstimate(cmd) {
+  const data = { ...sale, date: '2026-12-01' };
+  const { quote } = await cmd('quote_document', data);
+  const issued = await cmd('create_estimate', { ...data, quoteToken: quote.quoteToken }, 'issue-estimate-001');
+  const estimateId = issued.document.id;
+  return (await cmd('approve_estimate', {
+    estimateId, expectedVersion: 1, approvalReference: 'Prueba firmada',
+  }, 'approve-estimate-001')).document;
+}
+
+test('approved estimate advances retain identity, date, method and number across conversion and invoice settlement', async () => {
+  const { db, cmd } = fixture();
+  const estimate = await approvedEstimate(cmd);
+  const first = { estimateId: estimate.id, expectedVersion: estimate.version, amount: '90.40',
+    method: 'pos', reference: 'SWIPE-1', receivedDate: '2026-12-02' };
+  const record = () => cmd('record_estimate_payment', first, 'estimate-receipt-01');
+  const [a, retry] = await Promise.all([record(), record()]);
+  assert.deepEqual(a, retry);
+  assert.equal(a.receipt.number, 'DEMAC-PAY-2026-000001');
+  assert.equal(a.receipt.invoiceId, undefined);
+  assert.equal(a.receipt.estimateId, estimate.id);
+  assert.equal(a.document.balanceCents, 3460);
+  await rejectCode(cmd('record_estimate_payment', first, 'estimate-stale-02'), 'version_conflict');
+  await rejectCode(cmd('record_estimate_payment', { ...first, expectedVersion: a.document.version,
+    amount: '10', reference: '  swipe-1 ' }, 'estimate-repeat-02'), 'payment_duplicate');
+  await rejectCode(cmd('record_estimate_payment', { ...first, amount: '90' }, 'estimate-receipt-01'), 'already-exists');
+  const b = await cmd('record_estimate_payment', { ...first, expectedVersion: a.document.version,
+    amount: '9.60', method: 'transfer', reference: 'REF-2', receivedDate: '2026-12-04' }, 'estimate-receipt-02');
+  assert.equal(b.receipt.number, 'DEMAC-PAY-2026-000002');
+  const before = await cmd('get_document', { id: estimate.id });
+  assert.deepEqual(before.paymentSummary, { receivedCents: 10000, balanceCents: 2500 });
+  assert.equal(before.receipts.length, 2);
+  assert.equal(before.receipts.find(r => r.id === a.receipt.id).date, '2026-12-02');
+  assert.equal(before.receipts.find(r => r.id === b.receipt.id).method, 'transfer');
+  const convert = () => cmd('convert_estimate', {
+    estimateId: estimate.id, expectedVersion: b.document.version, date: '2026-12-07',
+  }, 'estimate-convert-01');
+  const [converted, replay] = await Promise.all([convert(), convert()]);
+  assert.deepEqual(converted, replay);
+  const invoice = converted.document;
+  assert.equal(invoice.receivedCentsAtIssue, 10000);
+  assert.equal(invoice.balanceCents, 2500);
+  assert.deepEqual(db.read('payments/' + a.receipt.id), a.receipt);
+  assert.deepEqual(db.read('payments/' + b.receipt.id), b.receipt);
+  assert.deepEqual(await record(), a);
+  assert.deepEqual((await cmd('get_document', { id: invoice.id })).receipts, before.receipts);
+  await rejectCode(cmd('record_invoice_payment', { invoiceId: invoice.id, expectedVersion: invoice.version,
+    amount: '9.60', method: 'transfer', reference: 'ref-2', receivedDate: '2026-12-07' },
+    'invoice-repeat-transfer'), 'payment_duplicate');
+  await rejectCode(cmd('record_estimate_payment', { ...first, expectedVersion: b.document.version + 1 },
+    'estimate-payment-too-late'), 'invalid_transition');
+  const final = await cmd('record_invoice_payment', { invoiceId: invoice.id, expectedVersion: invoice.version,
+    amount: '25.00', method: 'cash', receivedDate: '2026-12-07' }, 'estimate-settlement-03');
+  assert.equal(final.receipt.number, 'DEMAC-PAY-2026-000003');
+  assert.equal(final.document.balanceCents, 0);
+  const all = await cmd('get_document', { id: invoice.id });
+  assert.deepEqual(all.paymentSummary, { receivedCents: 12500, balanceCents: 0 });
+  assert.equal(all.receipts.length, 3);
+  const pages = [];
+  let cursor = null;
+  do {
+    const page = await cmd('list_invoice_payments', { invoiceId: invoice.id, cursor, limit: 1 });
+    pages.push(...page.receipts);
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(pages, all.receipts);
+  assert.deepEqual((await cmd('get_document', { id: estimate.id })).receipts, before.receipts);
+  assert.equal([...db.store.keys()].filter(k => k.startsWith('payments/')).length, 3);
+  const sourcePath = base + '/documents/' + estimate.id;
+  db.write(sourcePath, { ...db.read(sourcePath), invoiceId: 'other' });
+  assert.equal((await cmd('get_document', { id: invoice.id })).paymentSummary, null);
+});
+
+test('advance authorization, cutover, tamper and overpayment guards leave receipts and numbering intact', async () => {
+  const { db, config, cmd } = fixture();
+  const approved = await approvedEstimate(cmd);
+  const data = { estimateId: approved.id, expectedVersion: approved.version, amount: '125',
+    method: 'transfer', reference: 'BANK', receivedDate: '2026-12-02' };
+  const pay = (patch, uid) => cmd('record_estimate_payment', { ...data, ...patch }, 'estimate-full-payment', uid);
+  for (const uid of ['auditor', 'former', 'driver']) await rejectCode(pay({}, uid), 'permission-denied');
+  await rejectCode(pay({ amount: '125.01' }), 'payment_balance');
+  await rejectCode(pay({ receivedDate: '2026-11-30' }), 'failed-precondition');
+  await rejectCode(pay({ receivedDate: '2026-12-08' }), 'payment_date');
+  await rejectCode(pay({ reference: '' }), 'payment_reference');
+  assert.equal(db.read(base + '/counters/PAY-2026'), undefined);
+  const a = await pay({});
+  assert.equal(a.receipt.number, 'DEMAC-PAY-2026-000001');
+  assert.equal(a.document.balanceCents, 0);
+  db.write('payments/' + a.receipt.id, { ...a.receipt, amountCents: 1, amount: { amount: 0.01, currency: 'AWG' } });
+  await rejectCode(cmd('convert_estimate', { estimateId: approved.id, expectedVersion: a.document.version,
+    date: '2026-12-07' }, 'inconsistent-advance'), 'failed-precondition');
+  assert.equal(db.read(base + '/counters/INV-2026'), undefined);
+  assert.equal(db.read(base + '/documents/' + approved.id).status, 'approved');
+  config.enabled = false;
+  await rejectCode(pay({}), 'module-disabled');
+  config.enabled = true;
+  db.write('users/office', { role: 'office', active: false });
+  await rejectCode(pay({}), 'permission-denied');
+});
+
+test('many cash advances without references reconcile across pages and cannot race conversion', async () => {
+  const { db, cmd } = fixture();
+  let sale = await approvedEstimate(cmd);
+  const advance = index => cmd('record_estimate_payment', {
+    estimateId: sale.id, expectedVersion: sale.version, amount: '1.01', method: 'cash', receivedDate: '2026-12-03',
+  }, 'cash-advance-' + index);
+  for (let i = 0; i < 51; i++) sale = (await advance(i)).document;
+  const detail = await cmd('get_document', { id: sale.id });
+  assert.equal(detail.receipts.length, 50);
+  assert.ok(detail.nextReceiptCursor);
+  const next = await cmd('list_invoice_payments', { invoiceId: sale.id, cursor: detail.nextReceiptCursor });
+  assert.equal(next.receipts.length, 1);
+  assert.equal(next.nextCursor, null);
+  const convert = () => cmd('convert_estimate', {
+    estimateId: sale.id, expectedVersion: sale.version, date: '2026-12-07',
+  }, 'convert-many-advances');
+  const races = await Promise.allSettled([convert(), advance(51)]);
+  assert.equal(races.filter(r => r.status === 'fulfilled').length, 1);
+  assert.ok(['version_conflict', 'invalid_transition'].includes(races.find(r => r.status === 'rejected').reason.code));
+  let invoice = races[0].value?.document;
+  if (!invoice) {
+    sale = races[1].value.document;
+    invoice = (await convert()).document;
+  }
+  const count = [...db.store.keys()].filter(k => k.startsWith('payments/')).length;
+  assert.equal(invoice.receivedCents, count * 101);
+  assert.equal(invoice.balanceCents, invoice.totalCents - count * 101);
+  assert.equal(db.read(base + '/counters/INV-2026').last, 1);
+});
+
+test('supplier evidence claims, correction version and historical expense snapshots', async () => {
+  const { db, cmd } = fixture();
+  const { expense } = await cmd('save_expense', expenseInput, 'expense-claim-one');
+  await rejectCode(
+    cmd('save_expense', { ...expenseInput, supplier: 'PRUEBA' }, 'expense-claim-two'),
+    'already-exists',
+  );
+  const change = {
+    ...expenseInput,
+    id: expense.id,
+    reference: '446',
+    expectedVersion: 1,
+    reason: 'Referencia corregida',
+  };
+  await rejectCode(cmd('save_expense', change, 'expense-correct-00'), 'permission-denied');
+  const updated = await cmd('save_expense', change, 'expense-correct-01', 'finance');
+  assert.equal(updated.expense.version, 2);
+  await rejectCode(cmd('save_expense', change, 'expense-correct-02', 'finance'), 'aborted');
+  const { expense: voided } = await cmd(
+    'void_expense',
+    { id: expense.id, expectedVersion: 2, reason: 'Registro equivocado' },
+    'expense-void-003',
+    'finance',
+  );
+  assert.equal(voided.status, 'void');
+  assert.equal(db.read(base + '/expenses/' + expense.id + '/revisions/1').reference, '445');
+  assert.equal(db.read(base + '/expenses/' + expense.id + '/revisions/2').reference, '446');
+  assert.equal(db.read(base + '/expenses/' + expense.id + '/revisions/3').status, 'void');
+});
+
+test('default catalog account is validated, changed with CAS and tracked independently from invoices', async () => {
+  const { db, cmd } = fixture();
+  const saving = { catalogItemId: 'service', accountId: 'labor-split', expectedVersion: 0 };
+  await rejectCode(cmd('save_item_account', saving, 'mapping-deny-001'), 'permission-denied');
+  await rejectCode(
+    cmd('save_item_account', { ...saving, accountId: 'labor' }, 'mapping-deny-002', 'finance'),
+    'failed-precondition',
+  );
+  await rejectCode(
+    cmd('save_item_account', { ...saving, accountId: 'fuel' }, 'mapping-deny-003', 'finance'),
+    'failed-precondition',
+  );
+  const saved = await cmd('save_item_account', saving, 'mapping-save-001', 'finance');
+  assert.equal(saved.item.version, 1);
+  await rejectCode(cmd('save_item_account', saving, 'mapping-save-002', 'finance'), 'aborted');
+  const read = await cmd('get_item_accounts', { catalogItemIds: ['service', 'service', 'missing'] });
+  assert.deepEqual(read.items, [{ catalogItemId: 'service', accountId: 'labor-split', version: 1 }]);
+  const prior = db.read(base + '/itemAccounts/service/revisions/1');
+  assert.equal(prior.account.code, '4110');
+  await rejectCode(cmd('get_item_accounts', { catalogItemIds: ['wrong/id'] }), 'invalid-argument');
+});
+
+test('plan changes keep immutable before/after evidence and role boundaries', async () => {
+  const { db, cmd } = fixture();
+  const data = {
+    id: 'repair-extra',
+    parentId: 'labor',
+    code: '4170',
+    name: 'Servicio especial',
+    active: true,
+    type: 'income',
+    expectedVersion: 0,
+  };
+  const { account } = await cmd('save_account', data, 'account-create-1', 'finance');
+  assert.equal(account.version, 1);
+  const archive = { id: account.id, expectedVersion: 1 };
+  await cmd('archive_account', archive, 'account-archive-1', 'finance');
+  assert.equal(db.read(base + '/config/chart/revisions/2').previous.active, true);
+  assert.equal(db.read(base + '/config/chart/revisions/2').account.active, false);
+});
+
+test('HTTP limits service to authenticated same-origin requests and masks internal errors', async () => {
+  const { db } = fixture();
+  const verified = [];
+  const handler = createCommercialWorkspaceHandler({
+    db,
+    getConfig: () => ({ enabled: true, startDate: '2026-12-01' }),
+    verifyIdToken: async (t, r) => {
+      verified.push([t, r]);
+      return { uid: 'office' };
+    },
+  });
+  async function call(payload, { origin = 'https://demac-aruba.com', token = 'ok' } = {}) {
+    const req = {
+      method: 'POST',
+      body: payload,
+      get: (key) =>
+        ({ origin, authorization: token ? 'Bearer ' + token : '', 'content-type': 'application/json' })[key],
+    };
+    const res = {
+      statusCode: 200,
+      set() {},
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(v) {
+        this.body = v;
+        return this;
+      },
+    };
+    await handler(req, res);
+    return res;
+  }
+  assert.equal((await call({ action: 'list_accounts' }, { origin: 'https://invalid.example' })).statusCode, 403);
+  assert.equal((await call({ action: 'list_accounts' }, { token: null })).statusCode, 401);
+  assert.equal((await call({ action: 'list_accounts', data: [] })).statusCode, 400);
+  assert.equal((await call({ action: 'get_document', data: { id: 'no' } })).statusCode, 404);
+  assert.deepEqual(verified.at(-1), ['ok', true]);
+  const resp = await call({ action: 'quote_document', data: { ...sale, customerId: 'ghost' } });
+  assert.equal(resp.statusCode, 400);
+  assert.equal(resp.body.error.code, 'invalid_customer');
+});
+
+test('appointment invoice displays later receipts by Aruba date without reauthoring issued amounts', async () => {
+  const { db, cmd } = fixture();
+  const id = 'DEMAC-INV-2026-000075';
+  const invoice = {
+    id,
+    type: 'invoice',
+    number: id,
+    status: 'issued',
+    customerId: 'walkin',
+    propertyId: 'p',
+    sourceAppointmentId: 'apt',
+    totalCents: 12500,
+    receivedCentsAtIssue: 1000,
+    receiptsAtIssue: [],
+    version: 1,
+  };
+  db.write(base + '/documents/' + id, invoice);
+  db.write('appointments/apt', {
+    customerId: 'walkin',
+    propertyId: 'p',
+    jobCharges: {
+      schemaVersion: 1,
+      version: 4,
+      receivedCents: 11000,
+      paymentCount: 2,
+      final: { totalCents: 12500 },
+    },
+  });
+  for (const [n, amountCents] of [1000, 10000].entries()) {
+    db.write('payments/p' + n, {
+      source: 'appointment-operational',
+      appointmentId: 'apt',
+      customerId: 'walkin',
+      propertyId: 'p',
+      amountCents,
+      amount: { amount: amountCents / 100, currency: 'AWG' },
+      currency: 'AWG',
+      status: 'recorded',
+      method: 'cash',
+      verificationStatus: 'office_recorded',
+      receivedAt: '2026-12-08T02:00:00Z',
+    });
+  }
+  const read = await cmd('get_document', { id });
+  assert.deepEqual(read.paymentSummary, { receivedCents: 11000, balanceCents: 1500 });
+  assert.equal(read.receipts[0].date, '2026-12-07');
+  assert.deepEqual(db.read(base + '/documents/' + id), invoice);
+  const receipt = db.read('payments/p1');
+  db.write('payments/p1', { ...receipt, amountCents: 17645 });
+  const mismatch = await cmd('get_document', { id });
+  assert.equal(mismatch.document.number, id);
+  assert.equal(mismatch.paymentSummary, null);
+  assert.ok(mismatch.paymentWarning);
+});

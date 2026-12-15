@@ -1,3 +1,5 @@
+const { validPhysicalQuantity } = require("./inventoryReplenishmentValuation");
+const { isMeterUnit } = require("./inventoryUnits");
 const crypto = require("node:crypto");
 const { canonicalMoney } = require('./servicePricingAuthority');
 const {
@@ -94,7 +96,7 @@ function stockCounts(stock = {}) {
   }
 }
 
-function normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity } = {}) {
+function normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity, rollId } = {}) {
   const request = {
     productId: cleanText(productId, 160),
     customerId: cleanText(customerId, 160),
@@ -122,18 +124,39 @@ function normalizeCreateRequest({ productId, customerId, sourceLocationId, quant
       { field: "sourceLocationId" },
     );
   }
-  if (!Number.isSafeInteger(request.quantity) || request.quantity <= 0) {
+  if (!validPhysicalQuantity(request.quantity) || request.quantity <= 0) {
     throw new CommercialSalesAuthorityError(
       COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
-      "quantity must be a positive integer.",
+      "Quantity must be positive and have at most three decimal places.",
       { field: "quantity" },
     );
+  }
+  // Absence keeps the original fingerprint for existing reservation retries.
+  if (rollId !== undefined && rollId !== "") {
+    if (typeof rollId !== "string" || !rollId || rollId !== cleanText(rollId, 180) || /[\/\\\x00-\x1f\x7f]/.test(rollId)) {
+      throw new CommercialSalesAuthorityError(
+        COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
+        "Selecciona un rollo válido.",
+        { field: "rollId" },
+      );
+    }
+    request.rollId = rollId;
   }
   return request;
 }
 
 function requestFingerprint(request) {
   return hashKey(JSON.stringify(request), 40);
+}
+
+function verifyRollReservation(reservation) {
+  if (!reservation.rollId && !isMeterUnit(reservation.product?.inventoryUnit)) return;
+  if (requestFingerprint(normalizeCreateRequest(reservation)) !== reservation.requestFingerprint) {
+    throw new CommercialSalesAuthorityError(
+      COMMERCIAL_SALES_ERROR_CODES.STOCK_RESERVATION_MISMATCH,
+      "El artículo, el cliente o el rollo no coinciden con la reserva.",
+    );
+  }
 }
 
 function reservationIdentity(idempotencyKey) {
@@ -167,6 +190,8 @@ function productSnapshot(product = {}, id = "") {
     name: cleanText(product.name, 220),
     category: cleanText(product.category, 160),
     sku: cleanText(product.sku, 120),
+    inventoryUse: product.inventoryUse || "equipment",
+    ...(product.inventoryUnit ? { inventoryUnit: product.inventoryUnit } : {}),
     basePrice,
     currency: "Afl.",
   };
@@ -237,11 +262,14 @@ function createCommercialSalesAuthority({
   clock = () => new Date(),
   serverTimestamp = defaultServerTimestamp,
   collections = COMMERCIAL_SALES_COLLECTIONS,
+  transaction: callerTransaction,
 } = {}) {
   if (!db || typeof db.collection !== "function" || typeof db.runTransaction !== "function") {
     throw new Error("A Firestore-compatible db with transactions is required.");
   }
 
+  // Compose with a caller that binds the physical movement to an invoice in the same commit.
+  const transact = work => callerTransaction ? work(callerTransaction) : db.runTransaction(work);
   async function getReservation(reservationId) {
     const id = cleanText(reservationId, 180);
     if (!id) {
@@ -251,7 +279,8 @@ function createCommercialSalesAuthority({
         { field: "reservationId" },
       );
     }
-    const snapshot = await db.collection(collections.reservations).doc(id).get();
+    const ref = db.collection(collections.reservations).doc(id);
+    const snapshot = callerTransaction ? await callerTransaction.get(ref) : await ref.get();
     if (!snapshot.exists) {
       throw new CommercialSalesAuthorityError(
         COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
@@ -267,19 +296,20 @@ function createCommercialSalesAuthority({
     customerId,
     sourceLocationId,
     quantity,
+    rollId,
     idempotencyKey,
     actor = {},
     context = {},
   } = {}) {
-    const request = normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity });
+    const request = normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity, rollId });
     const identity = reservationIdentity(idempotencyKey);
     const fingerprint = requestFingerprint(request);
     const now = asDate(clock());
     const reservationRef = db.collection(collections.reservations).doc(identity.reservationId);
     const idempotencyRef = db.collection(collections.idempotency).doc(identity.idempotencyKeyHash);
 
-    const existingIdempotency = await idempotencyRef.get();
-    if (existingIdempotency.exists) {
+    const existingIdempotency = callerTransaction ? null : await idempotencyRef.get();
+    if (existingIdempotency?.exists) {
       const record = existingIdempotency.data() || {};
       if (record.requestFingerprint !== fingerprint || record.reservationId !== identity.reservationId) {
         throw new CommercialSalesAuthorityError(
@@ -297,7 +327,7 @@ function createCommercialSalesAuthority({
       };
     }
 
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const policyRef = db.collection(collections.settings).doc(RESERVATION_POLICY_ID);
       const productRef = db.collection(collections.products).doc(request.productId);
       const customerRef = db.collection(collections.customers).doc(request.customerId);
@@ -377,6 +407,9 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: request.productId,
         productName: productSnap.data()?.name,
+        inventoryUse: productSnap.data()?.inventoryUse || "equipment",
+        inventoryUnit: productSnap.data()?.inventoryUnit,
+        rollId: request.rollId,
         sourceLocationId: request.sourceLocationId,
         quantity: request.quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RESERVE,
@@ -400,6 +433,7 @@ function createCommercialSalesAuthority({
         productId: request.productId,
         sourceLocationId: request.sourceLocationId,
         sourceLocationName: stockMutation.sourceLocation.name,
+        ...(request.rollId ? { rollId: request.rollId } : {}),
         quantity: request.quantity,
         product: productSnapshot(productSnap.data(), productSnap.id),
         stockVerifiedAt: verifiedAt,
@@ -449,7 +483,7 @@ function createCommercialSalesAuthority({
       );
     }
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {
@@ -460,6 +494,7 @@ function createCommercialSalesAuthority({
         );
       }
       const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      verifyRollReservation(reservation);
       if (reservation.status === "released") {
         return { success: true, replayed: true, reservationId: id, reservation };
       }
@@ -481,7 +516,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely release this reservation.",
@@ -498,6 +533,9 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId: reservation.productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
+        inventoryUnit: reservation.product?.inventoryUnit,
+        rollId: reservation.rollId,
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.RELEASE,
@@ -564,7 +602,7 @@ function createCommercialSalesAuthority({
     }
 
     const now = asDate(clock());
-    return db.runTransaction(async (transaction) => {
+    return transact(async (transaction) => {
       const reservationRef = db.collection(collections.reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
       if (!reservationSnapshot.exists) {
@@ -576,6 +614,7 @@ function createCommercialSalesAuthority({
       }
 
       const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      verifyRollReservation(reservation);
       if (reservation.status === "committed") {
         if (cleanText(reservation.committedSaleId, 180) !== canonicalSaleId) {
           throw new CommercialSalesAuthorityError(
@@ -605,7 +644,7 @@ function createCommercialSalesAuthority({
         );
       }
       const quantity = Number(reservation.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      if (!validPhysicalQuantity(quantity, reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment") || quantity <= 0) {
         throw new CommercialSalesAuthorityError(
           COMMERCIAL_SALES_ERROR_CODES.PRODUCT_STOCK_INVALID,
           "Commercial stock cannot safely commit this reservation.",
@@ -622,6 +661,9 @@ function createCommercialSalesAuthority({
         stockSnapshot,
         productId,
         productName: reservation.product?.name,
+        inventoryUse: reservation.product?.inventoryUse || stockSnapshot.data()?.inventoryUse || "equipment",
+        inventoryUnit: reservation.product?.inventoryUnit,
+        rollId: reservation.rollId,
         sourceLocationId: reservation.sourceLocationId,
         quantity,
         operation: PRODUCT_STOCK_OPERATIONS.COMMIT,

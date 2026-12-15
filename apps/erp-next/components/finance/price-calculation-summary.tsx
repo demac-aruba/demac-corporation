@@ -6,7 +6,7 @@ const funds = [
   ['marketing', 'Marketing'],
   ['profit', 'Ganancia prevista'],
   ['operations', 'Operaciones'],
-  ['taxes', 'Impuesto sobre venta · 7%'],
+  ['taxes', 'Impuesto sobre venta'],
   ['restock', 'Reposición de stock'],
 ] as const;
 const comparison = [['sales', 'Venta proyectada'], ...funds] as const;
@@ -18,7 +18,7 @@ function ForecastComparison({ base, offer }: { base: Summary; offer: Summary }) 
     <div className={s.scroll}>
       <table className={s.comparison} aria-label="Pronóstico de venta en florines">
         <thead><tr><th scope="col">Escenario · Afl</th>{comparison.map(([key, label]) =>
-          <th key={key} scope="col">{label}</th>)}</tr></thead>
+          <th key={key} scope="col">{label}{key === 'taxes' && ' · ' + (base.salesTaxBps / 100).toLocaleString('es') + '%'}</th>)}</tr></thead>
         <tbody>{(['Precio normal', 'Con descuento', 'Diferencia'] as const).map((label, i) =>
           <tr key={label}><th scope="row">{label}</th>{comparison.map(([key]) => {
             const delta = offer.totals[key] - base.totals[key];
@@ -68,7 +68,7 @@ export function PriceCalculationSummary({ summary, forecast, bill }: {
     <div className={s.summaryBody}>
       {offer ? <ForecastComparison base={summary} offer={offer} /> : hasSales && <dl className={s.summaryFunds}>
         {funds.map(([key, label]) => <div key={key} data-fund={key}>
-          <dt>{label}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
+          <dt>{label}{key === 'taxes' && ' · ' + (summary.salesTaxBps / 100).toLocaleString('es') + '%'}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
         </div>)}
       </dl>}
       {invalid.length > 0 && <p role="status" className={s.deficit}><ChargeIcon name="info" />

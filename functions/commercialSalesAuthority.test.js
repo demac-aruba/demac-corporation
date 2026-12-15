@@ -280,3 +280,181 @@ test("commit consumes exact reserved stock once and binds it to one canonical sa
 
   await expectCode(sales.commitReservation({ reservationId: created.reservationId, saleId: "SALE-OTHER", actor }), COMMERCIAL_SALES_ERROR_CODES.SALE_COMMIT_CONFLICT);
 });
+
+test("measured sellable material creates replacement evidence only on physical invoice delivery", async () => {
+  const data = seed();
+  data.services[0].inventoryUse = "material";
+  data.services[0].inventoryUnit = "m";
+  data["commercialWorkspaces/DEMAC/stockReplacementCosts"] = [{ id: "product-p12", bucket: "materials", unitCostCents: 247 }];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  const args = reservationArgs({ quantity: 1.25 });
+  const reserve = await sales.createReservation(args);
+  const events = db.map("commercialWorkspaces/DEMAC/stockReplenishmentEvents");
+  assert.equal(events.size, 0);
+  const commit = { reservationId: reserve.reservationId, saleId: "INV-21", actor };
+  await sales.commitReservation(commit);
+  await sales.commitReservation(commit);
+  const [event] = [...events.values()];
+  assert.deepEqual([events.size, event.amountCents, event.saleId, event.bucket], [1, 309, "INV-21", "materials"]);
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].onHand, 3.75);
+  const second = await sales.createReservation(reservationArgs({ quantity: 0.125, idempotencyKey: "cancel-material" }));
+  await sales.releaseReservation({ reservationId: second.reservationId, actor });
+  assert.equal(events.size, 1);
+  const equipment = new FakeDb(seed());
+  await expectCode(authority(equipment).createReservation({ ...args, inventoryUse: "material" }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+});
+
+test("invoice delivery from a previously valued van links its physical cost without adding a second funding need", async () => {
+  const { createHash } = require("node:crypto");
+  const data = seed();
+  const locationId = "VAN-1";
+  const traceId = createHash("sha256").update(JSON.stringify(["product", "p12", locationId])).digest("hex");
+  data["commercialWorkspaces/DEMAC/stockLocationCoverage"] = [{ id: traceId, millis: 3000, bucket: "equipment", amountCents: 120000 }];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  const reserved = await sales.createReservation(reservationArgs({ sourceLocationId: locationId }));
+  const committed = await sales.commitReservation({ reservationId: reserved.reservationId, saleId: "INV-FROM-VAN", actor });
+  const event = db.read("commercialWorkspaces/DEMAC/stockReplenishmentEvents", committed.movement.id);
+  assert.deepEqual([event.saleId, event.matchedPhysicalCents, event.amountCents], ["INV-FROM-VAN", 40000, 0]);
+  assert.equal(db.read("commercialWorkspaces/DEMAC/stockLocationCoverage", traceId).amountCents, 80000);
+});
+
+function vanCableStock(loose = 0) {
+  const data = seed({ warehouse: balance(0), office: balance(0) });
+  Object.assign(data.services[0], { name: "Cable de señal", basePrice: 10, inventoryUse: "material", inventoryUnit: "m" });
+  const locationId = "VAN-1";
+  const stock = data.commercialProductStock[0];
+  stock.inventoryUse = "material";
+  stock.balances[locationId] = balance(150 + loose);
+  stock.rolls = [
+    { id: "ROLL-50", locationId, capacity: 50, remaining: 50 },
+    { id: "ROLL-100", locationId, capacity: 100, remaining: 100 },
+  ];
+  const traceId = require("node:crypto").createHash("sha256")
+    .update(JSON.stringify(["product", "p12", locationId])).digest("hex");
+  data["commercialWorkspaces/DEMAC/stockLocationCoverage"] = [{
+    id: traceId, millis: loose * 1000, bucket: "materials", amountCents: loose * 300,
+  }];
+  // An opening count with a documented per-metre cost. Only the loose stock
+  // went through the older pooled dispatch calculation.
+  data["commercialWorkspaces/DEMAC/stockReplacementCosts"] = [
+    { id:"product-p12", bucket:"materials", unitCostCents:300, unit:"m" },
+  ];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  const reserve = (overrides = {}) => sales.createReservation(reservationArgs({
+    sourceLocationId: locationId, quantity: 10, rollId: "ROLL-50", ...overrides,
+  }));
+  return { db, sales, reserve, readStock: () => db.read("commercialProductStock", "p12") };
+}
+
+test("roll-backed delivery uses the chosen roll, at the selected van, once per sale", async () => {
+  const { db, sales, reserve, readStock } = vanCableStock();
+  const first = await reserve();
+  assert.equal(first.reservation.rollId, "ROLL-50");
+  assert.equal(first.reservation.product.inventoryUnit, "m");
+  assert.equal(first.movement.rollId, "ROLL-50");
+  assert.equal(readStock().rolls[0].reservationId, first.reservationId);
+  assert.equal(readStock().rolls[0].remaining, 50);
+  assert.equal(readStock().balances["VAN-1"].reserved, 10);
+  assert.equal((await reserve()).replayed, true);
+  await expectCode(reserve({ rollId: "ROLL-100" }), COMMERCIAL_SALES_ERROR_CODES.IDEMPOTENCY_CONFLICT);
+  const commit = { reservationId: first.reservationId, saleId: "INV-CABLE", actor };
+  const result = await sales.commitReservation(commit);
+  assert.equal(result.movement.quantity, 10);
+  assert.equal(result.movement.rollId, "ROLL-50");
+  assert.equal(result.movement.rollRemaining, 40);
+  assert.equal(result.movement.unit, "m");
+  assert.equal(result.movement.customerId, "c1");
+  assert.equal(result.movement.saleId, "INV-CABLE");
+  assert.equal(result.reservation.quantity * result.reservation.product.basePrice, 100);
+  assert.equal((await sales.commitReservation(commit)).replayed, true);
+  assert.equal(db.map("inventoryMovements").size, 2);
+  assert.deepEqual(readStock().rolls.map(r => r.remaining), [40, 100]);
+  assert.equal(readStock().balances["VAN-1"].onHand, 140);
+  assert.equal(readStock().reserved, 0);
+  const event = db.read("commercialWorkspaces/DEMAC/stockReplenishmentEvents", result.movement.id);
+  assert.deepEqual([event.amountCents, event.matchedPhysicalCents], [3000, 3000]);
+  assert.equal(event.rollId, "ROLL-50");
+  assert.equal(event.rollRemaining, 40);
+  const cut = await reserve({ idempotencyKey: "third", quantity: 0.125 });
+  const partial = await sales.commitReservation({ reservationId: cut.reservationId, saleId: "INV-PART", actor });
+  assert.equal(partial.movement.rollRemaining, 39.875);
+  const rest = await reserve({ idempotencyKey: "finish", quantity: 39.875 });
+  const final = await sales.commitReservation({ reservationId: rest.reservationId, saleId: "INV-LAST", actor });
+  assert.equal(final.movement.rollRemaining, 0);
+  assert.equal(readStock().rolls.length, 1);
+  assert.equal(readStock().rolls[0].id, "ROLL-100");
+  assert.equal(readStock().balances["VAN-1"].onHand, 100);
+  const events = [...db.map("commercialWorkspaces/DEMAC/stockReplenishmentEvents").values()];
+  assert.equal(events.reduce((sum, entry) => sum + entry.amountCents, 0), 15000);
+});
+
+test("specific roll cannot be overdrawn, cut in another location or spent as loose stock", async () => {
+  const { db, sales, reserve, readStock } = vanCableStock(2);
+  const before = structuredClone(readStock());
+  await expectCode(reserve({ quantity: 50.001 }), COMMERCIAL_SALES_ERROR_CODES.INSUFFICIENT_STOCK);
+  await expectCode(reserve({ rollId: "ROLL-MISSING" }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  await expectCode(reserve({ rollId: undefined, quantity: 2.001 }), COMMERCIAL_SALES_ERROR_CODES.INSUFFICIENT_STOCK);
+  await expectCode(reserve({ rollId: ["ROLL-50"] }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  await expectCode(reserve({ customerId: "unknown" }), COMMERCIAL_SALES_ERROR_CODES.CUSTOMER_NOT_FOUND);
+  assert.deepEqual(readStock(), before);
+  assert.equal(db.map("inventoryMovements").size, 0);
+  readStock().balances["WH-MAIN"] = balance(100);
+  await expectCode(reserve({ sourceLocationId: "WH-MAIN" }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  const locked = await reserve();
+  await expectCode(reserve({ idempotencyKey: "second", quantity: 1 }), COMMERCIAL_SALES_ERROR_CODES.INSUFFICIENT_STOCK);
+  const loose = await reserve({ rollId: undefined, quantity: 2, idempotencyKey: "loose" });
+  await sales.commitReservation({ reservationId: loose.reservationId, saleId: "INV-LOOSE", actor });
+  assert.equal(readStock().balances["VAN-1"].onHand, 150);
+  assert.equal(readStock().rolls[0].remaining, 50);
+  const released = await sales.releaseReservation({ reservationId: locked.reservationId, actor });
+  assert.equal(released.movement.rollId, "ROLL-50");
+  assert.equal(released.movement.rollRemaining, 50);
+  assert.deepEqual(readStock().rolls.map(r => r.remaining), [50, 100]);
+  assert.equal(readStock().balances["VAN-1"].reserved, 0);
+  await reserve({ idempotencyKey: "after-release", quantity: 50 });
+});
+
+test("a changed roll reservation cannot spend a different customer's or loose metres", async () => {
+  const { db, sales, reserve, readStock } = vanCableStock(10);
+  const { reservationId } = await reserve();
+  await reserve({ rollId: undefined, quantity: 10, idempotencyKey: "another-hold" });
+  const previous = structuredClone(readStock());
+  const stored = db.read("commercialProductReservations", reservationId);
+  stored.customerId = "another";
+  await expectCode(sales.commitReservation({reservationId, saleId: "INV-WRONG", actor}), COMMERCIAL_SALES_ERROR_CODES.STOCK_RESERVATION_MISMATCH);
+  stored.customerId = "c1";
+  delete stored.rollId;
+  await expectCode(sales.releaseReservation({reservationId, actor}), COMMERCIAL_SALES_ERROR_CODES.STOCK_RESERVATION_MISMATCH);
+  assert.deepEqual(readStock(), previous);
+  assert.equal(db.map("inventoryMovements").size, 2);
+});
+
+test("brackets sold by piece remain whole even when catalogued as materials", async () => {
+  const data = seed({warehouse: balance(2)});
+  Object.assign(data.services[0], { name: "Bracket", inventoryUse: "material", inventoryUnit: "unidad" });
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  await expectCode(sales.createReservation(reservationArgs({ quantity: 0.5 })), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  await expectCode(sales.createReservation(reservationArgs({ rollId: "ROLL-50" })), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  assert.equal(db.map("inventoryMovements").size, 0);
+  const held = await sales.createReservation(reservationArgs());
+  await sales.commitReservation({ reservationId: held.reservationId, saleId: "INV-BRACKET", actor });
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].onHand, 1);
+});
+
+test("a legacy fractional piece reservation can be released but never delivered as a new sale", async () => {
+  const data = seed({ warehouse: balance(2, 0.5) });
+  const reservationId = "OLD-PIECE-HOLD";
+  data.commercialProductReservations = [{
+    id: reservationId, productId: "p12", product: { inventoryUnit: "unidad", inventoryUse: "material" },
+    sourceLocationId: "WH-MAIN", customerId: "c1", status: "active", quantity: 0.5,
+  }];
+  const db = new FakeDb(data);
+  const sales = authority(db);
+  await expectCode(sales.commitReservation({ reservationId, saleId: "INV-BAD", actor }), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  await sales.releaseReservation({ reservationId, actor });
+  assert.deepEqual(db.read("commercialProductStock", "p12").balances["WH-MAIN"], balance(2, 0));
+});

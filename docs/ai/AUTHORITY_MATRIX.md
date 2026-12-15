@@ -151,6 +151,8 @@ approved architecture decision and human approval for the new source-of-truth bo
 
 ## Accounting boundary
 
+**Decision of 2026-12-07.** DEMAC chose native estimates, invoices, inventory control and expenses with an accountant export. The prior rules below apply to historical QuickBooks records and until the native cutover. After activation DEMAC exclusively numbers new documents in its own series. The accountant controls entries in the external books. See [native commercial documents and accountant handoff](adrs/demac-native-commerce-20261207.md).
+
 DEMAC ERP owns operational workflows. QuickBooks Online is the planned/official system of
 record for accounting workflows. ERP may reference, synchronize, present, and initiate
 governed workflows through the QuickBooks integration, but it must not become a competing
@@ -183,3 +185,25 @@ protects drafts. Direct client access remains denied by the existing fallback ru
 Frontend and backend must be released/recovered together; see
 [the decision](adrs/appointment-finance-governance-20261012.md). No production activation
 is implied by this document. Catalog governance uses the same facade and canonical services, with private coordination/audit subcollections; production activation requires the documented ERP/Legacy/rules and consumer cutover.
+
+Native commercial cash distribution reads issued documents and the canonical linked receipts at one consistent report snapshot. Finance and authorized auditors may read it. Only Finance and privileged administrators may approve catalog policies or confirm missing invoice data with documented reasons. No payment or bank transfer is authored by this report.
+
+The commercial catalog command coordinates the existing catalog writer with the private allocation-policy planner in a single Firestore transaction. It rechecks catalog- and finance-write privileges and versions inside the transaction. Public catalog reads contain sale information; invoice profit, cost and operating targets are finance-only.
+
+The purchase calculator, catalog pricing and native invoice issuance read the same company sales-tax schedule. Finance defines marketing, profit, operating targets and replacement costs for each item. It cannot override the company tax rate through a catalog edit or when completing missing invoice allocations. Previously frozen invoice lines retain their historical rates.
+
+Supplier invoice registration uses the commercial writer under the combined catalog/finance privilege. It coordinates the existing catalog, private pricing policy, acquisition document and duplicate reference/SKU claims. The inventory receipt writer posts the physical increase against the exact bill line, preserving its outstanding quantity. Physical counts and transfers remain under inventory authority. Movement valuation and bank-transfer evidence are private to the commercial workspace. The finance report reads those records and frozen invoice allocations. Confirming an executed transfer records the evidence in DEMAC only.
+
+The 2026-12-14 commercial draft continues to use the gated commercial writer. The existing Office group records receipts on an approved estimate or an issued commercial invoice. Finance and privileged roles authorize discounts. Approved discounted estimates retain a private cost basis under the existing allocation path. An immutable canonical payment belongs to a single origin. Conversion resolves those payments through the bidirectional estimate and invoice link. The same transaction records the annual PAY counter, uniqueness claim, payment, document version, audit and retry result. No appointment ledger, bank, security rule or external accounting write is introduced.
+
+The measured-stock extension keeps on-hand metres and roll identities in the existing product stock document. Only inventory counts and supplier receipts register new rolls. Existing authorized inventory commands move a whole remainder, or consume a measured quantity on a work order. The native commercial writer binds the selected roll to the invoice line and its existing sales reservation. A confirmed delivery records the deduction, movement and private valuation in one transaction. Private batch values stay under the commercial workspace. Catalog, van and customer views never require supplier costs. See the [commercial decision](adrs/demac-native-commerce-20261207.md).
+
+### Commercial office controls · 2026-12-14 · gated draft
+
+| Action | Authority and evidence | Access |
+| --- | --- | --- |
+| Issue a credit or record a completed refund | Commercial Workspace checks the current native invoice, numbered adjustments and original receipts in one transaction. A linked return requires the inspection movement, fulfillment and private cost event. Appointment balances remain with appointment finance. | Finance and privileged writers. Existing invoice readers see history. |
+| Deduct damaged, missing, wasted or internally used stock, record a return, or attach a serial | Inventory Authority verifies active staff, counts, stock, reservations and references. An immutable inventory movement records the action. Per-movement control totals and optional serial history support validation. No payment or sales write. | Existing inventory roles under the commercial gate |
+| Reconcile a period, check openings or simulate funding | Authorized reports read commercial records, stock, movements, payment and fulfillment evidence. Browser-only CSV comparisons and what-if amounts produce no bank instruction, opening entry or approval. | Finance, privileged roles and auditors, authorized again on every report page |
+
+The [decision record](adrs/demac-native-commerce-20261207.md) describes the operating statement, opening comparison, treasury controls and activation sequence. There is no change to provider, technician, payroll or direct database permissions.

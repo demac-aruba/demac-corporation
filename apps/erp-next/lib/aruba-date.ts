@@ -28,6 +28,13 @@ export function addDaysToDateKey(dateKey: string, amount: number) {
   return date.toISOString().slice(0, 10);
 }
 
+export function lastCompletedArubaWorkweek(reference = new Date()) {
+  const today = arubaDateKey(reference);
+  const weekday = new Date(today + 'T12:00:00Z').getUTCDay();
+  const to = addDaysToDateKey(today, -(weekday + 1));
+  return { from: addDaysToDateKey(to, -5), to };
+}
+
 export function formatArubaDateKey(dateKey: string, options: Intl.DateTimeFormatOptions = {}) {
   const date = new Date(`${dateKey}T12:00:00Z`);
   if (Number.isNaN(date.getTime())) return dateKey;

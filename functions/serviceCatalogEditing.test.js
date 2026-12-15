@@ -2,9 +2,9 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {TransactionalFirestore}=require('./test-support/transactionalFirestore');
 const {createServiceCatalogEditing}=require('./serviceCatalogEditing');
-function fixture(seed={}) {
+function fixture(seed={}, options={}) {
  const db=new TransactionalFirestore({'users/office':{active:true,role:'office',name:'Synthetic office'},'users/admin':{active:true,role:'admin'},'users/other':{active:true,role:'office'},'users/reader':{active:true,role:'technician'},...seed});
- const api=createServiceCatalogEditing({db,clock:()=>new Date('2026-10-12T12:00:00Z')});
+ const api=createServiceCatalogEditing({db,clock:()=>new Date('2026-10-12T12:00:00Z'), ...options});
  const call=(action,data={},uid='office')=>api.execute({action,data,uid});
  const save=(id,patch,expectedToken=null,uid='office')=>call('save_catalog_item',{id,patch,expectedToken},uid);
  return {db,call,save};
@@ -77,4 +77,102 @@ test('catalog pages preserve more than 1000 records and legacy uniqueness scans 
  assert.equal(items.length,1003);assert.equal(new Set(items.map(item=>item.id)).size,1003);
  await rejects(save('new',service({serviceDefinition:{version:1,bookingCode:'code_1002',duration:{minutes:60}}})),'catalog_code_conflict');
  assert.equal((await save('new',service())).success,true);
+});
+
+const withPolicy = 'save_catalog_item_with_policy';
+const policyRoot = 'commercialWorkspaces/DEMAC/allocationPolicies/item-';
+function itemRule(overrides = {}) {
+  return { expectedVersion: 0, reason: 'Synthetic supplier invoice and approved margins',
+    taxBps: 700, profitBps: 2000, marketingBps: 500, operationsBps: 1500,
+    unitEquipmentCostCents: 8000, unitMaterialsCostCents: 0, unitConsumablesCostCents: 0, ...overrides };
+}
+function withRuleInput(id, overrides = {}) {
+  return { id, expectedToken: null, patch: service(), allocationPolicy: itemRule(), ...overrides };
+}
+
+test('combined save atomically creates and versions a private policy, preserving normal catalog and replay projections', async () => {
+  const { db, call, save } = fixture({}, { commercialEnabled: () => true });
+  const data = withRuleInput('combined'), path = policyRoot + data.id;
+  const created = await call(withPolicy, data, 'admin');
+  assert.equal(created.success, true);
+  assert.equal(db.read(path).operationsBps, 1500);
+  assert.equal(db.read(path).approvedBy, 'admin');
+  assert.deepEqual(db.read(path + '/revisions/1'), db.read(path));
+  const afterCreation = [...db.store];
+  assert.equal((await call(withPolicy, data, 'admin')).replayed, true);
+  await rejects(call(withPolicy, { ...data, allocationPolicy: itemRule({ marketingBps: 600 }) }, 'admin'), 'catalog_replay');
+  assert.deepEqual([...db.store], afterCreation);
+  const catalogAudit = [...db.store.entries()].find(([k]) => k.includes('/catalogEvents/'))[1];
+  assert.equal(catalogAudit.allocationPolicyVersion, 1);
+  const view = await call('list_managed_catalog', {}, 'reader');
+  for (const projection of [view.items, db.read('services/combined'), catalogAudit.after, created.item]) {
+    assert.doesNotMatch(JSON.stringify(projection), /[Cc]ostCents|Bps|supplier invoice/);
+  }
+  const edited = await save(data.id, { name: 'Normal office edit' }, created.item.catalogToken);
+  assert.equal(db.read(path).version, 1);
+  const revised = { ...data, expectedToken: edited.item.catalogToken, patch: { basePrice: 150 }, allocationPolicy: itemRule({expectedVersion: 1,operationsBps:null}) };
+  await call(withPolicy, revised, 'admin');
+  assert.equal(Object.hasOwn(db.read(path), 'operationsBps'), false);
+  assert.equal(db.read(path + '/revisions/1').operationsBps, 1500);
+  assert.equal(Object.hasOwn(db.read(path + '/revisions/2'), 'operationsBps'), false);
+  assert.equal(db.read('services/combined').basePrice, 150);
+});
+
+test('combined operation checks both permissions, feature gate and policy validation before writing', async () => {
+  let enabled = false;
+  const { db, call } = fixture({ 'users/finance': {active:true,role:'finance'} }, {commercialEnabled: () => enabled});
+  const initial = [...db.store], data = withRuleInput('sales');
+  await rejects(call(withPolicy, data, 'admin'), 'module_disabled');
+  enabled = true;
+  for (const role of ['office', 'finance', 'reader']) await rejects(call(withPolicy, data, role), 'permission_denied');
+  await rejects(call('save_catalog_item', data, 'admin'), 'catalog_policy_action');
+  const partialRule = itemRule(); delete partialRule.operationsBps;
+  await rejects(call(withPolicy, {...data,allocationPolicy:partialRule},'admin'), 'catalog_policy_input');
+  await rejects(call(withPolicy, {...data,allocationPolicy:itemRule({profitBps:9000})},'admin'), 'invalid-argument');
+  await rejects(call(withPolicy, {...data,allocationPolicy:itemRule({expectedVersion:1})},'admin'), 'aborted');
+  assert.deepEqual([...db.store], initial);
+  await call(withPolicy, data, 'admin');
+  const material = { name: 'Synthetic pipe', itemType: 'Producto', active: true, durationMinutes: 0, basePrice: 45 };
+  const residual = withRuleInput('material', { patch: material, allocationPolicy: itemRule({operationsBps:null}) });
+  await call(withPolicy, residual, 'admin');
+  assert.equal(Object.hasOwn(db.read(policyRoot + 'material'), 'operationsBps'), false);
+  const zero = withRuleInput('sale-zero', { patch: material, allocationPolicy: itemRule({operationsBps:0}) });
+  await call(withPolicy, zero, 'admin');
+  assert.equal(db.read(policyRoot + 'sale-zero').operationsBps, 0);
+  db.write('users/admin', {active:true,role:'office'});
+  await rejects(call(withPolicy, data, 'admin'), 'permission_denied');
+});
+
+test('a finance-only policy change rejects stale combined editing without changing the sale price', async () => {
+  const { db,call }=fixture({}, {commercialEnabled:()=>true});
+  const data=withRuleInput('race');
+  const created=await call(withPolicy,data,'admin');
+  const path=policyRoot+data.id, old=db.read(path);
+  db.write(path,{...old,version:2,marketingBps:400});
+  const before=[...db.store];
+  await rejects(call(withPolicy,{...data,expectedToken:created.item.catalogToken,patch:{basePrice:501},allocationPolicy:itemRule({expectedVersion:1})},'admin'),'aborted');
+  assert.deepEqual([...db.store],before);
+});
+test('inventory units belong to physical catalog entries and cannot reinterpret counted stock', async () => {
+  const product = { name: 'Copper pipe', itemType: 'Producto', durationMinutes: 0, basePrice: 25 };
+  const { save, db } = fixture();
+  const material = await save('copper', { ...product, inventoryUse: 'material', inventoryUnit: 'm' });
+  assert.equal(material.item.inventoryUnit, 'm');
+  await rejects(save('copper', { inventoryUnit: 'ft' }, material.item.catalogToken), 'catalog_unit');
+  await rejects(save('copper', { inventoryUse: 'equipment' }, material.item.catalogToken), 'catalog_unit');
+  await rejects(save('service-with-stock', service({ inventoryUse: 'material' })), 'catalog_type');
+  const legacy = await save('split', product);
+  db.write('commercialProductStock/split', { balances: { 'WH-MAIN': { onHand: 3 } } });
+  await rejects(save('split', { inventoryUse: 'material', inventoryUnit: 'm' }, legacy.item.catalogToken), 'catalog_unit');
+  assert.equal((await save('split', { name: 'Split 12K' }, legacy.item.catalogToken)).item.name, 'Split 12K');
+});
+test('the standalone catalog enforces supplier SKU ownership and protects unreceived supplier items', async () => {
+  const base = { name: 'Split 12K', itemType: 'Producto', durationMinutes: 0, sku: 'INV-12K' };
+  const { save, db, call } = fixture();
+  const { item } = await save('air', base);
+  await rejects(save('second', { ...base, sku: 'inv-12k' }), 'already-exists');
+  const changed = await save('air', { sku: 'INV-12K-REV2' }, item.catalogToken);
+  assert.equal((await save('second', base)).success, true);
+  db.write('services/air/catalogIdentity/current', { supplierLinked: true });
+  await rejects(call('delete_catalog_item', { id: 'air', expectedToken: changed.item.catalogToken }, 'admin'), 'catalog_linked');
 });

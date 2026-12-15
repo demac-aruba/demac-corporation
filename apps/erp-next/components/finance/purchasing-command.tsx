@@ -2,12 +2,34 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useAuth } from '../auth/auth-provider';
+import { commercialWorkspaceEnabled } from '../../lib/commercial-feature';
 import { previewPurchaseOrders, previewSuppliers, purchaseOrderCurrency, purchaseOrderTotal, purchasingPriority } from '../../lib/finance';
 import styles from './finance-command.module.css';
 
 function money(value: number, currency: string) { return currency === 'USD' ? `$ ${value.toLocaleString('en-US')}` : `Afl. ${value.toLocaleString('en-US')}`; }
 
 export function PurchasingCommand() {
+  return commercialWorkspaceEnabled ? <StockPurchasing /> : <PurchasingPreview />;
+}
+
+function StockPurchasing() {
+  const { principal } = useAuth();
+  const canReadBills = ['super_admin', 'operations', 'finance'].includes(principal.role);
+  const canSeeWarehouse = ['super_admin', 'operations', 'warehouse'].includes(principal.role);
+  return <section className="rc-stack">
+    <header className="page-head">
+      <div><h1>Compras de inventario</h1><p>Registra la factura del proveedor y confirma en depósito las cantidades que llegaron.</p></div>
+      {canReadBills && <div className="page-actions"><Link className="btn primary" href="/expenses/?view=supplier-bills">Facturas de proveedor</Link></div>}
+    </header>
+    <div className="page-actions">
+      {canSeeWarehouse && <Link className="btn" href="/inventory/?inventoryView=warehouse">Existencias en depósito</Link>}
+      <Link className="btn" href="/purchasing/calculations/">Cálculo de precios</Link>
+    </div>
+  </section>;
+}
+
+function PurchasingPreview() {
   const [notice, setNotice] = useState<string | null>(null);
   const recommendations = useMemo(() => [
     { item: 'R410A 25 lb cylinder', location: 'Main Warehouse', projectedAvailable: 1, minimum: 3, target: 6, leadTimeDays: 4, bookedDemand: 2 },

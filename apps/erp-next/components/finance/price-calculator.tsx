@@ -52,9 +52,10 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
   const rows = useRef<HTMLTableSectionElement>(null);
   const focusRow = useRef<number | null>(null);
   const imported = bill.currency === 'USD';
-  const hasChanges = bill !== exampleDraft && JSON.stringify(bill) !== JSON.stringify(blankBill());
+  const hasChanges = bill !== exampleDraft && JSON.stringify(bill) !== JSON.stringify(blankBill(bill.salesTaxAsOf));
   const results = bill.lines.map(line => evaluateLine(bill, line, 'projected'));
   const summary = summarizeBill(bill, results);
+  const taxLabel = (summary.salesTaxBps / 100).toLocaleString('es') + '%';
   const forecast = discountForecast(bill, results);
   const line = bill.lines[selected];
   const result = results[selected];
@@ -171,7 +172,7 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
         <div className={s.field}>Cambio fijo<strong>1 USD = 1.80 Afl</strong></div>
         <Field numeric label="Banco / wire (%)" value={bill.wire} edit={v => setBill({ ...bill, wire: v, lines: bill.lines.map(l => ({ ...l, confirmed: false })) })} />
         <Field numeric label="Importación + shipping general (%)" value={bill.generalImport} edit={v => setBill(current => changeRate(current, v))} /></>}
-      <div className={s.tax}><ChargeIcon name="info" /> Impuesto sobre venta · 7% fijo</div>
+      <div className={s.tax}><ChargeIcon name="info" /> Impuesto sobre venta · {taxLabel} global</div>
     </div>
 
     <section className={s.panel}><header className={s.bar}><div className={s.itemIntro}><h2><ChargeIcon name="clipboard" />Artículos a calcular</h2><p className={s.inputHelp}>Proveedor admite sumas con + al salir de la casilla. Deja el precio con descuento vacío para mantener el precio normal.</p></div><button onClick={addLine} disabled={bill.lines.length >= MAX_LINES}><ChargeIcon name="plus" />Agregar artículo</button></header>
@@ -227,14 +228,14 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
           {forecast.errors[selected] && <p className={s.deficit}>{forecast.errors[selected]}</p>}
           {[allocation, offer].map((funds, index) => funds && <div key={index}>
             <p className={s.allocationLabel}>{index === 1 ? 'Con descuento' : line.finalPrice.trim() ? 'Precio final' : 'Precio sugerido'} · Afl {amount(funds.price)} por unidad</p>
-            <div className={s.funds}>{([['Reposición', funds.restock], ['Impuesto · 7%', funds.taxes], ['Marketing · ' + line.marketing + '%', funds.marketing], ['Ganancia · ' + line.profit + '%', funds.profit], ['Operaciones', funds.operations]] as const).map(([label, value]) =>
+            <div className={s.funds}>{([['Reposición', funds.restock], ['Impuesto · ' + taxLabel, funds.taxes], ['Marketing · ' + line.marketing + '%', funds.marketing], ['Ganancia · ' + line.profit + '%', funds.profit], ['Operaciones', funds.operations]] as const).map(([label, value]) =>
               <div key={label}><small>{label}</small><b data-negative={value < 0n}>Afl {amount(value)}</b></div>)}</div>
             {funds.operations < 0n && <p role="alert">Operaciones queda en negativo después de separar reposición, impuesto, marketing y ganancia.</p>}
           </div>)}</> :
           <p>Costo de compra para {line.use === 'tool' ? 'control de herramientas' : 'despacho de insumos'}.</p>}
       </div></section>
     </div>
-    <details className={s.formula}><summary>Cómo se calcula el precio sugerido</summary><p>Proveedor en USD × 1.80 = costo en florines. Banco = costo en florines × % banco. Importación + shipping = (costo en florines + banco) × % de importación del artículo.</p><p>Precio sugerido = landed cost ÷ (1 − 7% − marketing% − ganancia% − operaciones objetivo%). Los porcentajes de distribución se calculan sobre el precio de venta. La ganancia es una reserva prevista; no equivale a la utilidad neta contable.</p><p>El precio con descuento se aplica a toda la cantidad del artículo. Si el precio final está vacío, la comparación usa el sugerido. El descuento mantiene la reposición y recalcula impuesto, marketing y ganancia sobre la nueva venta. El saldo queda para operaciones.</p><p>Importación se escribe manualmente; el origen no asigna porcentajes. Los cargos se redondean por unidad a dos decimales antes de multiplicar por la cantidad. Escribe decimales con punto o coma, sin separadores de miles.</p></details>
+    <details className={s.formula}><summary>Cómo se calcula el precio sugerido</summary><p>Proveedor en USD × 1.80 = costo en florines. Banco = costo en florines × % banco. Importación + shipping = (costo en florines + banco) × % de importación del artículo.</p><p>Precio sugerido = landed cost ÷ (1 − {taxLabel} − marketing% − ganancia% − operaciones objetivo%). {bill.version === 2 && 'El sugerido se ajusta al centavo necesario para cubrir la reposición y cada reserva. '}Los porcentajes de distribución se calculan sobre el precio de venta. La ganancia es una reserva prevista; no equivale a la utilidad neta contable.</p><p>El precio con descuento se aplica a toda la cantidad del artículo. Si el precio final está vacío, la comparación usa el sugerido. El descuento mantiene la reposición y recalcula impuesto, marketing y ganancia sobre la nueva venta. El saldo queda para operaciones.</p><p>Importación se escribe manualmente; el origen no asigna porcentajes. Los cargos se redondean por unidad a dos decimales antes de multiplicar por la cantidad. Escribe decimales con punto o coma, sin separadores de miles.</p></details>
     </div>}
   </section>;
 }
