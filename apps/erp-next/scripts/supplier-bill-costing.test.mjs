@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankBill, blankLine, changeRate, compareMarket, percentOf, purchaseCost, saleQuote, openDraft, evaluateLine, summarizeBill } from '../lib/supplier-bill-draft.ts';
+import { blankBill, blankLine, changeRate, compareMarket, discountForecast, percentOf, purchaseCost, saleQuote, openDraft, evaluateLine, summarizeBill } from '../lib/supplier-bill-draft.ts';
 import { totalSupplierCostInput } from '../lib/supplier-cost-input.ts';
 
 const bill = { ...blankBill(), generalImport: '50' };
@@ -191,6 +191,71 @@ test('local purchases and sales have separate coverage; operations targets are w
   const tenCents = { ...second, unitCost: '0', finalPrice: '0.10', operations: '5' };
   const tinyBatch = summarizeBill({ ...draft, lines: [tenCents, tenCents] });
   assert.equal(tinyBatch.analysis.operationsTarget, 1n); // Two half-cent targets round once for the batch.
+});
+
+test('discounted sales recalculate each fund while preserving the original quote and mixed import costs', () => {
+  const draft = { ...bill, lines: [{ ...ac, discountPrice: '900,00' }, { ...bracket, discountPrice: ' ' }] };
+  const base = draft.lines.map(line => evaluateLine(draft, line, 'projected'));
+  const original = structuredClone({ draft, base });
+  const forecast = discountForecast(draft, base);
+  assert.deepEqual({ draft, base }, original);
+  assert.deepEqual(forecast, discountForecast(draft));
+  assert.deepEqual(forecast.errors, ['', '']);
+  assert.equal(forecast.count, 1);
+  assert.equal(forecast.results[0].quote.allocation.price, 90000n);
+  assert.deepEqual(forecast.results[1], base[1]);
+  const regular = summarizeBill(draft);
+  assert.equal(regular.totals.sales, 589600n);
+  assert.deepEqual(regular.analysis.purchase, {
+    supplier: 120000n, converted: 216000n, wire: 4320n, shipping: 102820n, landed: 323140n, rounding: 0n,
+  });
+  assert.deepEqual(forecast.summary.analysis.purchase, regular.analysis.purchase);
+  assert.deepEqual(forecast.summary.totals, {
+    sales: 470000n, restock: 323140n, taxes: 32900n, marketing: 22400n, profit: 73800n, operations: 17760n,
+  });
+  assert.deepEqual(forecast.summary.analysis.negativeOperationsLines, [1]);
+  assert.equal(forecast.summary.analysis.operationsShortfall, 83440n);
+});
+
+test('local fractional materials can discount the suggestion to zero and internal lines remain purchase-only', () => {
+  const material = { ...blankLine(), use: 'material', unitCost: '58', quantity: '0.5', marketing: '5', profit: '20', operations: '10' };
+  const draft = { ...blankBill(), currency: 'AWG', lines: [
+    { ...material, discountPrice: '90' }, { ...material, discountPrice: '0' },
+    { ...blankLine(), use: 'tool', unitCost: '10', discountPrice: '7' },
+  ] };
+  assert.equal(summarizeBill(draft).totals.sales, 10000n);
+  const { summary, count } = discountForecast(draft);
+  assert.equal(count, 2);
+  assert.deepEqual(summary.analysis.purchase, { supplier: 6800n, converted: 6800n, wire: 0n, shipping: 0n, landed: 6800n, rounding: 0n });
+  assert.deepEqual(summary.totals, {
+    sales: 4500n, restock: 5800n, taxes: 315n, marketing: 225n, profit: 900n, operations: -2740n,
+  });
+});
+
+test('one invalid discount blocks the scenario, including prices above the final or suggested price', () => {
+  const first = { ...ac, discountPrice: ac.finalPrice };
+  assert.deepEqual(discountForecast({ ...bill, lines: [first] }).summary, summarizeBill({ ...bill, lines: [ac] }));
+  for (const patch of [
+    { discountPrice: '1199.01' }, { finalPrice: '', discountPrice: '1350.01' },
+    { discountPrice: '-1' }, { discountPrice: '1.001' }, { discountPrice: '1e2' },
+    { finalPrice: 'bad', discountPrice: '10' }, { unitCost: '', discountPrice: '10' },
+  ]) {
+    const { summary, errors } = discountForecast({ ...bill, lines: [first, { ...ac, ...patch }] });
+    assert.equal(summary, null);
+    assert.equal(errors[0], '');
+    assert.ok(errors[1]);
+  }
+});
+
+test('discount drafts restore optional text, accept old files and reject malformed fields', () => {
+  const reopen = discountPrice => openDraft(JSON.stringify({ ...bill, lines: [{ ...ac, discountPrice }] }));
+  assert.equal(discountForecast(reopen(undefined)).summary, null);
+  assert.equal(discountForecast(reopen('')).summary, null);
+  const restored = reopen('999,50');
+  assert.equal(restored.lines[0].discountPrice, '999,50');
+  assert.equal(restored.lines[0].finalPrice, ac.finalPrice);
+  assert.equal(discountForecast(restored).summary.totals.sales, 399800n);
+  for (const value of [null, 999, {}, '1'.repeat(241)]) assert.throws(() => reopen(value));
 });
 
 test('product unit count can be shown before costs are entered, only with valid whole quantities', () => {

@@ -122,3 +122,7 @@
   .compare > div { border-left: 0; padding-left: 0; }
   .tableFoot { justify-content: flex-start; }
 }
+.scenario { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; font-size:13px; }
+.scenario > div { display:flex; flex-wrap:wrap; gap:6px; }
+.scenario button[aria-pressed="true"] { color:white; background:var(--brand); border-color:var(--brand); }
+.discounted { color:var(--brand); font-weight:700; }
