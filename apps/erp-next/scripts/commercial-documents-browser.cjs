@@ -56,23 +56,40 @@ const db = new TransactionalFirestore({
 });
 const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: day }) });
 const inventory = createInventoryApi({ db, verifyIdToken: async () => ({ uid: 'demo-office' }) });
-const entry =
-  "import './app/globals.css';import React from 'react';import {createRoot} from 'react-dom/client';import {CommercialDocuments} from './components/commercial/documents';createRoot(document.getElementById('app')).render(<CommercialDocuments type={location.pathname.startsWith('/invoice')?'invoice':'estimate'}/>);";
+const entry = `
+  import './app/globals.css';
+  import { createRoot } from 'react-dom/client';
+  import { CommercialDocuments } from './components/commercial/documents';
+  import PaymentsLayout from './app/(erp)/payments/layout';
+  import Payments from './app/(erp)/payments/page';
+  import Finance from './app/(erp)/finance/page';
+  import Banking from './app/(erp)/banking/page';
+  const routes = {
+    '/payments/': <PaymentsLayout><Payments /></PaymentsLayout>,
+    '/finance/': <Finance />,
+    '/banking/': <Banking />,
+    '/invoices/': <CommercialDocuments type="invoice" />,
+    '/estimates/': <CommercialDocuments type="estimate" />,
+  };
+  createRoot(document.getElementById('app')).render(routes[location.pathname]);
+`;
 let dropPaymentResponse = true;
 let dropAdvanceResponse = true;
 let dropRefundResponse = true;
 async function run() {
-  await build({
+  const bundle = (enabled) => build({
     absWorkingDir: app,
     stdin: { contents: entry, resolveDir: app, loader: 'tsx' },
-    outfile: path.join(dir, 'app.js'),
+    outfile: path.join(dir, enabled ? 'app.js' : 'legacy.js'),
     bundle: true,
     format: 'iife',
     platform: 'browser',
     jsx: 'automatic',
     define: {
+      'process.env': '{}',
+      'process.env.__NEXT_TRAILING_SLASH': 'true',
       'process.env.NODE_ENV': '"production"',
-      'process.env.NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED': '"true"',
+      'process.env.NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED': JSON.stringify(String(enabled)),
     },
     plugins: [
       {
@@ -80,7 +97,7 @@ async function run() {
         setup(b) {
           const source = {
             'auth-provider':
-              "export const useAuth=()=>({principal:{userId:'demo-office',role:'super_admin'}});",
+              "export const useAuth=()=>({principal:{userId:'demo-office',role:new URLSearchParams(location.search).get('role')||'super_admin'}});",
             session:
               "export const loadFirebaseWebSession=()=>({uid:'demo-office',idToken:'fake-office'});export const requireFirebaseWebSession=async()=>loadFirebaseWebSession();",
             'isolated-preview': "export const firebaseTransportUrl=()=>'/api';",
@@ -107,6 +124,7 @@ async function run() {
       },
     ],
   });
+  await Promise.all([bundle(true), bundle(false)]);
   const server = http.createServer(async (req, res) => {
     if (req.url === '/inventory-snapshot') {
       res.setHeader('Content-Type', 'application/json');
@@ -147,14 +165,15 @@ async function run() {
         return;
       }
     }
-    if (req.url === '/app.js' || req.url === '/app.css') {
+    if (['/app.js', '/app.css', '/legacy.js', '/legacy.css'].includes(req.url)) {
       res.setHeader('Content-Type', req.url.endsWith('js') ? 'application/javascript' : 'text/css');
       res.end(fs.readFileSync(path.join(dir, req.url.slice(1))));
       return;
     }
+    const bundleName = req.url.includes('?legacy') ? 'legacy' : 'app';
     res.setHeader('Content-Type', 'text/html');
     res.end(
-      '<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/app.css"></head><body><div id="app"></div><script src="/app.js"></script></body></html>',
+      `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/${bundleName}.css"></head><body><div id="app"></div><script src="/${bundleName}.js"></script></body></html>`,
     );
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -177,8 +196,26 @@ async function run() {
     testPage = page;
     page.setDefaultTimeout(9000);
     const errors = [];
-    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('pageerror', (err) => { console.error(err); errors.push(err.message); });
     const button = (name) => page.getByRole('button', { name, exact: true });
+    for (const [route, heading] of [['finance', 'Finance Center'], ['banking', 'Banking Monitor'], ['payments', 'Payments & Allocation']]) {
+      await page.goto(origin + '/' + route + '/?legacy');
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+    }
+    await page.getByText('Payment Matching & Allocation', { exact: true }).waitFor();
+    await page.goto(origin + '/finance/?role=finance');
+    await button('Generar reporte').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Cobros y anticipos' }).getAttribute('href'), '/payments/');
+    await page.goto(origin + '/banking/?role=finance');
+    await page.getByLabel('Apertura del banco').fill('1234');
+    await page.getByRole('link', { name: 'Conciliación bancaria' }).click();
+    assert.equal(await page.getByLabel('Apertura del banco').inputValue(), '1234');
+    for (const route of ['finance', 'banking']) {
+      await page.goto(origin + '/' + route + '/?role=office_operator');
+      await page.getByText('Necesitas acceso a reportes financieros.').waitFor();
+    }
+    await page.goto(origin + '/payments/?role=auditor');
+    await page.getByText('Necesitas acceso a cobros y anticipos.').waitFor();
     await page.goto(origin + '/estimates/');
     await button('Nueva cotización').click();
     await page.getByLabel('Cliente', { exact: true }).selectOption('demo-client');
@@ -202,16 +239,30 @@ async function run() {
     await button('Convertir en factura').click();
     await button('Emitir factura').click();
     await page.waitForURL('**/invoices/?id=*');
+    const invoiceNo = new URL(page.url()).searchParams.get('id');
+    db.write('users/demo-office', { role: 'office', active: true });
+    await page.goto(origin + '/payments/?role=office_operator&appointmentId=visit');
+    await button(invoiceNo).waitFor();
+    assert.equal(await page.getByText('Payment Matching & Allocation').count(), 0);
+    assert.equal(await button('Nueva factura').count(), 0);
+    assert.equal(await button('Emitir factura').count(), 0);
+    await page.getByLabel('Número de factura').fill(invoiceNo.toLowerCase());
+    await button('Buscar por número').click();
     await button('Registrar pago').click();
     await page.getByLabel('Importe en Afl').fill('500');
     await page.getByLabel('Método', { exact: true }).selectOption('transfer');
     await page.getByLabel('Referencia', { exact: true }).fill('BANCO-001');
     await button('Confirmar pago').click();
     await button('Recuperar resultado').waitFor();
+    assert.ok(await button('Cotizaciones').isDisabled());
     await page.reload();
     await button('Recuperar resultado').click();
     await page.getByText('Saldo Afl 750,00', { exact: true }).waitFor();
     assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 1);
+    assert.equal(await button('Nueva nota de crédito').count(), 0);
+    assert.equal(await button('Registrar reembolso').count(), 0);
+    db.write('users/demo-office', { role: 'admin', active: true });
+    await page.goto(origin + '/invoices/?id=' + encodeURIComponent(invoiceNo));
     await button('Reservar stock').click();
     await page.getByLabel('Ubicación con 1 uds. disponibles').selectOption('WH-MAIN');
     await button('Confirmar reserva').click();
@@ -323,6 +374,14 @@ async function run() {
         .evaluate((el) => getComputedStyle(el).backgroundColor),
       'rgb(16, 28, 45)',
     );
+    const appointmentInvoice = await page.locator('section h2').first().innerText();
+    await page.goto(origin + '/payments/');
+    await button(appointmentInvoice).click();
+    await page.getByText('Saldo Afl 75,00', { exact: true }).waitFor();
+    await page.getByText(/Registra los pagos adicionales desde la cita/).waitFor();
+    assert.equal(await button('Registrar pago').count(), 0);
+    assert.equal(await page.getByLabel('Número de factura').inputValue(), appointmentInvoice);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     // A single discount applies to the whole line. An advance survives both a
     // failed HTTP response and conversion, without creating a new payment.
     const policy = {
@@ -361,6 +420,15 @@ async function run() {
     await button('Registrar aprobación').click();
     await page.getByLabel('Referencia de la aprobación del cliente').fill('FIRMA-002');
     await button('Confirmar aprobación').click();
+    await button('Registrar anticipo').waitFor();
+    await page.goto(origin + '/payments/?role=office_operator');
+    await page.getByLabel('Número de factura').fill(estimateId);
+    await button('Buscar por número').click();
+    await page.getByText('Verifica el número y el tipo de documento seleccionado.').waitFor();
+    assert.equal(await button('Registrar anticipo').count(), 0);
+    await button('Cotizaciones').click();
+    await button(estimateId).click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     await button('Registrar anticipo').click();
     const payAmount = page.getByLabel('Importe en Afl');
     assert.equal(await payAmount.getAttribute('max'), '1899.75');
@@ -517,7 +585,7 @@ async function run() {
     assert.deepEqual(db.read('commercialProductStock/wire'), wire);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
+      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));

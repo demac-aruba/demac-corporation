@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { CommercialRequestError, commercialRequest } from '@/lib/commercial-workspace';
 import { loadFirebaseWebSession } from '@/lib/firebase/session';
+import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
 import { DocumentEditor } from './documents-editor';
 import { clearPending, readPending, storePending, type PendingCommand } from './documents-recovery';
@@ -21,16 +22,36 @@ export function CommercialDocuments({ type }: { type: DocumentType }) {
   const { principal } = useAuth();
   return <Workspace key={principal.userId + '-' + type} type={type} uid={principal.userId} />;
 }
+
+export function CommercialPayments() {
+  const { principal } = useAuth();
+  const [type, setType] = useState<DocumentType>('invoice');
+  if (!isAuthenticatedRouteAllowed('/payments', principal.role))
+    return <p role="alert">Necesitas acceso a cobros y anticipos.</p>;
+  return (
+    <Workspace
+      key={[principal.userId, principal.role, type].join(':')}
+      uid={principal.userId}
+      type={type}
+      changeCollection={setType}
+    />
+  );
+}
 type Page = { documents: CommercialDocument[]; nextCursor: string | null };
 const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo completar la solicitud.');
 
-function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
+function Workspace({ type, uid, changeCollection }: {
+  type: DocumentType;
+  uid: string;
+  changeCollection?: (type: DocumentType) => void;
+}) {
   const [access, setAccess] = useState<DocumentAccess | null>(null),
     [records, setRecords] = useState<CommercialDocument[]>([]);
   const [cursor, setCursor] = useState(''),
     [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DocumentRead | null>(null),
     [reading, setReading] = useState(false);
+  const [lookup, setLookup] = useState('');
   const [editor, setEditor] = useState(false),
     [editingDoc, setEditingDoc] = useState<CommercialDocument | null>(null),
     [appointmentId, setAppointment] = useState('');
@@ -78,6 +99,9 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
       try {
         const result = await commercialRequest<DocumentRead>('get_document', { id });
         if (active() && n === readGeneration.current) {
+          if (changeCollection && (result.document.type !== type || result.document.id !== id))
+            throw Error('Verifica el número y el tipo de documento seleccionado.');
+          if (changeCollection) setLookup(result.document.number);
           setSelected(result);
           setEditor(false);
           setEditingDoc(null);
@@ -88,7 +112,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
         if (active() && n === readGeneration.current) setReading(false);
       }
     },
-    [active],
+    [active, type, changeCollection],
   );
   const loadPermissions = useCallback(async () => {
     try {
@@ -111,8 +135,8 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
     }
     void loadPermissions();
     void loadList();
-    if (id) void readDocument(id);
-    else if (type === 'invoice' && appointment) {
+    if (!changeCollection && id) void readDocument(id);
+    else if (!changeCollection && type === 'invoice' && appointment) {
       setAppointment(appointment);
       setEditor(true);
     }
@@ -121,7 +145,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
       listGeneration.current++;
       readGeneration.current++;
     };
-  }, [uid, type, loadPermissions, loadList, readDocument]);
+  }, [uid, type, loadPermissions, loadList, readDocument, changeCollection]);
 
   async function send(command: PendingCommand) {
     if (flight.current || storageError || !active())
@@ -221,29 +245,66 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
     void loadList();
     if (selected) void readDocument(selected.document.id);
   }
+  function selectDocument(id: string) {
+    if (lock) return;
+    if (changeCollection) setLookup(id);
+    setNotice('');
+    if (access) setError('');
+    void readDocument(id);
+  }
   return (
     <main className={styles.workspace}>
       <header className={styles.head}>
         <div>
-          <h1>{type === 'invoice' ? 'Facturas' : 'Cotizaciones'}</h1>
+          <h1>{changeCollection ? 'Cobros y anticipos' : type === 'invoice' ? 'Facturas' : 'Cotizaciones'}</h1>
         </div>
         <div className={styles.actions}>
-          <a className="btn" href="/catalog/">
-            Catálogo
-          </a>
-          <a className="btn" href="/expenses/accounts/">
-            Plan de cuentas
-          </a>
+          {changeCollection ? (
+            <>
+              <button type="button" className={type === 'invoice' ? 'btn primary' : 'btn'}
+                aria-pressed={type === 'invoice'} disabled={lock || editor} onClick={() => changeCollection('invoice')}>
+                Facturas
+              </button>
+              <button type="button" className={type === 'estimate' ? 'btn primary' : 'btn'}
+                aria-pressed={type === 'estimate'} disabled={lock || editor} onClick={() => changeCollection('estimate')}>
+                Cotizaciones
+              </button>
+            </>
+          ) : (
+            <>
+              <a className="btn" href="/catalog/">Catálogo</a>
+              <a className="btn" href="/expenses/accounts/">Plan de cuentas</a>
+            </>
+          )}
           <button type="button" className="btn" disabled={lock || loading} onClick={reopen}>
             Actualizar
           </button>
-          {access?.canSell && (
+          {!changeCollection && access?.canSell && (
             <button type="button" className="btn primary" disabled={lock} onClick={start}>
               Nueva {documentLabel[type].toLowerCase()}
             </button>
           )}
         </div>
       </header>
+      {changeCollection && !editor && (
+        <form className={styles.panel} onSubmit={(event) => {
+          event.preventDefault();
+          const id = lookup.trim().toUpperCase();
+          if (id && !reading) selectDocument(id);
+        }}>
+          <p>{type === 'invoice'
+            ? 'Abre una factura para verificar el saldo y registrar el pago. Los cobros de citas se registran desde la cita.'
+            : 'Abre una cotización aprobada para registrar un anticipo. Si ya se convirtió, consulta la factura vinculada.'}</p>
+          <div className={styles.actions}>
+            <label>Número de {documentLabel[type].toLowerCase()}
+              <input name="number" required maxLength={80} autoComplete="off" disabled={lock || reading}
+                value={lookup} onChange={(event) => setLookup(event.target.value)}
+                pattern=".*\S.*" placeholder={type === 'invoice' ? 'DEMAC-INV-AAAA-000001' : 'DEMAC-EST-AAAA-000001'} />
+            </label>
+            <button className="btn" type="submit" disabled={lock || reading}>Buscar por número</button>
+          </div>
+        </form>
+      )}
       {error && (
         <p role="alert" className={styles.error}>
           {error}
@@ -322,7 +383,7 @@ function Workspace({ type, uid }: { type: DocumentType; uid: string }) {
                         type="button"
                         className={styles.link}
                         disabled={lock}
-                        onClick={() => void readDocument(d.id)}
+                        onClick={() => selectDocument(d.id)}
                       >
                         {d.number}
                       </button>

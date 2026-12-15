@@ -8,7 +8,7 @@ import { principalRoleLabel, useAuth } from '@/components/auth/auth-provider';
 import { MessagingMonitorChip, MessagingScheduleAlert } from '@/components/communications/messaging-monitor';
 import { useMessagingMonitor } from '@/components/communications/messaging-monitor-provider';
 import { MONITOR_PATH } from '@/lib/messaging-monitor-types';
-import { navigationGroups } from '@/lib/navigation';
+import { commercialWorkspaceEnabled, navigationGroups } from '@/lib/navigation';
 
 function ThemeControl() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -37,11 +37,13 @@ const quickActions = [
   { label: 'Book appointment', detail: 'Scheduling & Dispatch', href: '/scheduling', short: 'AP' },
   { label: 'Open work orders', detail: 'Field operations', href: '/work-orders', short: 'WO' },
   { label: 'Capture expense', detail: 'Finance & evidence', href: '/expenses', short: 'EX' },
-  { label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments', short: 'PA' },
+  commercialWorkspaceEnabled
+    ? { label: 'Cobros y anticipos', detail: 'Facturas y cotizaciones', href: '/payments', short: 'PA' }
+    : { label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments', short: 'PA' },
   { label: 'Ask Executive AI', detail: 'Management intelligence', href: '/executive-ai', short: 'AI' },
 ];
 
-const notifications = [
+const notifications = commercialWorkspaceEnabled ? [] : [
   { tone: 'critical', title: 'Expense budget ahead of pace', detail: '81% spent with 35% of month elapsed.', href: '/kpis' },
   { tone: 'warning', title: 'Customer balance remains', detail: 'Afl. 1,000 requires collection follow-up.', href: '/invoices' },
   { tone: 'warning', title: 'Van 2 stock at risk', detail: '220V switches projected below par.', href: '/vans' },
@@ -170,7 +172,22 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <MessagingMonitorChip /><ThemeControl />
             <div className="notification-anchor">
               <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>◌<b>{visibleNotifications.length + (monitor.available && monitor.health !== 'healthy' ? 1 : 0)}</b></button>
-              {notificationsOpen ? <div className="notification-popover"><header><div><strong>Management Alerts</strong><span>Exception-first attention queue</span></div><button type="button" onClick={() => setNotificationsOpen(false)}>×</button></header>{monitor.available && monitor.health !== 'healthy' ? <button type="button" className="notification-row notification-critical" onClick={() => navigate(MONITOR_PATH)}><i /><div><strong>Mensajería · {monitor.health === 'unknown' ? 'Sin verificar' : 'Requiere atención'}</strong><span>Revisar confirmaciones de clientes y agendas de técnicos.</span></div></button> : null}{visibleNotifications.map((item) => <button type="button" className={`notification-row notification-${item.tone}`} key={item.title} onClick={() => navigate(item.href)}><i /><div><strong>{item.title}</strong><span>{item.detail}</span></div></button>)}<button className="notification-footer" type="button" onClick={() => navigate('/kpis')}>Open full attention queue →</button></div> : null}
+              {notificationsOpen ? (
+                <div className="notification-popover">
+                  <header>
+                    <div><strong>Management Alerts</strong><span>Exception-first attention queue</span></div>
+                    <button type="button" onClick={() => setNotificationsOpen(false)}>×</button>
+                  </header>
+                  {monitor.available && monitor.health !== 'healthy' ? <button type="button" className="notification-row notification-critical" onClick={() => navigate(MONITOR_PATH)}><i /><div><strong>Mensajería · {monitor.health === 'unknown' ? 'Sin verificar' : 'Requiere atención'}</strong><span>Revisar confirmaciones de clientes y agendas de técnicos.</span></div></button> : null}
+                  {visibleNotifications.map((item) => <button type="button" className={`notification-row notification-${item.tone}`} key={item.title} onClick={() => navigate(item.href)}><i /><div><strong>{item.title}</strong><span>{item.detail}</span></div></button>)}
+                  {commercialWorkspaceEnabled ? (
+                    (!monitor.available || monitor.health === 'healthy') &&
+                    <p className="notification-footer">Sin avisos disponibles.</p>
+                  ) : (
+                    <button className="notification-footer" type="button" onClick={() => navigate('/kpis')}>Open full attention queue →</button>
+                  )}
+                </div>
+              ) : null}
             </div>
             <div className="notification-anchor">
               <button className="owner-chip" type="button" aria-label="Account and session" aria-expanded={sessionOpen} onClick={() => { setSessionOpen((current) => !current); setNotificationsOpen(false); setCommandOpen(false); }} style={{ border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}>

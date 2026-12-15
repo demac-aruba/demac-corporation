@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/components/auth/auth-provider';
 import { commercialRequest, CommercialRequestError } from '@/lib/commercial-workspace';
+import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import type { Account } from './accounting-model';
 import styles from './accounting.module.css';
 
@@ -44,9 +45,13 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
           Plan de cuentas
         </Link>
         {canReport && (
-          <Link href="/expenses/accountant-report/" aria-current={view === 'report' ? 'page' : undefined}>
+          <Link href="/expenses/accountant-report/" aria-current={view === 'report' ? 'page' : undefined}
+            onClick={view === 'report' ? (event) => event.preventDefault() : undefined}>
             Reporte contable
           </Link>
+        )}
+        {isAuthenticatedRouteAllowed('/payments', principal.role) && (
+          <Link href="/payments/">Cobros y anticipos</Link>
         )}
         {canReport && (
           <Link href="/expenses/cash-distribution/" aria-current={view === 'distribution' ? 'page' : undefined}>
@@ -59,7 +64,8 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
           </Link>
         )}
         {canReport && (
-          <Link href="/expenses/bank-reconciliation/" aria-current={view === 'bank' ? 'page' : undefined}>
+          <Link href="/expenses/bank-reconciliation/" aria-current={view === 'bank' ? 'page' : undefined}
+            onClick={view === 'bank' ? (event) => event.preventDefault() : undefined}>
             Conciliación bancaria
           </Link>
         )}

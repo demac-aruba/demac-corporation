@@ -2,6 +2,14 @@
 
 Versión de revisión para Dirección, Finanzas, Oficina y Almacén. Los ejemplos usan datos ficticios y florines. Las pantallas requieren la activación del módulo comercial en un entorno de prueba.
 
+## Accesos en el menú Finance
+
+- **Finance Center** abre el reporte contable. Selecciona las fechas y pulsa **Generar reporte**. Desde las pestañas puedes consultar los gastos, la distribución de cobros, la reposición y los saldos iniciales.
+- **Payments** abre **Cobros y anticipos**. Elige **Facturas** o **Cotizaciones** y usa el número completo o selecciona el documento en la lista. Comprueba el cliente y el saldo antes de cobrar. Las cotizaciones requieren aprobación para recibir anticipos. Las facturas vinculadas a una cita conservan el cobro en esa cita.
+- **Banking Monitor** abre la conciliación de la cuenta principal. Descarga la plantilla, introduce los saldos y compara el CSV con el ERP. Exporta el resultado antes de salir de la página.
+
+Oficina tiene acceso a **Payments**. Los reportes y la conciliación se reservan para los perfiles financieros autorizados. Si se interrumpe un cobro, pulsa **Recuperar resultado** en la misma pestaña antes de volver a registrar el dinero.
+
 ## Antes del primer cierre
 
 En **Gastos y cuentas → Saldos iniciales**, descarga la plantilla CSV. Compara las cuentas por cobrar por cliente y factura. Un saldo negativo identifica un importe a favor del cliente. Repite la revisión de inventario por artículo, ubicación y unidad. Cuenta los metros de los rollos una sola vez. Revisa por separado las transferencias en tránsito, las existencias sin ubicación y los anticipos sin factura. Exporta la comparación antes de salir. Esta operación consulta el saldo actual y conserva intactos los registros.
