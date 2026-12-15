@@ -1,0 +1,156 @@
+name: Install disabled DEMAC commercial workspace
+on:
+  push:
+    branches: [release/commercial-workspace-656]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demac-commercial-workspace-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-workspace-656'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      source: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the reviewed main tree and exactly one release file
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="$(git rev-parse HEAD^)"
+          test "$(git show -s --format=%P HEAD)" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 21c06dab3bb28c78457d435107f07935a80b1b46
+          test "$(git rev-parse "$base:functions")" = a7273cc0017c8ab51985eb8b6bc1359ef84b6f57
+          test "$(git diff --name-status --no-renames "$base" HEAD)" = $'A\t.github/workflows/commercial-workspace-release.yml'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate Functions and the gated entry point without production credentials
+        run: |
+          set -euo pipefail
+          npm ci --prefix functions --no-audit --no-fund
+          npm run validate:firebase --prefix functions
+          node --check functions/commercialWorkspaceFunction.js
+          node --check functions/commercialWorkspaceHttp.js
+          node -e "require('node:assert/strict').equal(require('./functions/package.json').main, 'bootstrap.js')"
+          grep -Fq "commercialWorkspace: require('./commercialWorkspaceFunction').commercialWorkspace" functions/bootstrap.js
+
+  install:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-workspace-656'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BASE: ${{ needs.validate.outputs.source }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate.outputs.source }}
+          persist-credentials: false
+      - name: Stage only tracked Functions source before cloud authentication
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = 21c06dab3bb28c78457d435107f07935a80b1b46
+          mkdir "$RUNNER_TEMP/commercial-source"
+          git archive --format=tar HEAD:functions | tar -xf - -C "$RUNNER_TEMP/commercial-source"
+          cd "$RUNNER_TEMP/commercial-source"
+          test -s package-lock.json
+          test -s commercialWorkspaceFunction.js
+          test -z "$(find . \( -type l -o -name '.env*' -o -name 'gha-creds-*.json' -o -name '*.pem' \) -print -quit)"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Deploy only commercialWorkspace with the commercial switch off
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          project=demac-corporation
+          region=us-central1
+          name=commercialWorkspace
+          resource="projects/$project/locations/$region/functions/$name"
+          scope=(--project="$project" --gen2 --region="$region")
+          check_disabled() {
+            gcloud functions describe "$name" "${scope[@]}" --format=json |
+              jq -e --arg resource "$resource" '
+                .name == $resource and .environment == "GEN_2" and .state == "ACTIVE"
+                and .buildConfig.entryPoint == "commercialWorkspace" and (.eventTrigger == null)
+                and ((.serviceConfig.environmentVariables.DEMAC_COMMERCIAL_ENABLED // "false") == "false")
+                and (.serviceConfig.environmentVariables.DEMAC_COMMERCIAL_START_DATE == null)
+                and all(.serviceConfig.secretEnvironmentVariables[]?;
+                  .key != "DEMAC_COMMERCIAL_ENABLED" and .key != "DEMAC_COMMERCIAL_START_DATE")' >/dev/null
+          }
+          policy_hash() {
+            gcloud run services get-iam-policy commercialworkspace --project="$project" --region="$region" --format=json |
+              jq -ceS '(.bindings // []) | map(.members |= sort) | sort_by(.role, .condition, .members)' | sha256sum
+          }
+          existing="$(gcloud functions list --v2 --project="$project" --regions="$region" --format=json |
+            jq -er '[.[] | select((.name | split("/") | last | ascii_downcase) == "commercialworkspace")] | length')"
+          options=()
+          if [[ "$existing" == 0 ]]; then
+            runtime="$(gcloud functions describe officeBookingAuthority "${scope[@]}" --format='value(serviceConfig.serviceAccountEmail)')"
+            [[ "$runtime" =~ ^(1053571783393-compute@developer\.gserviceaccount\.com|demac-corporation@appspot\.gserviceaccount\.com|[a-z0-9-]+@demac-corporation\.iam\.gserviceaccount\.com)$ ]]
+            # Browsers send Firebase credentials to the handler, which rejects anonymous requests.
+            options=(--trigger-http --allow-unauthenticated --run-service-account="$runtime")
+          else
+            test "$existing" = 1
+            check_disabled
+            before_policy="$(policy_hash)"
+            runtime="$(gcloud functions describe "$name" "${scope[@]}" --format='value(serviceConfig.serviceAccountEmail)')"
+            test -n "$runtime"
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE"
+          gcloud functions deploy "$name" "${scope[@]}" "${options[@]}" \
+            --source="$RUNNER_TEMP/commercial-source" --entry-point="$name" \
+            --runtime=nodejs22 --memory=256Mi --timeout=60s --max-instances=5 \
+            --update-env-vars=DEMAC_COMMERCIAL_ENABLED=false --quiet --format=none
+          check_disabled
+          test "$(gcloud functions describe "$name" "${scope[@]}" --format='value(serviceConfig.serviceAccountEmail)')" = "$runtime"
+          if [[ "$existing" == 1 ]]; then
+            test "$(policy_hash)" = "$before_policy"
+          fi
+          gcloud run services describe commercialworkspace --project="$project" --region="$region" --format=json |
+            jq -e '
+              .status.latestCreatedRevisionName == .status.latestReadyRevisionName
+              and (.status.latestReadyRevisionName as $ready | $ready != null and any(.status.traffic[]?; .percent == 100 and .revisionName == $ready))
+              and ([.spec.template.spec.containers[].env[]? | select(.name == "DEMAC_COMMERCIAL_ENABLED") | .value] == ["false"])
+              and all(.spec.template.spec.containers[].env[]?; .name != "DEMAC_COMMERCIAL_START_DATE")' >/dev/null
+          echo "commercialWorkspace installed from $BASE with the switch off and no opening date." >> "$GITHUB_STEP_SUMMARY"
+      - name: Check production origin and deny anonymous access without writing records
+        run: |
+          set -euo pipefail
+          output="$(mktemp -d)"
+          trap 'rm -rf "$output"' EXIT
+          url=https://us-central1-demac-corporation.cloudfunctions.net/commercialWorkspace
+          origin=https://demac-aruba.com
+          request=(--silent --show-error --max-time 30 --retry 3 --output "$output/body" --dump-header "$output/headers" --write-out '%{http_code}')
+          status="$(curl "${request[@]}" -X OPTIONS "$url" -H "Origin: $origin" \
+            -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization,content-type')"
+          test "$status" = 204
+          tr -d '\r' < "$output/headers" | grep -Fix "Access-Control-Allow-Origin: $origin" >/dev/null
+          status="$(curl "${request[@]}" -X POST "$url" -H "Origin: $origin" -H 'Content-Type: application/json' \
+            --data '{"action":"list_accounts","data":{}}')"
+          test "$status" = 401
+          jq -e '.ok == false and .error.code == "unauthenticated" and (has("data") | not)' "$output/body" >/dev/null
+          status="$(curl "${request[@]}" -X OPTIONS "$url" -H 'Origin: https://unauthorized.invalid')"
+          test "$status" = 403
+          jq -e '.error.code == "origin-denied"' "$output/body" >/dev/null
+          echo 'Verified commercialWorkspace production CORS, denied origin, and Firebase authentication boundary.' >> "$GITHUB_STEP_SUMMARY"
