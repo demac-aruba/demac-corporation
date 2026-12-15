@@ -395,7 +395,7 @@ async function runRelease(plan) {
       name: name + "-candidate",
       selectedTests: tests,
       updatedTests: plan.targets[name].updatedTests ?? tests,
-      testFixtures: name === "officeBookingAuthority" ? ["commercialDocuments.js","commercialAccounting.js","commercialAdjustments.js","inventoryUnits.js"] : [],
+      testFixtures: name === "officeBookingAuthority" ? ["commercialDocuments.js","commercialAccounting.js","commercialAdjustments.js","inventoryUnits.js","demacServicePricingRules.js"] : [],
       smokeScript:
         name === "officeBookingAuthority"
           ? "booking-dwelling-runtime-smoke.cjs"

@@ -43,6 +43,21 @@ function prepareSource(root,baseline,candidate,files,name){
    }
    changes.push(file);
  }
+ // The older inventory package predates some dependencies of the shared
+ // allocation module. Supply only missing direct or transitive modules.
+ if(name==='inventoryAuthority'){
+   const support=['appointmentChargeEditing','appointmentCharges','appointmentProjectionPricing',
+     'bookingSchedulingPrimitives','bookingVanIdentity','fieldOperationsAuthorityCore',
+     'fieldOperationsBillingCandidates','fieldOperationsFirestoreData','servicePricingAuthority',
+     'vanRosterHistory','vanScheduleGroupIdentity'];
+   for(const file of support.map(s=>s+'.js')){
+     if(before[file])continue;
+     const text=git('show',product+':functions/'+file);
+     fs.writeFileSync(path.join(candidate,file),text,{flag:'wx'});
+     reverse.push(dir=>fs.unlinkSync(path.join(dir,file)));
+     changes.push(file);
+   }
+ }
  const after=manifest(candidate);
  assert.deepEqual(Object.keys(after).filter(k=>before[k]!==after[k]).sort(),changes.sort());
  assert.ok(Object.keys(before).every(k=>Object.hasOwn(after,k)));
