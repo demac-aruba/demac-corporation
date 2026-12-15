@@ -1,0 +1,73 @@
+name: Commercial office source verification and publication
+on:
+  push:
+    branches: [audit/commercial-office-656, release/commercial-office-656]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [officeBookingAuthority, inventoryAuthority]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/internal-van-blocks-release.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Check running package and validate exact candidate
+        run: node scripts/commercial-office.cjs audit "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: commercial-audit-${{ matrix.target }}
+          path: ${{ runner.temp }}/office-audit/summary.json
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: audit
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-office-656'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [officeBookingAuthority, inventoryAuthority]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: commercial-audit-${{ matrix.target }}
+          path: ${{ runner.temp }}/prior-audit
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Preserve settings and verify active reviewed source
+        run: node scripts/commercial-office.cjs publish "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: commercial-revision-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/office-publish/summary.json
+          if-no-files-found: error
+          retention-days: 30
