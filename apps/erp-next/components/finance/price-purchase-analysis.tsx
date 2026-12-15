@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   amount, compareMarket, percentOf, sellable, type BillDraft, type BillLine,
-  type evaluateLine, type MarketReference, type summarizeBill,
+  type discountForecast, type evaluateLine, type MarketReference, type summarizeBill,
 } from '../../lib/supplier-bill-draft';
 import { InventoryIcon } from '../inventory/inventory-visuals';
 import { ChargeIcon } from '../scheduling/appointment-charge-icons';
@@ -13,6 +13,7 @@ type Props = {
   bill: BillDraft;
   results: ReturnType<typeof evaluateLine>[];
   summary: ReturnType<typeof summarizeBill>;
+  forecast: ReturnType<typeof discountForecast>;
   editItem: (index: number) => void;
   updateLine: (index: number, patch: Partial<BillLine>) => void;
 };
@@ -132,7 +133,12 @@ function MarketPanel({ bill, results, updateLine }: Pick<Props, 'bill' | 'result
   </section>;
 }
 
-export function PricePurchaseAnalysis({ bill, results, summary, editItem, updateLine }: Props) {
+export function PricePurchaseAnalysis({ bill, results: original, summary: base, forecast, editItem, updateLine }: Props) {
+  const [showOffer, setShowOffer] = useState(!!forecast.summary);
+  const offer = showOffer ? forecast.summary : null;
+  const summary = offer ?? base;
+  const results = offer ? forecast.results : original;
+  const invalidIndex = forecast.errors.findIndex(Boolean);
   const { totals, analysis, finalCount, suggestedCount, internalCount, pendingLines } = summary;
   const { purchase, purchasePendingLines, negativeOperationsLines } = analysis;
   const count = finalCount + suggestedCount;
@@ -164,6 +170,17 @@ export function PricePurchaseAnalysis({ bill, results, summary, editItem, update
   const currency = imported ? 'USD' : 'Afl';
 
   return <div className={s.analysis}>
+    {forecast.summary && <div className={s.scenario}>
+      <div role="group" aria-label="Escenario de venta">
+        <button aria-pressed={!offer} onClick={() => setShowOffer(false)}>Precio normal</button>
+        <button aria-pressed={!!offer} onClick={() => setShowOffer(true)}>Con descuento</button>
+      </div>
+      <span>Descuento {salesPartial ? 'parcial' : 'total'} <b>{money(base.totals.sales - forecast.summary.totals.sales)}</b></span>
+    </div>}
+    {invalidIndex >= 0 && <div className={s.scenario}>
+      <span role="status">Se muestran los precios normales. Revisa el precio con descuento de la línea {invalidIndex + 1}.</span>
+      <button onClick={() => editItem(invalidIndex)}>Revisar artículo</button>
+    </div>}
     <div className={s.kpis}>
       <Kpi icon={<InventoryIcon name="package" />} tone="blue"
         label={costsPartial && hasCosts ? 'Inversión estimada parcial' : 'Inversión estimada'}
@@ -206,10 +223,11 @@ export function PricePurchaseAnalysis({ bill, results, summary, editItem, update
 
     <section className={s.panel}>
       <PanelHeader title="Precios por artículo" icon={<ChargeIcon name="grid" />} badge={hasSales && <span className={s.badge}>{salesScope}</span>}>
-        Importes por unidad. Escribe un precio final o deja la casilla vacía para usar el sugerido.
+        {offer ? 'Precios por unidad con los descuentos ingresados. Selecciona un artículo para editar su precio.' :
+          'Importes por unidad. Escribe un precio final o deja la casilla vacía para usar el sugerido.'}
       </PanelHeader>
       <div className={s.tableScroll}><table className={s.table}>
-        <thead><tr>{['Artículo', 'Cant.', 'Proveedor · ' + currency, 'Landed cost · Afl', 'Sugerido · Afl', 'Precio de venta · Afl', 'Operaciones · Afl'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+        <thead><tr>{['Artículo', 'Cant.', 'Proveedor · ' + currency, 'Landed cost · Afl', 'Sugerido · Afl', offer ? 'Con descuento · Afl' : 'Precio de venta · Afl', 'Operaciones · Afl'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
         <tbody>{bill.lines.map((line, index) => {
           const { cost, quote } = results[index];
           const name = itemName(line, index);
@@ -219,10 +237,12 @@ export function PricePurchaseAnalysis({ bill, results, summary, editItem, update
             </button></th>
             <td>{line.quantity || '—'}</td><td>{cost ? amount(cost.cost) : line.unitCost || '—'}</td>
             <td>{cost ? amount(cost.landed) : '—'}</td><td>{quote ? amount(quote.recommended) : '—'}</td>
-            <td>{sellable(line.use) ? <input className={s.salePrice} data-auto={!line.finalPrice.trim()} inputMode="decimal" maxLength={16}
+            <td>{!sellable(line.use) ? 'Uso interno' : offer ?
+              <span className={line.discountPrice?.trim() ? s.discounted : undefined}>{quote?.allocation ? amount(quote.allocation.price) : '—'}</span>
+              : <input className={s.salePrice} data-auto={!line.finalPrice.trim()} inputMode="decimal" maxLength={16}
               aria-label={'Precio final de ' + name + ' (Afl)'} title="Deja en blanco para usar el precio sugerido."
               placeholder={quote ? amount(quote.recommended) : '—'} value={line.finalPrice}
-              onChange={event => updateLine(index, { finalPrice: event.target.value })} /> : 'Uso interno'}</td>
+              onChange={event => updateLine(index, { finalPrice: event.target.value })} />}</td>
             <td className={s.operation} data-negative={quote?.allocation && quote.allocation.operations < 0n}>
               {quote?.allocation ? amount(quote.allocation.operations) : '—'}
             </td>
