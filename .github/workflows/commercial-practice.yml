@@ -1,0 +1,166 @@
+name: Install isolated DEMAC commercial practice service
+on:
+  push:
+    branches: [release/commercial-practice-20261216]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demac-commercial-practice-install
+  cancel-in-progress: false
+
+env:
+  MAIN: 69646a5a99499d85cc17a4157c2d2301dc325ff9
+  FEATURE: feature/commercial-practice-20261216
+  SOURCE: 0b53e60434e04e2a7cbe8fa21e3b555f4cd1f3d2
+  SOURCE_TREE: d2f12c1bd0cd52d45fe3617525bac9b8c0a15acd
+  FUNCTIONS_TREE: 8e97b21fc77f14b9d98dd5a6852bb7978837be61
+
+jobs:
+  validate:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-practice-20261216'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact reviewed source and the sole release-only addition
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE"
+          test "$(git rev-parse "$SOURCE^{tree}")" = "$SOURCE_TREE"
+          test "$(git rev-parse "$SOURCE:functions")" = "$FUNCTIONS_TREE"
+          git merge-base --is-ancestor "$MAIN" "$SOURCE"
+          test "$(git diff --name-status --no-renames "$SOURCE" HEAD)" = $'A\t.github/workflows/commercial-practice.yml'
+          git diff --name-status --no-renames "$MAIN" "$SOURCE" |
+            while IFS=$'\t' read -r status path; do
+              case "$path" in
+                functions/commercialPractice*.js) test "$status" = A ;;
+                .github/workflows/quickbooks-links-release.yml)
+                  test "$status" = M && test "$(git rev-parse "$SOURCE:$path")" = c3ca6d7dab43b50069bd3e092c8762c035a2bef0 || exit 1 ;;
+                .github/workflows/quickbooks-reports-release.yml)
+                  test "$status" = M && test "$(git rev-parse "$SOURCE:$path")" = 3f56accf9b38ad7af03b55b2488c2ea0f5774b55 || exit 1 ;;
+                apps/erp-next/*|docs/*) [[ "$status" == A || "$status" == M ]] ;;
+                *) echo '::error::Unexpected change outside commercial practice.'; exit 1 ;;
+              esac
+            done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$MAIN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$FEATURE" --jq .object.sha)" = "$SOURCE"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Run the Functions and isolated practice suites without cloud credentials
+        working-directory: functions
+        env:
+          GCLOUD_PROJECT: demo-demac-practice
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run validate:firebase
+          node --check commercialPracticeFunction.js
+          node --test commercialPractice*.test.js
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          assert.equal(require('./package.json').main, 'bootstrap.js');
+          const functions = require('./commercialPracticeFunction.js');
+          assert.deepEqual(Object.keys(functions), ['commercialPractice']);
+          assert.equal(typeof functions.commercialPractice, 'function');
+          NODE
+
+  install:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-practice-20261216'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Stage the dedicated entry point outside the credential directory
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD:functions)" = "$FUNCTIONS_TREE"
+          package="$RUNNER_TEMP/commercial-practice-source"
+          mkdir "$package"
+          git archive --format=tar HEAD:functions | tar -xf - -C "$package"
+          cd "$package"
+          test -z "$(find . \( -type l -o -name '.env*' -o -name 'gha-creds-*.json' -o -name '*.pem' \) -print -quit)"
+          test -s package-lock.json
+          test -s commercialPracticeFunction.js
+          test -s test-support/transactionalFirestore.js
+          jq -e 'select(.main == "bootstrap.js") | .main = "commercialPracticeFunction.js"' package.json >package.tmp
+          mv package.tmp package.json
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Install only the new HTTP function and check its active revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          project=demac-corporation
+          region=us-central1
+          name=commercialPractice
+          resource="projects/$project/locations/$region/functions/$name"
+          scope=(--project="$project" --gen2 --region="$region")
+          runtime="$(gcloud functions describe commercialWorkspace "${scope[@]}" --format='value(serviceConfig.serviceAccountEmail)')"
+          [[ "$runtime" =~ ^(1053571783393-compute@developer\.gserviceaccount\.com|demac-corporation@appspot\.gserviceaccount\.com|[a-z0-9-]+@demac-corporation\.iam\.gserviceaccount\.com)$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$MAIN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$FEATURE" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          # Stop on an existing target, including retries after a partial installation.
+          gcloud run services list --project="$project" --region="$region" --format=json |
+            jq -e 'type == "array" and all(.[]; (.metadata.name | ascii_downcase) != "commercialpractice")' >/dev/null
+          gcloud functions list --v2 --project="$project" --regions="$region" --format=json |
+            jq -e 'type == "array" and all(.[]; (.name | split("/") | last | ascii_downcase) != "commercialpractice")' >/dev/null
+          # Public transport is necessary for CORS. The handler checks Firebase identity and role.
+          gcloud functions deploy "$name" "${scope[@]}" --trigger-http --allow-unauthenticated \
+            --source="$RUNNER_TEMP/commercial-practice-source" --entry-point="$name" \
+            --runtime=nodejs22 --memory=256Mi --cpu=1 --concurrency=2 --timeout=60s --max-instances=5 \
+            --run-service-account="$runtime" --quiet --format=none
+          gcloud functions describe "$name" "${scope[@]}" --format=json |
+            jq -e --arg resource "$resource" --arg runtime "$runtime" '
+              .name == $resource and .environment == "GEN_2" and .state == "ACTIVE"
+              and .buildConfig.entryPoint == "commercialPractice" and .buildConfig.runtime == "nodejs22"
+              and .eventTrigger == null and .serviceConfig.serviceAccountEmail == $runtime
+              and .serviceConfig.environmentVariables.DEMAC_COMMERCIAL_ENABLED == null
+              and .serviceConfig.environmentVariables.DEMAC_COMMERCIAL_START_DATE == null
+              and ((.serviceConfig.secretEnvironmentVariables // []) | length == 0)' >/dev/null
+          gcloud run services describe commercialpractice --project="$project" --region="$region" --format=json |
+            jq -e '
+              .status.latestCreatedRevisionName == .status.latestReadyRevisionName
+              and (.status.latestReadyRevisionName as $ready | $ready != null and any(.status.traffic[]?; .percent == 100 and .revisionName == $ready))
+              and all(.spec.template.spec.containers[].env[]?;
+                .name != "DEMAC_COMMERCIAL_ENABLED" and .name != "DEMAC_COMMERCIAL_START_DATE")' >/dev/null
+          echo "Installed commercialPractice from $SOURCE without a billing switch or opening date." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify CORS and reject unauthenticated access without business writes
+        run: |
+          set -euo pipefail
+          output="$(mktemp -d)"
+          trap 'rm -rf "$output"' EXIT
+          url=https://us-central1-demac-corporation.cloudfunctions.net/commercialPractice
+          origin=https://demac-aruba.com
+          request=(--silent --show-error --max-time 30 --retry 3 --output "$output/body" --dump-header "$output/headers" --write-out '%{http_code}')
+          status="$(curl "${request[@]}" -X OPTIONS "$url" -H "Origin: $origin" \
+            -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization,content-type')"
+          test "$status" = 204
+          tr -d '\r' < "$output/headers" | grep -Fix "Access-Control-Allow-Origin: $origin" >/dev/null
+          status="$(curl "${request[@]}" -X POST "$url" -H "Origin: $origin" -H 'Content-Type: application/json' \
+            --data '{"channel":"commercial","payload":{"action":"list_accounts","data":{}}}')"
+          test "$status" = 401
+          jq -e '.ok == false and .error.code == "unauthenticated" and (has("data") | not)' "$output/body" >/dev/null
+          status="$(curl "${request[@]}" -X OPTIONS "$url" -H 'Origin: https://unauthorized.invalid')"
+          test "$status" = 403
+          echo 'Verified commercialPractice allowed origin, anonymous rejection and forbidden origin.' >> "$GITHUB_STEP_SUMMARY"
