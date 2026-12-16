@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { ReferenceDb } = require("./test-support/referenceDb.cjs");
 
 const {
   arrivalContact,
@@ -513,6 +514,124 @@ test("a short morning-only route does not receive a pointless lunch message afte
   assert.equal(planLunchBreak([
     { id: "WO-1", time: "08:30", appointmentDurationMinutes: 60 },
   ]), null);
+});
+
+const halfDayDate = "2026-12-16";
+const halfDayVan = { active: true, number: 3, responsibleStaffId: "driver", whatsappScheduleGroupJid: GROUP_JID };
+const halfDayRule = { active: true, vanId: "physical-3", weekday: 3, workdayEnd: "13:00" };
+const morning = {
+  date: halfDayDate, time: "08:30", appointmentDurationMinutes: 240, scheduledSlots: 4,
+  vanId: "physical-3", status: "Confirmada", appointmentId: "visit",
+};
+const extra = { date: halfDayDate, time: "13:30", appointmentDurationMinutes: 60, vanId: "VAN-3", status: "Confirmada" };
+function halfDayDb(records = {}) {
+  return new ReferenceDb({
+    "vans/physical-3": halfDayVan,
+    "staffProfiles/driver": { active: true, availability: "Disponible", canDriveVan: true },
+    "vanHalfDaySchedules/rest": halfDayRule,
+    "workOrders/morning": morning,
+    ...records,
+  });
+}
+function queuedRows(db, result) {
+  return result.results.map(item => db.records.get("whatsappOutboundQueue/" + item.queueId));
+}
+
+test("VAN-3 closes after 08:30–12:30 despite inactive overtime, another Van and a custom lunch template", async () => {
+  const db = halfDayDb({
+    "workOrders/cancelled": { ...extra, status: "Cancelada" },
+    "workOrders/hold": { ...extra, status: "Reserva temporal" },
+    "workOrders/moved": { ...extra, status: "Reprogramada" },
+    "workOrders/other": { ...extra, vanId: "VAN-4", appointmentId: morning.appointmentId },
+    "businessSettings/whatsapp/messageCopy/van_lunch_es": {
+      schemaVersion: 1, revision: 1, fields: { greeting: "Lunch", introduction: "", closing: "" },
+    },
+  });
+  const service = createTechnicianDailyScheduleService({ db });
+  const result = await service.queueDay(halfDayDate);
+  assert.equal(result.messageCount, 2);
+  assert.equal(result.lunchBreakCount, 0);
+  assert.equal(result.endOfDayCount, 1);
+  const [job, finish] = queuedRows(db, result);
+  assert.match(job.text, /8:30 AM – 12:30 PM/);
+  assert.equal(finish.text, "🏁 *FIN DE LA JORNADA*\n\n¡Excelente trabajo, equipo! Disfruten de su día libre. 🙌");
+  assert.equal(finish.notificationType, "van-daily-end-of-day");
+  assert.equal(finish.messageTemplateId, "van_end_of_day");
+  assert.equal(finish.to, GROUP_JID);
+  assert.equal(finish.dependsOnQueueId, result.results[0].queueId);
+  assert.equal(finish.sourceOccurredAtMs, job.sourceOccurredAtMs);
+  assert.equal(finish.lunchStart, undefined);
+  assert.ok((await service.queueDay(halfDayDate)).results.every(item => item.existing));
+});
+
+test("manual half-day schedule puts one lunch before the ordered overtime visits, including support", async () => {
+  const db = halfDayDb({
+    "workOrders/another": { ...extra, time: "15:30", appointmentAssignmentRole: "support" },
+    "workOrders/overtime": { ...extra, scheduledOvertime: { accepted: true, kind: "weekly_rest_overtime", capacityEnd: "14:30" } },
+  });
+  const result = await createTechnicianDailyScheduleService({ db }).queueDay(halfDayDate, { deliveryKey: "manual-12345678" });
+  assert.equal(result.lunchBreakCount, 1);
+  assert.equal(result.endOfDayCount, 0);
+  const rows = queuedRows(db, result);
+  assert.deepEqual(rows.map(row => row.workOrderId || row.text), ["morning", "*LUNCH BREAK*", "overtime", "another"]);
+  for (let i = 1; i < rows.length; i++) assert.equal(rows[i].dependsOnQueueId, result.results[i - 1].queueId);
+});
+
+test("new Van follows the dated day off, closes after pending morning periods only on its half-day", async () => {
+  const db = halfDayDb({
+    "vans/physical-3": { ...halfDayVan, number: 8 },
+    "vanHalfDaySchedules/rest": { ...halfDayRule, scheduleHistory: [
+      { effectiveFrom: "2026-12-19", value: { weekday: 6, workdayStart: "08:00", workdayEnd: "12:00" } },
+    ] },
+    "workOrders/short": { ...morning, date: "2026-12-19", appointmentDurationMinutes: 60, scheduledSlots: 1 },
+    "workOrders/regular": { ...morning, date: "2026-12-23" },
+  });
+  const service = createTechnicianDailyScheduleService({ db });
+  const before = await service.queueDay(halfDayDate);
+  assert.equal(before.endOfDayCount, 1);
+  const changed = await service.queueDay("2026-12-19");
+  assert.deepEqual(changed.results.map(item => item.workOrderId || item.pendingSlot || item.endOfDay),
+    ["short", "09:30", "10:30", true]);
+  assert.equal(queuedRows(db, changed).at(-1).vanId, "VAN-8");
+  const regular = await service.queueDay("2026-12-23");
+  assert.equal(regular.lunchBreakCount, 1);
+  assert.equal(regular.endOfDayCount, 0);
+});
+
+test("an ongoing visit with afternoon work never promises a free afternoon", async () => {
+  for (const change of [
+    { appointmentDurationMinutes: 300, scheduledSlots: 5 },
+    { appointmentDurationMinutes: undefined, scheduledSlots: ["08:30", "09:30", "10:30", "13:30"] },
+    { fullDaySingleProperty: true, appointmentCapacityEndTime: "16:30" },
+    { scheduledOvertime: { accepted: true, kind: "capacity_overflow_overtime", capacityEnd: "14:30" } },
+    { operationalMoveOvertime: { accepted: true, capacityEnd: "14:30" } },
+  ]) {
+    const db = halfDayDb({ "workOrders/morning": { ...morning, ...change } });
+    const result = await createTechnicianDailyScheduleService({ db }).queueDay(halfDayDate);
+    assert.equal(result.lunchBreakCount, 1);
+    assert.equal(result.endOfDayCount, 0);
+  }
+});
+
+test("a half-day without a driver or schedule produces no standalone farewell", async () => {
+  const db = halfDayDb({ "vans/physical-3": { ...halfDayVan, responsibleStaffId: "" } });
+  db.records.delete("workOrders/morning");
+  const result = await createTechnicianDailyScheduleService({ db }).queueDay(halfDayDate);
+  assert.equal(result.messageCount, 0);
+});
+
+test("a morning-only extension on an early shift still closes the schedule", async () => {
+  const db = halfDayDb({
+    "vanHalfDaySchedules/rest": { ...halfDayRule, scheduleHistory: [
+      { effectiveFrom: halfDayDate, value: { weekday: 3, workdayEnd: "10:30" } },
+    ] },
+    "workOrders/morning": { ...morning, appointmentDurationMinutes: 120, scheduledSlots: 2 },
+    "workOrders/extra": { ...extra, time: "10:30", scheduledOvertime: { accepted: true, capacityEnd: "11:30" } },
+  });
+  const result = await createTechnicianDailyScheduleService({ db }).queueDay(halfDayDate);
+  assert.equal(result.endOfDayCount, 1);
+  assert.equal(result.lunchBreakCount, 0);
+  assert.equal(result.results.at(-1).endOfDay, true);
 });
 
 test("pending period text exposes the exact free hour without creating a fake customer job", () => {

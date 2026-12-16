@@ -224,7 +224,30 @@
       }
     },
     "sampleDetails": {
-      "es": "*ALMUERZO*\n12:00 PM – 1:00 PM"
+      "es": "*LUNCH BREAK*"
+    }
+  },
+  {
+    "id": "van_end_of_day",
+    "label": "End of the workday",
+    "description": "Closes the daily schedule when the team has the afternoon off.",
+    "group": "Technicians",
+    "languages": [
+      "es"
+    ],
+    "variables": [
+      "van",
+      "company"
+    ],
+    "defaults": {
+      "es": {
+        "greeting": "",
+        "introduction": "",
+        "closing": "¡Excelente trabajo, equipo! Disfruten de su día libre. 🙌"
+      }
+    },
+    "sampleDetails": {
+      "es": "🏁 *FIN DE LA JORNADA*"
     }
   },
   {

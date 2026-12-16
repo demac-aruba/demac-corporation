@@ -167,6 +167,16 @@ Production activation remains separately owner-approved through the server-side 
 - Van WhatsApp group mapping continues through the existing governed Van schedule-group authority;
   the Vans screen is a UI for that same mapping rather than a second configuration source.
 
+- `WA-VAN-HALF-DAY-001` — Operations owner request of 2026-12-16, effective on release.
+  Automatic and manual daily WhatsApp schedules use the Van's weekly rule for the
+  schedule date. On an afternoon off, end the morning schedule with FIN DE LA JORNADA
+  even when the last job ends at 12:30. When an active visit continues into the
+  afternoon or extra work is assigned, keep LUNCH BREAK before the afternoon visits.
+  Holds and cancelled or moved visits do not count. Keep the ordinary working day
+  policy, group delivery and ordering. No migration, availability or payroll changes.
+  Regression coverage lives in `technicianDailyScheduleService.test.js` and
+  `whatsappMonitor.test.js`.
+
 ## Current operating-calendar ownership
 
 - Sunday is globally closed and cannot be overridden by an individual employee schedule.

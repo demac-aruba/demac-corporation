@@ -7,7 +7,9 @@ function technicianCopy(metadata, text) {
   const id = type === 'van-daily-work-order' ? (metadata.reason === 'visit-references-updated' ? 'van_references_updated' : 'van_work_order')
     : type === 'van-same-day-schedule-change' ? 'van_same_day_change'
     : type === 'van-adhoc-support-change' ? (metadata.supportNotificationRole === 'primary' ? 'van_support_assigned' : 'van_support_requested')
-    : type === 'van-daily-lunch-break' ? 'van_lunch' : type === 'van-daily-pending-period' ? 'van_pending' : null;
+    : type === 'van-daily-lunch-break' ? 'van_lunch'
+    : type === 'van-daily-end-of-day' ? 'van_end_of_day'
+    : type === 'van-daily-pending-period' ? 'van_pending' : null;
   return id ? { id, language: 'es', variables: { van: metadata.vanName || metadata.vanId || '', company: 'DEMAC Professional Cooling Solutions' }, details: text } : null;
 }
 

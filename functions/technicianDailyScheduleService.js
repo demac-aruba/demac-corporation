@@ -1,8 +1,8 @@
 const { referenceMessageParts } = require('./bookingVisitReferences');
 const { bookingLocationLabel, bookingMessageAddressLines } = require('./bookingLocationDisplay');
 const { canonicalizeVanCatalog, resolveCanonicalVanId } = require("./bookingVanIdentity");
-const { endTimeFromOccupiedSlots } = require("./bookingCapacityAvailability");
-const { AFTERNOON_SLOTS, isHalfDay, occupiedSlots } = require("./bookingSchedulingPrimitives");
+const { endTimeFromOccupiedSlots, workOrderCapacityInterval } = require("./bookingCapacityAvailability");
+const { AFTERNOON_SLOTS, halfDayRule, isHalfDay, occupiedSlots } = require("./bookingSchedulingPrimitives");
 const { pendingPeriod, pendingSlotsForVan } = require("./technicianScheduleAvailability");
 const { createWhatsAppTransactionalService, safeDocumentId, validWacliRecipient } = require("./whatsappTransactionalService");
 
@@ -394,10 +394,10 @@ function scheduleSpansLunch(orders) {
   });
 }
 
-function planLunchBreak(orders) {
+function planLunchBreak(orders, afternoonOffFrom = null) {
   const sorted = [...(Array.isArray(orders) ? orders : [])]
     .sort((a, b) => orderTimeKey(a).localeCompare(orderTimeKey(b)) || String(a.id || "").localeCompare(String(b.id || "")));
-  if (!scheduleSpansLunch(sorted)) return null;
+  if (!sorted.length || (afternoonOffFrom === null && !scheduleSpansLunch(sorted))) return null;
   const onSite = longSingleProject(sorted);
   if (onSite) {
     return {
@@ -413,6 +413,7 @@ function planLunchBreak(orders) {
     const orderStart = timeToMinutes(order.time);
     const orderEnd = projectedOrderEndMinutes(order);
     if (orderStart === null || orderEnd === null) continue;
+    if (afternoonOffFrom !== null && orderStart >= afternoonOffFrom) break;
     if (orderEnd <= startMinutes) continue;
     if (orderStart >= startMinutes + LUNCH_DURATION_MINUTES) break;
     startMinutes = Math.max(startMinutes, orderEnd);
@@ -457,6 +458,8 @@ function deterministicQueueId({ dateKey, vanId, order, deliveryKey = "auto" }) {
 }
 
 function deterministicLunchQueueId({ dateKey, vanId, deliveryKey = "auto" }) {
+  // Lunch and the half-day farewell share one position per delivery. A recovery
+  // pass must never send both when the schedule has changed since the first run.
   return safeDocumentId(`van-daily-lunch-${dateKey}-${vanId}-${deliveryKey}`);
 }
 
@@ -479,7 +482,21 @@ function planVanDailyMessages({ van, dateKey, day }) {
     staffAbsences: day.staffAbsences,
     halfDaySchedules: day.halfDaySchedules,
   });
-  const lunch = planLunchBreak(orders);
+  const halfDay = halfDayRule(van.id, dateKey, day.halfDaySchedules);
+  const shiftEnd = halfDay && timeToMinutes(halfDay.workdayEnd || "13:00");
+  // A short shift can have extra work confined to the morning.
+  const afternoonOffFrom = shiftEnd !== null && shiftEnd <= AFTERNOON_START_MINUTES
+    ? Math.max(shiftEnd, PREFERRED_LUNCH_START_MINUTES) : null;
+  // Only active work can interrupt weekly rest. Use the original orders so an
+  // accepted extension or move is still visible after support visits collapse.
+  const endOfDay = afternoonOffFrom !== null && (orders.length > 0 || pendingSlots.length > 0)
+    && rawOrders.every(order => {
+      const interval = workOrderCapacityInterval(order, day.services, halfDay);
+      // Full-day bookings and historical slot arrays can carry a later visible end.
+      const visibleEnd = timeToMinutes(displayedOrderEndTime(order, day.halfDaySchedules));
+      return interval && Math.max(interval.end, interval.capacityEnd, visibleEnd ?? 0) <= afternoonOffFrom;
+    });
+  const lunch = endOfDay ? null : planLunchBreak(orders, afternoonOffFrom);
   const workSequence = new Map(orders.map((order, index) => [order.id, index + 1]));
   const timeline = [
     ...orders.map((order) => ({ type: "work", time: order.time, order })),
@@ -487,7 +504,8 @@ function planVanDailyMessages({ van, dateKey, day }) {
     ...(lunch ? [{ type: "lunch", time: minutesToTime(lunch.startMinutes), lunch }] : []),
   ].sort((a, b) => normalizedText(a.time).localeCompare(normalizedText(b.time)) || a.type.localeCompare(b.type));
 
-  return { rawOrders, orders, pendingSlots, lunch, workSequence, timeline };
+  if (endOfDay) timeline.push({ type: "end-of-day", time: minutesToTime(afternoonOffFrom) });
+  return { rawOrders, orders, pendingSlots, lunch, endOfDay, workSequence, timeline };
 }
 
 function createTechnicianDailyScheduleService({ db } = {}) {
@@ -503,7 +521,7 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     return new Map(entries.filter(([, value]) => value));
   }
 
-  async function loadDay(dateKey) {
+  async function loadDay(dateKey, { includeVisitDetails = true } = {}) {
     const [vanSnapshot, staffSnapshot, workOrderSnapshot, serviceSnapshot, assignmentSnapshot, absenceSnapshot, halfDaySnapshot] = await Promise.all([
       db.collection("vans").get(),
       db.collection("staffProfiles").get(),
@@ -532,9 +550,9 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       ...document.data(),
       vanId: resolveCanonicalVanId(document.data()?.vanId, catalog.aliases) || normalizedText(document.data()?.vanId),
     }));
-    const clientsById = await loadDocuments("clients", workOrders.map((order) => order.clientId));
-    const propertiesById = await loadDocuments("properties", workOrders.map((order) => order.propertyId));
-    const appointmentsById = await loadDocuments("appointments", workOrders.map((order) => order.appointmentId));
+    const clientsById = includeVisitDetails ? await loadDocuments("clients", workOrders.map((order) => order.clientId)) : new Map();
+    const propertiesById = includeVisitDetails ? await loadDocuments("properties", workOrders.map((order) => order.propertyId)) : new Map();
+    const appointmentsById = includeVisitDetails ? await loadDocuments("appointments", workOrders.map((order) => order.appointmentId)) : new Map();
     const staffById = new Map(staffProfiles.map((profile) => [profile.id, profile]));
     return {
       vans: catalog.vans,
@@ -589,19 +607,19 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     return { ...result, vanId: van.id, groupName: config.groupName, groupJid: config.groupJid, workOrderId: order.id, appointmentId: order.appointmentId || null, sequence };
   }
 
-  async function queueLunchBreak({ dateKey, van, orders, day, lunch, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
+  async function queueMiddayMessage({ dateKey, van, lunch, endOfDay = false, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
     const config = groupConfigForVan(van);
-    if (!config.enabled) return { queued: false, created: false, reason: "van-group-delivery-disabled", vanId: van.id, groupName: config.groupName, lunchBreak: true };
-    if (!config.valid) return { queued: false, created: false, reason: "van-whatsapp-group-not-configured", vanId: van.id, groupName: config.groupName, lunchBreak: true };
+    const context = { vanId: van.id, groupName: config.groupName, ...(endOfDay ? { endOfDay: true } : { lunchBreak: true, lunch }) };
+    if (!config.enabled) return { ...context, queued: false, created: false, reason: "van-group-delivery-disabled" };
+    if (!config.valid) return { ...context, queued: false, created: false, reason: "van-whatsapp-group-not-configured" };
     const queueId = deterministicLunchQueueId({ dateKey, vanId: van.id, deliveryKey });
-    const text = renderLunchBreakText({ van, dateKey, lunch, orders, staffById: day.staffById });
     const result = await whatsapp.queueTransactionalMessage({
       queueId,
       to: config.groupJid,
-      text,
+      text: endOfDay ? "🏁 *FIN DE LA JORNADA*" : renderLunchBreakText(),
       languageCode: VAN_DAILY_LANGUAGE,
       metadata: {
-        notificationType: "van-daily-lunch-break",
+        notificationType: endOfDay ? "van-daily-end-of-day" : "van-daily-lunch-break",
         sourceOccurredAtMs,
         dependsOnQueueId,
         recipientType: "whatsapp-group",
@@ -610,15 +628,17 @@ function createTechnicianDailyScheduleService({ db } = {}) {
         groupName: config.groupName,
         groupJid: config.groupJid,
         scheduleDate: dateKey,
-        lunchStart: minutesToTime(lunch.startMinutes),
-        lunchEnd: minutesToTime(lunch.endMinutes),
-        afterWorkOrderCount: lunch.insertAfterCount,
-        onSite: lunch.onSite === true,
-        lunchReason: lunch.reason,
+        ...(!endOfDay && {
+          lunchStart: minutesToTime(lunch.startMinutes),
+          lunchEnd: minutesToTime(lunch.endMinutes),
+          afterWorkOrderCount: lunch.insertAfterCount,
+          onSite: lunch.onSite === true,
+          lunchReason: lunch.reason,
+        }),
         reason,
       },
     });
-    return { ...result, vanId: van.id, groupName: config.groupName, groupJid: config.groupJid, lunchBreak: true, lunch };
+    return { ...result, ...context, groupJid: config.groupJid };
   }
 
   async function queuePendingSlot({ dateKey, van, slot, deliveryKey, reason, sourceOccurredAtMs = Date.now(), dependsOnQueueId = null }) {
@@ -664,13 +684,15 @@ function createTechnicianDailyScheduleService({ db } = {}) {
     let workOrderCount = 0;
     let scheduleVisitCount = 0;
     let lunchBreakCount = 0;
+    let endOfDayCount = 0;
     let pendingPeriodCount = 0;
     for (const van of vans) {
-      const { rawOrders, orders, pendingSlots, lunch, workSequence, timeline } = planVanDailyMessages({ van, dateKey, day });
+      const { rawOrders, orders, pendingSlots, lunch, endOfDay, workSequence, timeline } = planVanDailyMessages({ van, dateKey, day });
       workOrderCount += rawOrders.length;
       scheduleVisitCount += orders.length;
       pendingPeriodCount += pendingSlots.length;
       if (lunch) lunchBreakCount += 1;
+      if (endOfDay) endOfDayCount += 1;
 
       let previousQueueId = null;
       for (const item of timeline) {
@@ -688,8 +710,8 @@ function createTechnicianDailyScheduleService({ db } = {}) {
           }));
         } else if (item.type === "pending") {
           results.push(await queuePendingSlot({ dateKey, van, slot: item.slot, deliveryKey, reason, sourceOccurredAtMs, dependsOnQueueId: previousQueueId }));
-        } else if (item.type === "lunch") {
-          results.push(await queueLunchBreak({ dateKey, van, orders, day, lunch: item.lunch, deliveryKey, reason, sourceOccurredAtMs, dependsOnQueueId: previousQueueId }));
+        } else if (item.type === "lunch" || item.type === "end-of-day") {
+          results.push(await queueMiddayMessage({ dateKey, van, lunch: item.lunch, endOfDay, deliveryKey, reason, sourceOccurredAtMs, dependsOnQueueId: previousQueueId }));
         }
         const latest = results[results.length - 1];
         if (latest?.queued && latest.queueId) previousQueueId = latest.queueId;
@@ -702,12 +724,13 @@ function createTechnicianDailyScheduleService({ db } = {}) {
       scheduleVisitCount,
       pendingPeriodCount,
       lunchBreakCount,
+      endOfDayCount,
       messageCount: results.length,
       results,
     };
   }
 
-  return { loadDay, queueDay, queueLunchBreak, queuePendingSlot, queueWorkOrder };
+  return { loadDay, queueDay, queueLunchBreak: queueMiddayMessage, queuePendingSlot, queueWorkOrder };
 }
 
 module.exports.DEFAULT_VAN_GROUP_NAMES = DEFAULT_VAN_GROUP_NAMES;

@@ -49,6 +49,7 @@ test('only work created at or after the confirmed watermark reaches the bridge, 
   db.createTimes.delete(queue + 'I');
   enqueue('J', CUTOFF + 1, { createdAt: 'not a timestamp' });
   enqueue('G-old-reminder', CUTOFF + 1, { notificationType: 'appointment-reminder' });
+  enqueue('G-old-farewell', CUTOFF + 1, { notificationType: 'van-daily-end-of-day' });
   enqueue('wa-old-live-tab', CUTOFF + 1, { conversationId: 'synthetic', createdByUserId: 'office-1' });
   enqueue('K', CUTOFF, { sourceOccurredAtMs: CUTOFF });
   enqueue('L', CUTOFF + 1, { dependsOnQueueId: 'D' });
@@ -61,7 +62,7 @@ test('only work created at or after the confirmed watermark reaches the bridge, 
   assert.equal(await authorize(second), true);
   assert.equal((await ack(second)).statusCode, 200);
   assert.equal(await poll(), null);
-  for (const id of [...'ABCDEFGHIJ', 'G-old-reminder', 'wa-old-live-tab']) {
+  for (const id of [...'ABCDEFGHIJ', 'G-old-reminder', 'G-old-farewell', 'wa-old-live-tab']) {
     assert.equal(get(id).status, 'cancelled', id);
     assert.equal(get(id).cancellationReason, BEFORE_RECONNECTION, id);
   }
