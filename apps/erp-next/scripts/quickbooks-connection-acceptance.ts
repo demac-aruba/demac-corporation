@@ -7,11 +7,11 @@ import type { QuickBooksConnectionStatus } from '../lib/firebase/quickbooks-conn
 import { scanCatalogs, comparisonRows, type CatalogCollection } from '../lib/quickbooks-catalog-scan';
 import { suggestCatalogMatches, validateCatalogResult, type CatalogResult } from '../lib/quickbooks-catalog';
 async function run() {
-  for (const next of ['/quickbooks/connect/', '/quickbooks/disconnect/', '/quickbooks/compare/', '/integrations/']) {
+  for (const next of ['/pruebas/', '/quickbooks/connect/', '/quickbooks/disconnect/', '/quickbooks/compare/', '/integrations/']) {
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'super_admin'), next);
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'technician'), defaultAuthenticatedRoute('technician'));
   }
-  for (const next of ['https://evil.example', '//evil.example', '/quickbooks/connect/?url=evil', '/quickbooks/connect/../evil', '/other']) {
+  for (const next of ['/pruebas/../other', '/pruebas/?url=other', 'https://evil.example', '//evil.example', '/quickbooks/connect/?url=evil', '/quickbooks/connect/../evil', '/other']) {
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'super_admin'), defaultAuthenticatedRoute('super_admin'));
   }
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = 'demo-qbo-synthetic';

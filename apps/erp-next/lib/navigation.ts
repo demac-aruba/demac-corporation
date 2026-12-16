@@ -77,6 +77,7 @@ export const navigationGroups: NavigationGroup[] = [
   {
     label: 'Finance',
     items: [
+      { label: 'Pruebas comerciales', href: '/pruebas', short: 'PC', roles: ['super_admin'] },
       { label: 'Finance Center', href: '/finance', short: 'FI', roles: ['super_admin', 'finance'] },
       { label: 'Payroll Review', href: '/finance/payroll', short: 'PR', roles: ['super_admin', 'finance'] },
       { label: 'Invoices', href: '/invoices', short: 'IN', roles: commercialWorkspaceEnabled ? commercialRoles : ['super_admin', 'finance', 'office_operator'] },

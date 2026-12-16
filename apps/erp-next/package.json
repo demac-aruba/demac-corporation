@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node practice/build.cjs",
     "dev": "next dev",
     "prebuild": "npm run test:catalog-allocation && npm run test:commercial-accountant-report && npm run test:van-roster && npm run test:employee-schedule && npm run test:employee-attendance && npm run test:employee-attendance-work-orders && npm run test:van-profile && npm run test:projects-preview && npm run test:task-tracker && npm run test:project-slot-progress && npm run test:employee-bonuses && npm run test:payroll-input-corrections && npm run test:quickbooks-sandbox && npm run test:quickbooks-connection && npm run test:appointment-charge-display && npm run test:appointment-charge-recovery && npm run test:quickbooks-preparation",
-    "build": "next build",
+    "build": "node practice/build.cjs && next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test:dispatch": "node -e \"require('fs').rmSync('.dispatch-test',{recursive:true,force:true})\" && tsc --ignoreConfig scripts/dispatch-acceptance.ts --module commonjs --target ES2022 --moduleResolution node --ignoreDeprecations 6.0 --esModuleInterop --skipLibCheck --outDir .dispatch-test --rootDir . --lib ES2022,DOM && node .dispatch-test/scripts/dispatch-acceptance.js",
@@ -45,6 +46,7 @@
     "react-dom": "19.2.7"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
