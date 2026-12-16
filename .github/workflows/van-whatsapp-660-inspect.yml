@@ -1,0 +1,25 @@
+name: Inspect daily Van messaging sources for 660
+on:
+  push:
+    branches: [audit/van-whatsapp-660]
+permissions:
+  contents: read
+jobs:
+  sources:
+    if: github.repository == 'demac-aruba/demac-corporation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Compare only reviewed modules with active packages
+        run: node scripts/van-whatsapp-660-inspect.cjs
