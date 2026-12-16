@@ -95,7 +95,7 @@ function createMessagingMonitor({ db, verifyIdToken, timestamp = ms => new Date(
     const preflightWindow = at >= dueAtMs-15*C.MINUTE && at < dueAtMs;
     const capture = required && (preflightWindow || (at >= dueAtMs && !saved?.frozen));
     if (capture) {
-      const day = await createTechnicianDailyScheduleService({ db: reader }).loadDay(date);
+      const day = await createTechnicianDailyScheduleService({ db: reader }).loadDay(date, { includeVisitDetails: false });
       const entries = [];
       for (const van of day.vans) {
         const config = groupConfigForVan(van);
@@ -103,7 +103,8 @@ function createMessagingMonitor({ db, verifyIdToken, timestamp = ms => new Date(
         const planned = planVanDailyMessages({ van, dateKey: date, day });
         for (const item of planned.timeline) {
           const queueId = item.type === 'work' ? deterministicQueueId({ dateKey: date, vanId: van.id, order: item.order })
-            : item.type === 'lunch' ? deterministicLunchQueueId({ dateKey: date, vanId: van.id }) : deterministicPendingQueueId({ dateKey: date, vanId: van.id, slot: item.slot });
+            : item.type === 'lunch' || item.type === 'end-of-day' ? deterministicLunchQueueId({ dateKey: date, vanId: van.id })
+            : deterministicPendingQueueId({ dateKey: date, vanId: van.id, slot: item.slot });
           entries.push({ queueId, flow:'technicians', vanId:van.id, workOrderId:item.order?.id || '', appointmentId:item.order?.appointmentId || '', configurationError:!config.valid });
         }
       }

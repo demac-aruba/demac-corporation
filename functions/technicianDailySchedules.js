@@ -59,6 +59,7 @@ exports.sendDailyTechnicianSchedules = onSchedule(
           workOrderId: item.workOrderId,
           pendingSlot: item.pendingSlot,
           lunchBreak: item.lunchBreak === true,
+          endOfDay: item.endOfDay === true,
           reason: item.reason || "not-queued",
         }));
       const queuedCount = result.results.filter((item) => item.created === true).length;
@@ -71,6 +72,7 @@ exports.sendDailyTechnicianSchedules = onSchedule(
         workOrderCount: result.workOrderCount,
         pendingPeriodCount: result.pendingPeriodCount,
         lunchBreakCount: result.lunchBreakCount,
+        endOfDayCount: result.endOfDayCount,
         messageCount: result.messageCount,
         queuedCount,
         idempotentCount,
@@ -86,6 +88,7 @@ exports.sendDailyTechnicianSchedules = onSchedule(
         workOrderCount: result.workOrderCount,
         pendingPeriodCount: result.pendingPeriodCount,
         lunchBreakCount: result.lunchBreakCount,
+        endOfDayCount: result.endOfDayCount,
         messageCount: result.messageCount,
         queuedCount,
         idempotentCount,

@@ -19,7 +19,7 @@ const service = db => createMessageCopySettings({ db, now: () => new Date(stamp)
 const saved = (copy = fields, revision = 1) => ({ schemaVersion: 1, revision, fields: copy, updatedAt: stamp, updatedByName: 'Example administrator' });
 
 test('every catalog locale is valid and preview uses the exact operational composition', () => {
-  assert.equal(CATALOG.length, 14);
+  assert.equal(CATALOG.length, 15);
   assert.equal(new Set(CATALOG.map(item => item.id)).size, CATALOG.length);
   for (const item of CATALOG) for (const lang of item.languages) {
     const defaults = defaultsFor(item.id, lang);
@@ -155,7 +155,7 @@ test('customer composition reaches the existing queue; retries never rewrite alr
   assert.ok(db.records.get('whatsappOutboundQueue/synthetic-new').text.startsWith('New Example client'));
 });
 
-test('all seven technician types use their own copy and preserve reference attachments', async () => {
+test('all eight technician types use their own copy and preserve reference attachments', async () => {
   const variants = [
     ['van_work_order', { notificationType: 'van-daily-work-order' }],
     ['van_references_updated', { notificationType: 'van-daily-work-order', reason: 'visit-references-updated' }],
@@ -163,6 +163,7 @@ test('all seven technician types use their own copy and preserve reference attac
     ['van_support_assigned', { notificationType: 'van-adhoc-support-change', supportNotificationRole: 'primary' }],
     ['van_support_requested', { notificationType: 'van-adhoc-support-change', supportNotificationRole: 'support' }],
     ['van_lunch', { notificationType: 'van-daily-lunch-break' }],
+    ['van_end_of_day', { notificationType: 'van-daily-end-of-day' }],
     ['van_pending', { notificationType: 'van-daily-pending-period' }],
   ];
   const db = seeded(), queue = createWhatsAppTransactionalService({ db });

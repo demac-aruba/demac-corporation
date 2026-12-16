@@ -1,7 +1,7 @@
 const { BOOKING_ERROR_CODES, BookingAuthorityError, cleanText } = require("./bookingAuthorityCore");
 const { canonicalizeVanCatalog, canonicalVanIdFromValue, resolveCanonicalVanId } = require("./bookingVanIdentity");
 const { createOperatingCalendarService, dateKeyInTimeZone } = require("./operatingCalendarService");
-const { DEFAULT_VAN_GROUP_NAMES, createTechnicianDailyScheduleService, activeWorkOrder } = require("./technicianDailyScheduleService");
+const { DEFAULT_VAN_GROUP_NAMES, createTechnicianDailyScheduleService, activeWorkOrder, planVanDailyMessages } = require("./technicianDailyScheduleService");
 const { validWacliRecipient, createWhatsAppTransactionalService } = require("./whatsappTransactionalService");
 
 const VAN_SCHEDULE_ACTIONS = new Set([
@@ -129,14 +129,23 @@ function createVanScheduleCommunicationAuthority({ db, scheduleService = null, o
     const catalog = await loadVanCatalog();
     const groups = new Map(catalog.vans.filter(van => van.scheduleDeliveryEnabled !== false).map(van => [van.id, groupJid(van.whatsappScheduleGroupJid)]));
     const snapshot = await db.collection('whatsappOutboundQueue').where('scheduleDate', '==', dateKey).get();
+    let retryDay;
     let resumed = 0;
     for (const item of snapshot.docs) {
       resumed += await db.runTransaction(async transaction => {
         const fresh = await transaction.get(item.ref);
         const current = fresh.exists ? fresh.data() : {};
-        const scheduleMessage = current.type === 'booking-reference-bundle' || ['van-daily-work-order', 'van-daily-lunch-break', 'van-daily-pending-period'].includes(current.notificationType);
+        const scheduleMessage = current.type === 'booking-reference-bundle' || ['van-daily-work-order', 'van-daily-lunch-break', 'van-daily-end-of-day', 'van-daily-pending-period'].includes(current.notificationType);
         if (!scheduleMessage || current.provider !== 'wacli' || current.status !== 'failed'
             || (target && current.vanId !== target) || groups.get(current.vanId) !== current.to) return 0;
+        // An operator may have added or cancelled overtime since the failed send.
+        if (current.notificationType === 'van-daily-end-of-day' || current.notificationType === 'van-daily-lunch-break') {
+          retryDay ??= await schedules.loadDay(dateKey, { includeVisitDetails: false });
+          const van = retryDay.vans.find(candidate => candidate.id === current.vanId);
+          if (!van) return 0;
+          const planned = planVanDailyMessages({ van, dateKey, day: retryDay });
+          if (current.notificationType === 'van-daily-end-of-day' ? !planned.endOfDay : !planned.lunch) return 0;
+        }
         // Revalidate work text as well as media before resuming a failed snapshot.
         // An unversioned bundle cannot establish that its files are still current.
         const bundle = current.type === 'booking-reference-bundle';

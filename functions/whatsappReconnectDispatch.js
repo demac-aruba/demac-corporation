@@ -35,7 +35,7 @@ const VERSIONED_NOTICES = new Set([
   'appointment-confirmation', 'van-same-day-schedule-change', 'van-adhoc-support-change',
 ]);
 const SCHEDULED_NOTICES = new Set([
-  'appointment-reminder', 'van-daily-work-order', 'van-daily-lunch-break', 'van-daily-pending-period',
+  'appointment-reminder', 'van-daily-work-order', 'van-daily-lunch-break', 'van-daily-end-of-day', 'van-daily-pending-period',
 ]);
 function sourceTime(row, id) {
   if ('sourceOccurredAtMs' in row) return dispatchTimeMs(row.sourceOccurredAtMs);

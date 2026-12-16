@@ -101,6 +101,34 @@ test("manual schedule send refuses closed business dates", async () => {
   );
 });
 
+test('manual retries skip a stale farewell or lunch after the afternoon schedule changes', async () => {
+  const { ReferenceDb } = require('./test-support/referenceDb.cjs');
+  const dateKey = '2026-12-16';
+  const vanId = 'VAN-3';
+  const db = new ReferenceDb({
+    'vans/VAN-3': { active: true, whatsappScheduleGroupJid: groups[2].groupJid },
+    'vanHalfDaySchedules/rest': { vanId, weekday: 3, workdayEnd: '13:00' },
+    'workOrders/job': { vanId, date: dateKey, status: 'Confirmada', time: '08:30', appointmentDurationMinutes: 240 },
+  });
+  const authority = createVanScheduleCommunicationAuthority({ db });
+  const retry = () => authority.execute({ action: 'retry_van_schedule_delivery', data: { dateKey, vanId } });
+  const scheduled = await authority.sendNow({ dateKey, vanId, requestId: 'morning-plan' });
+  const farewell = db.records.get('whatsappOutboundQueue/' + scheduled.results.at(-1).queueId);
+  assert.equal(farewell.notificationType, 'van-daily-end-of-day');
+  farewell.status = 'failed';
+  db.records.set('workOrders/extra', { date: dateKey, vanId, status: 'Confirmada', time: '13:30' });
+  assert.equal((await retry()).resumed, 0);
+  const updated = await authority.sendNow({ dateKey, vanId, requestId: 'revised-plan' });
+  const lunch = db.records.get('whatsappOutboundQueue/' + updated.results[1].queueId);
+  assert.equal(lunch.notificationType, 'van-daily-lunch-break');
+  lunch.status = 'failed';
+  db.records.get('workOrders/extra').status = 'Cancelada';
+  assert.equal((await retry()).resumed, 1);
+  assert.equal(db.records.get('whatsappOutboundQueue/' + scheduled.results.at(-1).queueId).status, 'queued');
+  assert.equal(db.records.get('whatsappOutboundQueue/' + updated.results[1].queueId).status, 'failed');
+  assert.equal((await retry()).resumed, 0);
+});
+
 test('reference delivery recovery preserves sent cursor and ignores sent, other Van and stale group records', async () => {
   const { ReferenceDb } = require('./test-support/referenceDb.cjs');
   const base = { provider: 'wacli', type: 'booking-reference-bundle', status: 'failed', scheduleDate: '2026-10-05', vanId: 'VAN-1', to: groups[0].groupJid, messageIndex: 2, sentMessageIds: ['one','two'], partAttempts: 3,

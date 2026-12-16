@@ -40,6 +40,26 @@ test('daily generation absence and late/incomplete coverage never appear healthy
   assert.equal(C.evaluate({...base,daily:{required:true,dueAtMs:at-300000,batchPresent:false}}).incidents[0].code,'schedule_not_run');
   const r=C.evaluate({...base,queue:Array.from({length:101},(_,i)=>record({id:String(i)}))});assert.ok(r.coverage.includes('display_limit'));assert.equal(r.incidents[0].count,101);assert.equal(r.incidents[0].items.length,100);
 });
+test('daily monitor expects exactly the half-day work and farewell actually queued', async () => {
+  const { ReferenceDb } = require('./test-support/referenceDb.cjs');
+  const { createTechnicianDailyScheduleService } = require('./technicianDailyScheduleService');
+  const { createMessagingMonitor } = require('./whatsappMonitorService');
+  const date = '2026-12-16';
+  const due = C.dayStart(date) + 8 * 3600000;
+  const db = new ReferenceDb({
+    [C.PATHS.control]: { enabled: true, startedAtMs: due - 3600000 },
+    'vans/VAN-3': { active: true, whatsappScheduleGroupJid: '120000000000000003@g.us' },
+    'vanHalfDaySchedules/rest': { vanId: 'VAN-3', weekday: 3, workdayEnd: '13:00' },
+    'workOrders/morning': { date, vanId: 'VAN-3', status: 'Confirmada', time: '08:30', appointmentDurationMinutes: 240 },
+  });
+  db.doc = path => db.collection(path.slice(0, path.lastIndexOf('/'))).doc(path.split('/').at(-1));
+  const monitor = createMessagingMonitor({ db, enabled: true, now: () => due });
+  const queued = await createTechnicianDailyScheduleService({ db }).queueDay(date);
+  assert.equal(queued.endOfDayCount, 1);
+  assert.equal((await monitor.run()).committed, true);
+  const plan = db.records.get(C.PATHS.days + '/' + date);
+  assert.deepEqual(plan.entries.map(row => row.queueId), queued.results.map(item => item.queueId));
+});
 test('bounded reads stop further network requests after the budget and preserve explicit limits',async()=>{
   let calls=0;let limit;const source={limit(n){limit=n;return this;},async get(){calls++;return{docs:[{},{}]};}};const reader=boundedReader({collection:()=>source},2);
   await reader.collection('safe').limit(2).get();await assert.rejects(reader.collection('safe').get(),/budget/);assert.equal(calls,1);assert.equal(limit,2);
