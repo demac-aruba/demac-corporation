@@ -1,0 +1,81 @@
+name: Selective WhatsApp half-day release 660
+on:
+  push:
+    branches: [release/van-whatsapp-660]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/van-whatsapp-660'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [sendDailyTechnicianSchedules, officeBookingAuthority, messageCopySettings, wacliOutboundPoll]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify source update controls
+        run: |
+          node --check scripts/van-whatsapp-660.cjs
+          node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/whatsapp-reconnect-source-release.test.cjs scripts/whatsapp-reconnect-source-storage.test.cjs scripts/whatsapp-reconnect-monitor-presence.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Validate exact active source and candidate with simulated messages
+        run: node scripts/van-whatsapp-660.cjs check "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audited-660-${{ matrix.target }}
+          path: ${{ runner.temp }}/receipt660.json
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: audit
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/van-whatsapp-660'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [sendDailyTechnicianSchedules, officeBookingAuthority, messageCopySettings, wacliOutboundPoll]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify source update controls
+        run: |
+          node --check scripts/van-whatsapp-660.cjs
+          node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/whatsapp-reconnect-source-release.test.cjs scripts/whatsapp-reconnect-source-storage.test.cjs scripts/whatsapp-reconnect-monitor-presence.test.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-660-${{ matrix.target }}
+          path: ${{ runner.temp }}/audited
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish and verify only the reviewed source
+        run: node scripts/van-whatsapp-660.cjs publish "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verified-660-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt660.json
+          if-no-files-found: error
+          retention-days: 30
