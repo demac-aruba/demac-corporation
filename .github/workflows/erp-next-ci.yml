@@ -111,6 +111,11 @@ jobs:
           BOOKING_MODAL_TEST_TOOLS: ${{ runner.temp }}/scheduling-tools
           BOOKING_MODAL_TEST_OUTPUT: ${{ runner.temp }}/appointment-detail-evidence
         run: node apps/erp-next/scripts/appointment-detail-browser.cjs
+      - name: Edit appointment instructions with reserved overtime
+        env:
+          BOOKING_MODAL_TEST_TOOLS: ${{ runner.temp }}/scheduling-tools
+          BOOKING_MODAL_TEST_OUTPUT: ${{ runner.temp }}/appointment-detail-evidence
+        run: node apps/erp-next/scripts/appointment-text-browser.cjs
       - name: Appointment finance preload, latency and concurrent refresh
         env:
           BOOKING_MODAL_TEST_TOOLS: ${{ runner.temp }}/scheduling-tools
