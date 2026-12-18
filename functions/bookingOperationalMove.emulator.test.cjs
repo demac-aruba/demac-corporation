@@ -164,3 +164,94 @@ test('a weekly-rest same-Van move racing a transfer has one winner and leaves th
   assert.equal((await get(`appointments/${loser}`)).startTime, '08:30');
   assert.equal((await get(`appointments/${loser}`)).lifecycleHistory.length, 0);
 });
+
+const office = (action, data, token = 'demo-office') => facade.handle({
+  method: 'POST', headers: { authorization: token ? 'Bearer ' + token : '' }, body: { action, data },
+});
+
+async function bookSwapPair() {
+  const { addDays } = require('./bookingSchedulingPrimitives');
+  const tomorrow = addDays(date, 1);
+  const requestedDate = new Date(tomorrow + 'T12:00Z').getUTCDay() ? tomorrow : addDays(date, 2);
+  const booking = createBookingAuthority({ db, availabilityProvider: createSchedulingProvider({ db }) });
+  async function book(vanId, time, status) {
+    const actor = { id: 'demo-office', source: 'office-scheduling' };
+    const context = { channel: 'office', requiredPrimaryVanId: vanId };
+    const result = await booking.checkAvailability({
+      request: {
+        customerId: 'DEMO-CUSTOMER', propertyId: 'DEMO-PROPERTY',
+        workLines: [{ id: 'line-1', presetId: 'standard_service', serviceId: 'SYNTHETIC-SERVICE', quantity: 1 }],
+        constraints: { requestedDate, requestedTime: time },
+      },
+      actor, context,
+    });
+    const slot = result.options.find(item => item.date === requestedDate && item.time === time && item.assignments[0].vanId === vanId);
+    assert.ok(slot, 'Expected an available regular slot at ' + time);
+    const created = await booking.createAppointment({
+      actor, context, offerId: result.offer.id, offerVersion: result.offer.version, optionId: slot.id,
+      idempotencyKey: 'demo-swap-booking-' + vanId, createMode: status,
+    });
+    const order = await get('workOrders/' + created.workOrderIds[0]);
+    return { appointmentId: created.appointmentId, vanId, time, status, slots: order.scheduledSlots,
+      durationMinutes: order.appointmentDurationMinutes, updatedAt: order.updatedAt };
+  }
+  return { requestId: 'demo-swap-request-001', requestedDate, confirmed: true,
+    first: await book('VAN-3', '08:30', 'confirmed'), second: await book('VAN-4', '10:30', 'temporary_hold') };
+}
+
+test('Office swaps two real booking projections atomically, then confirms the hold at its new location', async () => {
+  const data = await bookSwapPair();
+  const before = await snapshot();
+  for (const token of ['', 'invalid', 'demo-technician']) {
+    const denied = await office('swap_appointments', data, token);
+    assert.ok([401, 403].includes(denied.status));
+  }
+  assert.equal((await office('swap_appointments', { ...data, confirmed: false })).status, 409);
+  assert.deepEqual(await snapshot(), before);
+  const attempts = await Promise.all([office('swap_appointments', data), office('swap_appointments', data)]);
+  for (const result of attempts) assert.equal(result.status, 200, JSON.stringify(result.body.error));
+  assert.deepEqual(attempts.map(result => result.body.replayed).sort(), [false, true]);
+  for (const [source, target] of [[data.first, data.second], [data.second, data.first]]) {
+    const after = await get('appointments/' + source.appointmentId);
+    const order = await get('workOrders/' + after.workOrderIds[0]);
+    assert.deepEqual([after.status, after.startTime, after.primaryVanId], [source.status, target.time, target.vanId]);
+    assert.deepEqual([order.time, order.vanId], [target.time, target.vanId]);
+    assert.equal(after.lifecycleHistory.length, 1);
+    assert.equal(after.lifecycleHistory[0].actorId, 'demo-office');
+    assert.equal(after.lifecycleHistory[0].swapWithAppointmentId, target.appointmentId);
+    assert.ok(after.updatedAt.toMillis() > 0);
+    assert.equal((await get('bookingCapacityLocks/' + after.capacityLockIds[0])).appointmentId, source.appointmentId);
+  }
+  const appointmentId = data.second.appointmentId;
+  const confirmed = await office('confirm_temporary_hold', { appointmentId, requestId: 'confirm-after-swap' });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body.error));
+  const appointment = await get('appointments/' + appointmentId);
+  assert.equal(appointment.status, 'confirmed');
+  assert.equal(appointment.startTime, '08:30');
+  assert.equal((await get('workOrders/' + appointment.workOrderIds[0])).status, 'Confirmada');
+  assert.equal((await db.collection('employeeTimesheets').get()).size, 0);
+});
+
+test('Office move and swap racing on a hold leave a single committed placement', async () => {
+  const data = await bookSwapPair();
+  const { first, second } = data;
+  const results = await Promise.all([
+    office('swap_appointments', data),
+    office('move_appointment', {
+      requestId: 'hold-move-race-001', requestedDate: data.requestedDate, requestedTime: '14:30',
+      requiredVanId: 'VAN-2', appointmentId: second.appointmentId, expectedSource: second,
+    }),
+  ]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409], JSON.stringify(results.map(item => item.body.error)));
+  const hold = await get('appointments/' + second.appointmentId);
+  assert.equal(hold.status, 'temporary_hold');
+  assert.equal(hold.lifecycleHistory.length, 1);
+  assert.equal(hold.customerNotificationRecommended, false);
+  const other = await get('appointments/' + first.appointmentId);
+  assert.deepEqual([hold.startTime, other.startTime], results[0].status === 200 ? ['08:30', '10:30'] : ['14:30', '08:30']);
+  for (const appointment of [hold, other]) {
+    const order = await get('workOrders/' + appointment.workOrderIds[0]);
+    const lock = await get('bookingCapacityLocks/' + appointment.capacityLockIds[0]);
+    assert.deepEqual([lock.active, lock.appointmentId, lock.slot, lock.vanId], [true, appointment.appointmentId, order.time, order.vanId]);
+  }
+});

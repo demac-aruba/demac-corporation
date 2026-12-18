@@ -23,6 +23,16 @@ engineering index; it does not replace that registry.
   that satisfy operational capacity rules. A distant scheduled visit on that Van prompts
   the operator to review both zones and explicitly confirm the route. Booking Authority
   rechecks the selected allocation and route when saving.
+- `OPS-SCHED-SWAP-001` — Office scheduling request of 2026-12-18, pending release.
+  Single-Van regular appointments and manual holds can exchange their existing
+  placements on the same current or future Aruba date after explicit confirmation.
+  Both must have equal elapsed minutes and owned spots. A hold can also move to
+  open regular capacity. Preserve identities, work, state and notification settings.
+  Booking Authority checks both records, active orders, crews, Field activity,
+  calendar and lock ownership in the same transaction as the changes and receipt.
+  A failed exchange leaves both bookings unchanged. Projects, coordinated support,
+  full-day exceptions, overtime, emergencies and executed work stay outside this action.
+  See [the scheduling task](tasks/scheduling-swap-20261218.md).
 - `OPS-SCHED-INTERNAL-001`: Office schedulers may reserve consecutive operating spots on one van
   for internal, non-billable time. Calendar closures, breaks, crew availability and existing
   capacity ownership apply. The reservation is atomic across the selected spots. Releasing it

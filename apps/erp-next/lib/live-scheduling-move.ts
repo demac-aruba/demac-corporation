@@ -1,4 +1,5 @@
 import type { BrowserAppointmentRecord } from './browser-operational';
+import type { OfficeMoveSource } from './office-booking-authority';
 import {
   liveCompanyClosureReason,
   liveOperationalStartTimes,
@@ -45,6 +46,27 @@ function canonicalCapacitySlotCount(appointment: BrowserAppointmentRecord) {
   return Math.max(1, Math.ceil(canonicalAppointmentDurationMinutes(appointment) / 60));
 }
 
+export function liveMoveSource(appointment: BrowserAppointmentRecord): OfficeMoveSource | null {
+  if (appointment.assignments.length !== 1 || appointment.status === 'cancelled') return null;
+  const job = appointment.assignments[0];
+  return {
+    appointmentId: appointment.id,
+    vanId: job.vanId,
+    time: job.start,
+    status: appointment.status,
+    durationMinutes: canonicalAppointmentDurationMinutes(appointment),
+    slots: canonicalCapacitySlotCount(appointment),
+    ...(appointment.updatedAt ? { updatedAt: appointment.updatedAt } : {}),
+  };
+}
+
+function simpleReservation(appointment: BrowserAppointmentRecord, day: OperationalDay, today: string) {
+  const [job] = appointment.assignments;
+  return appointment.dateKey === day.dateKey && day.dateKey >= today && !appointment.requiresCoordinatedMove
+    && appointment.assignments.length === 1 && job.isPrimaryAssignment && !job.supportForJobId
+    && job.status === appointment.status && !job.possibleOvertime && !job.scheduledOvertime;
+}
+
 function elapsedTimeOverlaps(start: string, end: string, job: CalendarDispatchJob) {
   return timeToMinutes(start) < timeToMinutes(job.end) && timeToMinutes(end) > timeToMinutes(job.start);
 }
@@ -63,9 +85,11 @@ export function liveOperationalMoveCapacityCandidates(
   jobs: CalendarDispatchJob[],
   capacityState: LiveOperationalCapacityState | null = null,
   blockedSpots?: ReadonlySet<string>,
+  onlyAt?: Pick<CalendarDispatchJob, 'vanId' | 'start'>,
 ): CandidateSlot[] {
   if (!day.isOpen || liveCompanyClosureReason(capacityState, day.dateKey) || appointment.status === 'cancelled' || appointment.assignments.length !== 1) return [];
 
+  const today = currentArubaDateKey();
   const settings = getRuntimeSchedulingSettings();
   const durationMinutes = canonicalAppointmentDurationMinutes(appointment);
   const capacitySlotCount = canonicalCapacitySlotCount(appointment);
@@ -80,13 +104,15 @@ export function liveOperationalMoveCapacityCandidates(
 
   const vans = capacityState ? [...capacityState.vans.values()] : previewVans;
   for (const van of vans.filter(resource => resource.active)) {
+    if (onlyAt && onlyAt.vanId !== van.id) continue;
     if (!liveVanOperationallyAvailable(capacityState, van.id, day.dateKey)) continue;
     const halfDay = liveVanIsHalfDay(capacityState, van.id, day.dateKey);
     const schedule = liveVanHalfDaySchedule(capacityState, van.id, day.dateKey);
     const allStarts = liveOperationalStartTimes(capacityState, van.id, day.dateKey, baseStarts);
     const starts = allStarts.filter((start) => liveOperationalWindowAllows(capacityState, van.id, day.dateKey, start, minutesToTime(timeToMinutes(start) + 60)));
     for (const start of allStarts) {
-      const weeklyRest = weeklyRestSlotEligible({ dateKey: day.dateKey, today: currentArubaDateKey(), start, companyOpen: true, vanAvailable: true, schedule });
+      if (onlyAt && onlyAt.start !== start) continue;
+      const weeklyRest = weeklyRestSlotEligible({ dateKey: day.dateKey, today, start, companyOpen: true, vanAvailable: true, schedule });
       if (!weeklyRest && !starts.includes(start)) continue;
       const end = minutesToTime(timeToMinutes(start) + durationMinutes);
       const startIndex = starts.indexOf(start);
@@ -134,9 +160,43 @@ export function liveDragMoveCandidates(
   blockedSpots?: ReadonlySet<string>,
 ): CandidateSlot[] {
   if (!appointment || appointment.status === 'cancelled' || appointment.assignments.length !== 1) return [];
+  if (appointment.status === 'temporary_hold' && !simpleReservation(appointment, day, currentArubaDateKey())) return [];
   const current = appointmentSnapshot(appointment);
   return liveOperationalMoveCapacityCandidates(day, appointment, jobs, capacityState, blockedSpots)
     .filter((slot) => !(slot.vanId === current.primaryVanId && slot.start === current.primaryStart));
+}
+
+/** Equal workload preserves both occupied footprints. Test each at its own start
+ * against every other job and internal block, including the reverse destination.
+ * Return work order IDs so no other card at that time can become the target. */
+export function liveSwapCandidates(
+  day: OperationalDay,
+  source: BrowserAppointmentRecord | undefined,
+  appointments: BrowserAppointmentRecord[],
+  jobs: CalendarDispatchJob[],
+  capacityState: LiveOperationalCapacityState | null,
+  blockedSpots?: ReadonlySet<string>,
+) {
+  const targets = new Map<string, CandidateSlot>();
+  if (!source || !capacityState) return targets;
+  const first = liveMoveSource(source);
+  if (!first) return targets;
+  const today = currentArubaDateKey();
+  function currentSlot(record: BrowserAppointmentRecord) {
+    const job = record.assignments[0];
+    const [slot] = liveOperationalMoveCapacityCandidates(day, record, jobs, capacityState, blockedSpots, job);
+    return slot && !slot.possibleOvertime && slot.end === job.end ? slot : null;
+  }
+  if (!simpleReservation(source, day, today) || !currentSlot(source)) return targets;
+  for (const record of appointments) {
+    if (source.id === record.id || !simpleReservation(record, day, today)) continue;
+    const second = liveMoveSource(record);
+    if (!second || first.durationMinutes !== second.durationMinutes || first.slots !== second.slots
+      || (first.vanId === second.vanId && first.time === second.time)) continue;
+    const slot = currentSlot(record);
+    if (slot) targets.set(record.assignments[0].id, slot);
+  }
+  return targets;
 }
 
 export function projectCommittedLiveMove(args: {

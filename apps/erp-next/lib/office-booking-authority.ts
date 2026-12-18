@@ -746,6 +746,16 @@ export type OfficeMoveOvertimeProposal = {
   confirmationToken: string;
 };
 
+export type OfficeMoveSource = {
+  appointmentId: string;
+  vanId: string;
+  time: string;
+  status: 'confirmed' | 'temporary_hold';
+  durationMinutes: number;
+  slots: number;
+  updatedAt?: string;
+};
+
 export type OfficeMoveInput = {
   appointmentId: string;
   requestId: string;
@@ -753,6 +763,7 @@ export type OfficeMoveInput = {
   requestedTime: string;
   requiredVanId: string;
   reason: string;
+  expectedSource?: OfficeMoveSource;
   note?: string;
   overtimeConsent?: { accepted: true; confirmationToken: string };
 };
@@ -763,6 +774,21 @@ export async function prepareOfficeAppointmentMove(input: OfficeMoveInput) {
 
 export async function moveOfficeAppointment(input: OfficeMoveInput) {
   return callOfficeBookingAuthority<OfficeLifecycleResult>('move_appointment', input, 12_000);
+}
+
+export async function swapOfficeAppointments(input: {
+  requestId: string;
+  requestedDate: string;
+  first: OfficeMoveSource;
+  second: OfficeMoveSource;
+  confirmed: true;
+}) {
+  return callOfficeBookingAuthority<{
+    success: true;
+    replayed: boolean;
+    appointmentIds: string[];
+    customerNotificationRecommended: boolean;
+  }>('swap_appointments', input, 12_000);
 }
 
 export async function addOfficeAdhocSupport(input: {

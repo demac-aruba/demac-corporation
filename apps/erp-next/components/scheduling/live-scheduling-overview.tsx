@@ -26,7 +26,9 @@ import { applySchedulingAttribution, retainSchedulingAttribution, schedulingAttr
 import { assignmentReservationLabel, hasServiceWorkEstimate, schedulingWorkSummary } from '../../lib/scheduling-card-presentation';
 import {
   liveDragMoveCandidates,
+  liveMoveSource,
   liveMoveTargetKey,
+  liveSwapCandidates,
   projectCommittedLiveMove,
 } from '../../lib/live-scheduling-move';
 import {
@@ -34,7 +36,9 @@ import {
   createOfficeLifecycleRequestId,
   moveOfficeAppointment,
   prepareOfficeAppointmentMove,
+  swapOfficeAppointments,
   type OfficeAdhocSupportResult,
+  type OfficeMoveSource,
 } from '../../lib/office-booking-authority';
 import {
   afterHoursTargetForVan,
@@ -66,7 +70,7 @@ type InternalBlock = { blockId: string; date: string; vanId: string; slot: strin
 type DisplaySlot = { start: string; end: string; segment: 'am' | 'pm'; operational: boolean; offReason?: string; restDayOvertime?: boolean };
 type DisplayVan = { id: string; name: string; active: boolean };
 type JobLink = { appointmentId: string; appointment: BrowserAppointmentRecord; project?: SchedulingProjectLabel };
-type PendingLiveMove = PendingDragMove & { jobId: string; candidate: CandidateSlot; requestId: string };
+type PendingLiveMove = PendingDragMove & { candidate: CandidateSlot; requestId: string; expectedSource: OfficeMoveSource };
 
 function appointmentAssignments(record: BrowserAppointmentRecord): CalendarDispatchJob[] {
   if (record.status === 'cancelled') return [];
@@ -280,6 +284,9 @@ function LiveSchedulingSession() {
   const attributionCache = useMemo(() => createLiveSchedulingAttributionCache(), [authScope]);
   const viewKey = `${authScope}:${weekStartDate}:${weekEndDate}`;
   const capacityVerified = verifiedView === viewKey && Boolean(capacityState);
+  const visibleMoveNotice = moveNotice && !capacityVerified && (error || capacityError)
+    ? `${moveNotice} La agenda puede mostrar horarios anteriores. Pulsa «Refresh live» antes de continuar.`
+    : moveNotice;
   const viewRef = useRef(viewKey);
   viewRef.current = viewKey;
   const mountedRef = useRef(false);
@@ -461,13 +468,17 @@ function LiveSchedulingSession() {
         ? schedulingProjectLabel(appointment, projectState.state)
         : schedulingProjectLabelFromSnapshots(appointment, projectState.projects),
   ])), [appointments, canScheduleProjects, projectState]);
+  // Older Project links may predate projectId on the work order. Keep known
+  // Project assignments out of exchanges even before the authority rechecks.
+  const moveAppointments = useMemo(() => appointments.map(record => projectLabels.get(record.id)
+    ? { ...record, requiresCoordinatedMove: true } : record), [appointments, projectLabels]);
   const jobLinks = useMemo(() => {
     const result = new Map<string, JobLink>();
-    for (const appointment of appointments) {
+    for (const appointment of moveAppointments) {
       for (const assignment of appointment.assignments) result.set(assignment.id, { appointmentId: appointment.id, appointment, project: projectLabels.get(appointment.id) });
     }
     return result;
-  }, [appointments, projectLabels]);
+  }, [moveAppointments, projectLabels]);
   const weekSummaries = useMemo(
     () => Object.fromEntries(week.map((day) => [day.dateKey, occupancyForDay(blocks, day, jobs, allVans, capacityState)])),
     [blocks, capacityState, jobs, allVans, week],
@@ -476,7 +487,7 @@ function LiveSchedulingSession() {
   const dayBlockKeys = useMemo(() => new Set(blocks
     .filter(block => block.date === activeDate)
     .map(block => liveMoveTargetKey(block.vanId, block.slot))), [blocks, activeDate]);
-  const activeJobs = jobs.filter((job) => job.dateKey === activeDate);
+  const activeJobs = useMemo(() => jobs.filter((job) => job.dateKey === activeDate), [jobs, activeDate]);
   // Removing an unavailable lane must never make its existing bookings inaccessible.
   const unavailableVanJobs = activeJobs.filter((job) => !vans.some((van) => van.id === job.vanId));
   const unavailableVanBlocks = blocks.filter(b => b.date === activeDate && !vans.some(van => van.id === b.vanId));
@@ -498,6 +509,10 @@ function LiveSchedulingSession() {
   const dragCandidates = useMemo(
     () => liveDragMoveCandidates(activeDay, armedLink?.appointment, activeJobs, capacityState, dayBlockKeys),
     [activeDay, activeJobs, armedLink?.appointment, dayBlockKeys, capacityState],
+  );
+  const swapCandidates = useMemo(
+    () => liveSwapCandidates(activeDay, armedLink?.appointment, moveAppointments, activeJobs, capacityState, dayBlockKeys),
+    [activeDay, armedLink?.appointment, moveAppointments, activeJobs, capacityState, dayBlockKeys],
   );
   const dragCandidateMap = useMemo(
     () => new Map(dragCandidates.map((slot) => [liveMoveTargetKey(slot.vanId, slot.start), slot])),
@@ -675,34 +690,38 @@ function LiveSchedulingSession() {
     }
     const link = jobLinks.get(jobId);
     if (!link) return;
-    if (link.appointment.status === 'temporary_hold') {
-      setMoveNotice('Temporary holds own canonical capacity. Open the hold and use Reschedule so Booking Authority preserves the hold state and moves its locks atomically.');
-      setSelectedAppointmentId(link.appointmentId);
-      return;
-    }
     if (link.appointment.assignments.length !== 1) {
       setMoveNotice('This booking uses multiple vans. Use the appointment panel → Reschedule so Booking Authority can coordinate all linked capacity safely.');
       setSelectedAppointmentId(link.appointmentId);
       return;
     }
     const candidates = liveDragMoveCandidates(activeDay, link.appointment, activeJobs, capacityState, dayBlockKeys);
-    if (!candidates.length) {
-      setMoveNotice(`There are no valid same-day destinations for ${link.appointment.customer}. The existing appointment was not changed.`);
+    const swaps = liveSwapCandidates(activeDay, link.appointment, moveAppointments, activeJobs, capacityState, dayBlockKeys);
+    if (!candidates.length && !swaps.size) {
+      setMoveNotice(`No hay cupos ni intercambios compatibles para ${link.appointment.customer} en esta fecha. Puedes revisar la cita en sus detalles.`);
       return;
     }
     refreshSequenceRef.current += 1;
     setSelectedAppointmentId('');
     setMoveArmedJobId(jobId);
-    setMoveNotice(`Move armed for ${link.appointment.customer}. Amber destinations require confirmation of possible overtime.`);
+    setMoveNotice([
+      `${link.appointment.customer} · Arrastra la cita o selecciona un destino resaltado.`,
+      swaps.size && 'Intercambiar conserva la duración y el estado de ambas citas.',
+      candidates.some(slot => slot.possibleOvertime) && 'Los cupos ámbar requieren aceptar el posible overtime.',
+    ].filter(Boolean).join(' '));
   };
 
-  const dropMove = async (targetVanId: string, targetStart: string) => {
+  const dropMove = async (targetVanId: string, targetStart: string, swapJobId?: string) => {
     if (!moveArmedJobId || moveBusy || pendingDragMove || moveRequestInFlight.current) return;
     const movingJobId = moveArmedJobId;
     const link = jobLinks.get(movingJobId);
     const currentJob = jobs.find((job) => job.id === movingJobId);
-    const candidate = dragCandidateMap.get(liveMoveTargetKey(targetVanId, targetStart));
-    if (!link || !currentJob || !candidate) {
+    const target = swapJobId ? jobLinks.get(swapJobId)?.appointment : undefined;
+    const expectedSource = link && liveMoveSource(link.appointment);
+    const second = target && liveMoveSource(target);
+    const candidate = swapJobId ? swapCandidates.get(swapJobId) : dragCandidateMap.get(liveMoveTargetKey(targetVanId, targetStart));
+    if (!link || !currentJob || !expectedSource || !candidate || (swapJobId && !second)
+      || candidate.vanId !== targetVanId || candidate.start !== targetStart || !capacityVerified || !canManage) {
       setMoveArmedJobId('');
       setMoveNotice('That destination is not valid for the complete appointment. Nothing was changed.');
       return;
@@ -714,7 +733,12 @@ function LiveSchedulingSession() {
     const pending: PendingLiveMove = {
       appointmentId: appointment.id,
       assignmentId: currentJob.id,
-      jobId: currentJob.id,
+      expectedSource,
+      temporaryHold: appointment.status === 'temporary_hold',
+      ...(target && second ? { swap: {
+        second, customer: target.customer, date: appointment.dateKey, sectors: [appointment.sector, target.sector],
+        checkCrews: expectedSource.vanId !== second.vanId && expectedSource.status !== second.status,
+      } } : {}),
       customer: appointment.customer,
       scope: 'primary',
       fromVanId: currentJob.vanId,
@@ -723,9 +747,9 @@ function LiveSchedulingSession() {
       targetVanId,
       targetStart,
       targetEnd: candidate.end,
-      customerNotificationRecommended: currentJob.start !== targetStart,
+      customerNotificationRecommended: currentJob.start !== targetStart && (appointment.status === 'confirmed' || second?.status === 'confirmed'),
       candidate,
-      requestId: createOfficeLifecycleRequestId('drag-move'),
+      requestId: createOfficeLifecycleRequestId(target ? 'swap' : 'drag-move'),
     };
     if (candidate.possibleOvertime) {
       moveRequestInFlight.current = true;
@@ -750,7 +774,7 @@ function LiveSchedulingSession() {
   const cancelPendingMove = () => {
     if (moveBusy) return;
     setPendingDragMove(null);
-    setMoveNotice('Move cancelled. Nothing was changed.');
+    setMoveNotice(pendingDragMove?.swap ? 'Intercambio cancelado. Ambas citas siguen en su lugar.' : 'Move cancelled. Nothing was changed.');
   };
 
   const confirmPendingMove = async () => {
@@ -758,7 +782,7 @@ function LiveSchedulingSession() {
     if (!pending || moveBusy || moveRequestInFlight.current) return;
     const appointment = appointments.find((item) => item.id === pending.appointmentId);
     const currentJob = appointment?.assignments.find((assignment) => assignment.id === pending.assignmentId) ?? appointment?.assignments[0];
-    if (!appointment || !currentJob) {
+    if (!appointment || !currentJob || !capacityVerified || !canManage) {
       setPendingDragMove(null);
       setMoveNotice('The appointment changed before the move could be saved. Nothing was changed. Refresh the agenda and try again.');
       return;
@@ -766,12 +790,35 @@ function LiveSchedulingSession() {
 
     moveRequestInFlight.current = true;
     setMoveBusy(true);
-    setMoveNotice(`Moving ${appointment.customer} to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}…`);
+    setMoveNotice(pending.swap ? 'Guardando el intercambio de citas…' : `Moving ${appointment.customer} to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}…`);
     refreshSequenceRef.current += 1;
+    if (reconcileTimerRef.current) window.clearTimeout(reconcileTimerRef.current);
 
     try {
+      if (pending.swap) {
+        const result = await swapOfficeAppointments({
+          requestId: pending.requestId,
+          requestedDate: pending.swap.date,
+          first: pending.expectedSource,
+          second: pending.swap.second,
+          confirmed: true,
+        });
+        if (!result.success || !result.appointmentIds?.includes(appointment.id) || !result.appointmentIds.includes(pending.swap.second.appointmentId)) {
+          throw new Error('No se pudo verificar el intercambio.');
+        }
+        setPendingDragMove(null);
+        void history.refresh(true);
+        await refresh(true);
+        setMoveNotice([
+          'Citas intercambiadas.',
+          result.customerNotificationRecommended && 'Revisa el nuevo horario con los clientes que ya confirmaron.',
+          pending.swap.checkCrews && 'Verifica la agenda con ambos equipos.',
+        ].filter(Boolean).join(' '));
+        return;
+      }
       const result = await moveOfficeAppointment({
         appointmentId: appointment.id,
+        expectedSource: pending.expectedSource,
         requestId: pending.requestId,
         requestedDate: appointment.dateKey,
         requestedTime: pending.targetStart,
@@ -780,6 +827,15 @@ function LiveSchedulingSession() {
         note: `${currentJob.vanId} ${currentJob.start} → ${pending.targetVanId} ${pending.targetStart}`,
         ...(pending.overtime ? { overtimeConsent: { accepted: true as const, confirmationToken: pending.overtime.confirmationToken } } : {}),
       });
+
+      if (pending.temporaryHold) {
+        if (!result.success || result.appointmentId !== appointment.id) throw new Error('No se pudo verificar el cambio de reserva.');
+        setPendingDragMove(null);
+        void history.refresh(true);
+        await refresh(true);
+        setMoveNotice('Reserva temporal movida. Sigue pendiente de confirmación.');
+        return;
+      }
 
       const committedSlot: CandidateSlot = {
         ...pending.candidate,
@@ -800,6 +856,8 @@ function LiveSchedulingSession() {
         dateKey: appointment.dateKey,
         actor,
       });
+      // A local projection's clock is not the persisted work order revision.
+      projected.record.updatedAt = typeof result.appointment?.updatedAtIso === 'string' ? result.appointment.updatedAtIso : undefined;
       if (pending.overtime) projected.record.assignments = projected.record.assignments.map((job) => ({ ...job, possibleOvertime: true, capacityEnd: pending.overtime!.capacityEnd, scheduledOvertime: pending.overtime!.kind === 'weekly_rest_overtime', scheduledOvertimeKind: pending.overtime!.kind }));
 
       refreshSequenceRef.current += 1;
@@ -812,7 +870,6 @@ function LiveSchedulingSession() {
         ? `Appointment moved to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}. Customer follow-up is recommended because the promised time changed.`
         : `Appointment reassigned immediately to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}.`);
 
-      if (reconcileTimerRef.current) window.clearTimeout(reconcileTimerRef.current);
       reconcileTimerRef.current = window.setTimeout(() => {
         reconcileTimerRef.current = null;
         void refresh();
@@ -820,8 +877,8 @@ function LiveSchedulingSession() {
     } catch (cause) {
       setPendingDragMove(null);
       void history.refresh(true);
-      setMoveNotice(`${cause instanceof Error ? cause.message : 'The appointment could not be moved.'} Refreshing the canonical agenda to verify the result.`);
-      void refresh();
+      setMoveNotice(`${cause instanceof Error ? cause.message : 'No se pudo verificar el cambio.'} Actualizando la agenda para comprobar el resultado.`);
+      await refresh(true);
     } finally {
       moveRequestInFlight.current = false;
       setMoveBusy(false);
@@ -848,7 +905,7 @@ function LiveSchedulingSession() {
 
       {error ? <div className={styles.notice}><span>Live sync error: {error}</span></div> : null}
       {capacityError ? <div className={styles.notice}><span>Canonical operating-capacity policy could not be loaded: {capacityError}. Appointment data remains visible, but scheduling changes are disabled until capacity refresh succeeds.</span></div> : null}
-      {moveNotice ? <div className={styles.notice}><span>{moveNotice}</span>{moveArmedJobId && !moveBusy ? <button type="button" onClick={() => { setMoveArmedJobId(''); setMoveNotice('Move mode cancelled.'); }}>×</button> : null}</div> : null}
+      {visibleMoveNotice ? <div role="status" className={styles.notice}><span>{visibleMoveNotice}</span>{moveArmedJobId && !moveBusy ? <button type="button" onClick={() => { setMoveArmedJobId(''); setMoveNotice('Move mode cancelled.'); }}>×</button> : null}</div> : null}
       {unresolvedJobs.length ? <div className={styles.notice}><span>Data integrity attention: {unresolvedJobs.length} assignment{unresolvedJobs.length === 1 ? '' : 's'} reference a van that cannot be resolved to the canonical fleet. They are not converted into fake extra lanes.</span></div> : null}
       {unavailableVanJobs.length ? <div className={styles.notice} data-unavailable-van-jobs>
         <span>Bookings without available Van lanes · review or reassign:</span>
@@ -903,10 +960,10 @@ function LiveSchedulingSession() {
         <header className={styles.boardHeader} data-schedule-board-header>
           <div>
             <strong>Live Van Schedule</strong>
-            <span>{activeDay.weekday} {activeDay.shortDate} · open spot = book customer or send coworker support · single click occupied = details · double click confirmed = move</span>
-            {moveNotice ? <span style={{ marginTop: 3, fontWeight: 700 }}>{moveNotice}</span> : null}
+            <span>{activeDay.weekday} {activeDay.shortDate} · Clic para ver detalles · Doble clic en una cita o reserva temporal para moverla o intercambiarla</span>
+            {visibleMoveNotice ? <span style={{ marginTop: 3, fontWeight: 700 }}>{visibleMoveNotice}</span> : null}
           </div>
-          <b>{moveBusy ? 'SAVING MOVE…' : moveArmedJobId ? `${validDropTargets.size} VALID TARGETS` : capacityVerified ? `${activeOccupancy.open} OPEN SPOTS` : 'Disponibilidad pendiente'}</b>
+          <b>{moveBusy ? 'SAVING MOVE…' : moveArmedJobId ? `${validDropTargets.size + swapCandidates.size} VALID TARGETS` : capacityVerified ? `${activeOccupancy.open} OPEN SPOTS` : 'Disponibilidad pendiente'}</b>
         </header>
         <div className={styles.notice} role="status" data-schedule-history-status>
           <span>{history.error || (history.loading ? 'Cargando historial de cancelaciones y cambios… La agenda sigue disponible.' : 'Historial de cancelaciones y cambios disponible · las notas no ocupan cupos.')}</span>
@@ -986,6 +1043,7 @@ function LiveSchedulingSession() {
                     canCreate={canManage && capacityVerified}
                     canSupport={canManage && capacityVerified && canPlanCoworkerSupport(activeDay.dateKey)}
                     validDropTargets={validDropTargets}
+                    swapCandidates={swapCandidates}
                     overtimeDropTargets={overtimeDropTargets}
                     onCreateAppointment={openCreateAppointment}
                     onSendSupport={openSupportAssignment}
@@ -1089,6 +1147,7 @@ function VanScheduleSlots({
   canCreate,
   canSupport,
   validDropTargets,
+  swapCandidates,
   overtimeDropTargets,
   onCreateAppointment,
   onSendSupport,
@@ -1111,12 +1170,13 @@ function VanScheduleSlots({
   canCreate: boolean;
   canSupport: boolean;
   validDropTargets: Set<string>;
+  swapCandidates: Map<string, CandidateSlot>;
   overtimeDropTargets: Set<string>;
   onCreateAppointment: (vanId: string, start: string, end: string, restDayOvertime?: boolean) => void;
   onSendSupport: (vanId: string, start: string, end: string) => void;
   onOpenAppointment: (jobId: string) => void;
   onArmMove: (jobId: string) => void;
-  onDropMove: (vanId: string, start: string) => void;
+  onDropMove: (vanId: string, start: string, swapJobId?: string) => void;
 }) {
   const rows: React.ReactNode[] = [];
   let index = 0;
@@ -1231,6 +1291,7 @@ function VanScheduleSlots({
       crossesLunch={jobCrossesLunch(job)}
       continuation={job.start !== slot.start}
       armed={moveArmedJobId === job.id}
+      onSwap={capacityVerified && !moveBusy && swapCandidates.has(job.id) ? () => onDropMove(vanId, job.start, job.id) : undefined}
       outsideCapacity={spanOutsideCapacity}
       onOpen={() => onOpenAppointment(job.id)}
       onArm={() => onArmMove(job.id)}
@@ -1241,7 +1302,7 @@ function VanScheduleSlots({
   return <div className={styles.slotList} data-schedule-slots>{rows}</div>;
 }
 
-function AppointmentBlock({ job, appointment, project, span, crossesLunch, continuation = false, armed, outsideCapacity, historyNote, onOpen, onArm }: {
+function AppointmentBlock({ job, appointment, project, span, crossesLunch, continuation = false, armed, outsideCapacity, historyNote, onOpen, onArm, onSwap }: {
   job: CalendarDispatchJob;
   appointment?: BrowserAppointmentRecord;
   project?: SchedulingProjectLabel;
@@ -1253,6 +1314,7 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
   historyNote: React.ReactNode;
   onOpen: () => void;
   onArm: () => void;
+  onSwap?: () => void;
 }) {
   const temporaryHold = appointment?.status === 'temporary_hold' || job.status === 'temporary_hold';
   const capacityEnd = liveJobCapacityEnd(job);
@@ -1261,13 +1323,16 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
   const openFromKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onOpen();
+      if (onSwap) onSwap(); else onOpen();
     }
   };
-  return <div className={styles.occupiedSlot} data-schedule-slot="occupied" style={{
+  return <div className={styles.occupiedSlot} data-schedule-slot="occupied"
+    onDragOver={onSwap ? event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } : undefined}
+    onDrop={onSwap ? event => { event.preventDefault(); onSwap(); } : undefined}
+    style={{
     minHeight,
     gridTemplateRows: historyNote ? '1fr auto' : undefined,
-    outline: armed ? '2px solid var(--brand)' : temporaryHold ? '1px solid var(--warning, #f59e0b)' : outsideCapacity ? '1px solid var(--warning)' : undefined,
+    outline: onSwap ? '2px dashed var(--brand)' : armed ? '2px solid var(--brand)' : temporaryHold ? '1px solid var(--warning, #f59e0b)' : outsideCapacity ? '1px solid var(--warning)' : undefined,
     background: armed ? 'var(--brand-soft)' : temporaryHold ? 'color-mix(in srgb, var(--warning, #f59e0b) 12%, var(--surface))' : undefined,
   }}>
     <div className={styles.slotTime}><strong>{formatTime(job.start)}</strong><span>{formatTime(capacityEnd)}</span>{span > 1 ? <span>{span} spots</span> : null}</div>
@@ -1275,22 +1340,23 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
       <article
         className={styles.jobCard}
         data-schedule-job
+        data-swap-target={onSwap ? 'true' : undefined}
         role="button"
         tabIndex={0}
-        draggable={armed && !temporaryHold}
+        draggable={armed}
         onDragStart={(event) => {
-          if (!armed || temporaryHold) {
+          if (!armed) {
             event.preventDefault();
             return;
           }
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', job.id);
         }}
-        onClick={(event) => { if (event.detail === 1) onOpen(); }}
+        onClick={(event) => { if (event.detail === 1) (onSwap ?? onOpen)(); }}
         onDoubleClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (temporaryHold) onOpen(); else onArm();
+          if (!onSwap) onArm();
         }}
         onKeyDown={openFromKeyboard}
         style={{ minHeight: '100%', alignItems: 'center', cursor: armed ? 'grab' : 'pointer' }}
@@ -1307,7 +1373,8 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
           {crossesLunch ? <small>{project ? 'Lunch / break · Van capacity remains reserved' : 'Lunch remains non-sellable · service-capacity ownership is preserved'}</small> : null}
           {outsideCapacity && !job.scheduledOvertime ? <small style={{ color: 'var(--warning)', fontWeight: 800 }}>Outside canonical operating capacity · review schedule</small> : null}
           {bookingBadge(appointment?.bookedByName)}
-          <small>{temporaryHold ? 'Open details to confirm, reschedule or cancel this hold' : armed ? 'Drag this block to a highlighted valid destination' : 'Single click details · double click to move'}</small>
+          {onSwap ? <small style={{ color: 'var(--brand)', fontWeight: 850 }}>⇄ Intercambiar · clic o arrastra aquí</small>
+            : <small>{armed ? 'Arrastra esta cita o elige un destino resaltado' : 'Single click details · double click to move'}</small>}
         </div>
       </article>
     </div>

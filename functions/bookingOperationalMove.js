@@ -25,6 +25,11 @@ const {
 const { moveOvertimePlan } = require('./bookingOperationalMoveOvertime');
 const { afterHoursGuard } = require('./bookingAfterHours');
 
+const {
+  changed, conflict: capacityConflict, expectedPlacement, checkSource,
+  verifyReservation, ordinaryInterval, checkedDestination,
+} = require('./bookingOperationalPlacement');
+
 const OPERATIONAL_MOVE_VERSION = 5;
 const INACTIVE_WORK_ORDER_STATUSES = new Set([
   "cancelada",
@@ -249,6 +254,250 @@ function createOperationalMoveAuthority({
     throw new Error("A Firestore-compatible db is required.");
   }
 
+  async function readDay(transaction, targetDate) {
+    const sameDayQuery = db.collection(collections.workOrders).where("date", "==", targetDate);
+    const dailyAssignmentQuery = db.collection("dailyVanAssignments").where("date", "==", targetDate);
+    const [sameDaySnapshot, vanSnapshot, dailyAssignmentSnapshot, staffSnapshot, absenceSnapshot, halfDaySnapshot, businessSnapshot, closureSnapshot] = await Promise.all([
+      transaction.get(sameDayQuery),
+      transaction.get(db.collection("vans")),
+      transaction.get(dailyAssignmentQuery),
+      transaction.get(db.collection('staffProfiles')),
+      transaction.get(db.collection('staffAbsences')),
+      transaction.get(db.collection('vanHalfDaySchedules')),
+      transaction.get(db.collection('businessSettings')),
+      transaction.get(db.collection('calendarClosures').where('date', '==', targetDate)),
+    ]);
+
+    return canonicalizeSchedulingData({
+      workOrders: sameDaySnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })),
+      vans: snapshotItems(vanSnapshot),
+      dailyVanAssignments: snapshotItems(dailyAssignmentSnapshot),
+      staffProfiles: snapshotItems(staffSnapshot),
+      staffAbsences: snapshotItems(absenceSnapshot),
+      vanHalfDaySchedules: snapshotItems(halfDaySnapshot),
+      businessSettings: snapshotItems(businessSnapshot),
+      calendarClosures: snapshotItems(closureSnapshot),
+    });
+  }
+
+  function writePlacement(transaction, {
+    id, appointment, assignment, currentTime, workOrderIds, durationMinutes, slotCount,
+    targetDate, targetTime, requiredVanId, targetVan, crew, lockSnapshots,
+    overtime, stableRequestId, actor, moveReason, note, now, swapWith,
+  }) {
+    const appointmentRef = db.collection(collections.appointments).doc(id);
+    const requestedSlots = lockSnapshots.map(entry => entry.lock.slot);
+    const newLocks = lockSnapshots.map(entry => entry.lock);
+    const newLockIds = new Set(newLocks.map(lock => lock.id));
+    const targetStartMinutes = timeToMinutes(targetTime);
+    const targetEnd = targetStartMinutes === null ? "" : minutesToTime(targetStartMinutes + durationMinutes);
+    const capacityEnd = minutesToTime(Math.max(timeToMinutes(targetEnd), timeToMinutes(requestedSlots.at(-1)) + 60));
+    const nextAssignment = compactObject({
+      ...assignment,
+      vanId: requiredVanId,
+      vanName: targetVan.name || `Van ${requiredVanId.slice(-1)}`,
+      technicianIds: crew.technicianIds,
+      driverStaffId: crew.driverStaffId,
+      helperStaffId: crew.helperStaffId,
+      additionalHelperStaffId: crew.additionalHelperStaffId,
+      time: targetTime,
+      endTime: targetEnd,
+      capacityEndTime: capacityEnd,
+      slots: slotCount,
+      role: assignment.role || "primary",
+    });
+    const previousSchedule = scheduleSnapshot(appointment);
+    const nextSchedule = {
+      dateKey: targetDate,
+      primaryVanId: requiredVanId,
+      primaryStart: targetTime,
+      primaryEnd: targetEnd,
+    };
+    const customerNotificationRecommended = appointment.status === "confirmed" && currentTime !== targetTime;
+    const actorInfo = actorFields(actor);
+    const event = lifecycleEvent({
+      requestId: stableRequestId,
+      actor,
+      reason: moveReason,
+      note,
+      now,
+      from: previousSchedule,
+      to: nextSchedule,
+      customerNotificationRecommended,
+    });
+    if (swapWith) {
+      event.swapWithAppointmentId = swapWith;
+      event.swapRequestId = stableRequestId;
+      event.id = `LIFE-SWAP-${hashId(actorInfo.actorId + "|" + stableRequestId + "|" + id, 20).toUpperCase()}`;
+    }
+    const overtimeAcceptance = overtime ? {
+      ...overtime.proposal, confirmationToken: undefined,
+      accepted: true, acceptedBy: actorInfo.actorId, acceptedByName: actorInfo.actorName,
+      acceptedAtIso: now.toISOString(), from: previousSchedule, to: nextSchedule,
+    } : null;
+    if (overtimeAcceptance) event.possibleOvertime = compactObject(overtimeAcceptance);
+    const lifecycleHistory = [...(Array.isArray(appointment.lifecycleHistory) ? appointment.lifecycleHistory : []), event];
+    // A swap transfers both owned sets directly. Neither side releases the other.
+    const oldLockIds = !swapWith && Array.isArray(appointment.capacityLockIds) ? appointment.capacityLockIds : [];
+    const patch = compactObject({
+      date: targetDate,
+      startTime: targetTime,
+      endTime: targetEnd,
+      capacityEndTime: capacityEnd,
+      assignments: [nextAssignment],
+      primaryVanId: requiredVanId,
+      capacityLockIds: newLocks.map((lock) => lock.id),
+      rescheduleReason: moveReason,
+      rescheduleNote: cleanText(note, 1_500),
+      lastScheduleChangeKind: "operational_move",
+      customerNotificationRecommended,
+      rescheduledAtIso: now.toISOString(),
+      updatedAtIso: now.toISOString(),
+      lifecycleHistory,
+      lastLifecycleActorId: actorInfo.actorId,
+      lastLifecycleActorName: actorInfo.actorName,
+      lastLifecycleSource: actorInfo.source,
+      lastOperationalMoveRequestId: stableRequestId,
+      lastOperationalMoveAtIso: now.toISOString(),
+      operationalMoveVersion: OPERATIONAL_MOVE_VERSION,
+      operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
+      ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
+    });
+    patch.updatedAt = serverTimestamp();
+
+    transaction.set(appointmentRef, patch, { merge: true });
+    for (const workOrderId of workOrderIds) {
+      transaction.set(db.collection(collections.workOrders).doc(workOrderId), compactObject({
+        date: targetDate,
+        time: targetTime,
+        appointmentEndTime: targetEnd,
+        vanId: requiredVanId,
+        technicianIds: crew.technicianIds,
+        scheduledSlots: slotCount,
+        appointmentCapacityEndTime: capacityEnd,
+        operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
+        ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
+        updatedAt: now.toISOString(),
+        lastOperationalMoveRequestId: stableRequestId,
+      }), { merge: true });
+    }
+    for (const oldLockId of oldLockIds) {
+      if (newLockIds.has(oldLockId)) continue;
+      transaction.set(db.collection(collections.capacityLocks).doc(oldLockId), {
+        active: false,
+        releasedAtIso: now.toISOString(),
+        updatedAtIso: now.toISOString(),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+    for (const { lock, lockRef } of lockSnapshots) {
+      transaction.set(lockRef, {
+        ...lock,
+        appointmentId: id,
+        active: true,
+        updatedAtIso: now.toISOString(),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+
+    return {
+      success: true,
+      replayed: false,
+      appointmentId: id,
+      changeKind: "operational_move",
+      customerNotificationRecommended,
+      appointment: { ...appointment, ...patch },
+      workOrderIds,
+    };
+  }
+
+  async function reservationLocks(transaction, date, data, source) {
+    const { id, appointment, assignment, currentTime } = source;
+    const interval = ordinaryInterval(data, date, assignment.vanId, currentTime, source);
+    const end = minutesToTime(interval.end);
+    const capacityEnd = minutesToTime(interval.capacityEnd);
+    if ([appointment.endTime, assignment.endTime, source.order.appointmentEndTime].some(value => value && value !== end)
+      || [appointment.capacityEndTime, assignment.capacityEndTime, source.order.appointmentCapacityEndTime]
+        .some(value => value && value !== capacityEnd)) changed();
+    const locks = capacityLocks(date, assignment.vanId, interval.lockSlots);
+    if (!Array.isArray(appointment.capacityLockIds) || appointment.capacityLockIds.length !== locks.length
+      || locks.some(lock => !appointment.capacityLockIds.includes(lock.id))) capacityConflict();
+    return Promise.all(locks.map(async lock => {
+      const lockRef = db.collection(collections.capacityLocks).doc(lock.id);
+      const snapshot = await transaction.get(lockRef);
+      const stored = snapshot.data();
+      if (!stored || stored.active !== true || stored.kind === 'internal' || stored.appointmentId !== id
+        || stored.date !== date || stored.vanId !== lock.vanId || stored.slot !== lock.slot) capacityConflict();
+      return { lock, lockRef, snapshot };
+    }));
+  }
+
+  async function swapAppointments({ requestId, requestedDate, first, second, confirmed, actor = {} } = {}) {
+    const stableRequestId = cleanText(requestId, 240);
+    const targetDate = cleanText(requestedDate, 20);
+    const pair = [expectedPlacement(first), expectedPlacement(second)];
+    if (confirmed !== true || !actor.id || actor.source !== 'office-scheduling' || stableRequestId.length < 8
+      || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || pair[0].appointmentId === pair[1].appointmentId) {
+      throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, 'Confirma el intercambio de dos citas distintas.');
+    }
+    const now = asDate(clock());
+    const receiptRef = db.collection(collections.idempotency).doc(`OPSWAP-${hashId(actor.id + '|' + stableRequestId, 40)}`);
+    const requestFingerprint = hashId(JSON.stringify({ targetDate, pair }), 64);
+    return db.runTransaction(async transaction => {
+      const receipt = await transaction.get(receiptRef);
+      if (receipt.exists) {
+        if (receipt.data().requestFingerprint !== requestFingerprint) {
+          throw new BookingAuthorityError(BOOKING_ERROR_CODES.IDEMPOTENCY_CONFLICT, 'Esta solicitud ya se utilizó para otro intercambio.');
+        }
+        return { ...receipt.data().result, replayed: true };
+      }
+      if (first.durationMinutes !== second.durationMinutes || first.slots !== second.slots
+        || (first.vanId === second.vanId && first.time === second.time)) {
+        changed('Selecciona dos citas de igual duración y cantidad de cupos en horarios o vans distintos.');
+      }
+      // Read both records and the same day snapshot once, before any mutation.
+      const [data, ...snapshots] = await Promise.all([
+        readDay(transaction, targetDate),
+        ...pair.map(item => transaction.get(db.collection(collections.appointments).doc(item.appointmentId))),
+      ]);
+      const sources = await Promise.all(pair.map(async (expected, index) => {
+        const id = expected.appointmentId;
+        const appointment = activeAppointment(snapshots[index], id);
+        const assignment = primaryAssignment(appointment);
+        const currentOrders = data.workOrders.filter(order => order.appointmentId === id && workOrderBlocksOperationalCapacity(order));
+        const source = {
+          id, appointment, assignment, currentOrders, currentTime: expected.time, workOrderIds: appointment.workOrderIds,
+          slotCount: slotCountFromCanonicalAppointment(appointment, assignment, currentOrders),
+          durationMinutes: durationFromCanonicalAppointment(appointment, assignment, currentOrders),
+        };
+        source.order = checkSource({ ...source, expected });
+        await verifyReservation({ db, transaction, source, date: targetDate, now, data });
+        source.locks = await reservationLocks(transaction, targetDate, data, source);
+        return source;
+      }));
+      if (first.vanId === second.vanId &&
+        Math.abs(timeToMinutes(first.time) - timeToMinutes(second.time)) < first.durationMinutes) capacityConflict();
+      const excluded = new Set(sources.map(source => source.order.id));
+      const plans = sources.map((source, index) => {
+        const other = sources[1 - index];
+        const requiredVanId = other.assignment.vanId;
+        const targetTime = other.currentTime;
+        const { crew, van } = checkedDestination({ data, date: targetDate, vanId: requiredVanId, time: targetTime, source, excluded });
+        return {
+          ...source, targetDate, targetTime, requiredVanId, targetVan: van, crew, lockSnapshots: other.locks,
+          stableRequestId, actor, moveReason: 'Intercambio de citas', swapWith: other.id, now,
+        };
+      });
+      const moves = plans.map(plan => writePlacement(transaction, plan));
+      const result = {
+        success: true, replayed: false, appointmentIds: moves.map(move => move.appointmentId),
+        customerNotificationRecommended: moves.some(move => move.customerNotificationRecommended),
+      };
+      transaction.set(receiptRef, { requestFingerprint, result, createdAtIso: now.toISOString() });
+      return result;
+    });
+  }
+
   async function moveAppointment({
     appointmentId,
     requestId,
@@ -260,6 +509,7 @@ function createOperationalMoveAuthority({
     actor = {},
     prepareOnly = false,
     overtimeConsent = null,
+    expectedSource,
   } = {}) {
     const id = cleanText(appointmentId, 180);
     const stableRequestId = cleanText(requestId, 240);
@@ -278,7 +528,8 @@ function createOperationalMoveAuthority({
     const now = asDate(clock());
     const appointmentRef = db.collection(collections.appointments).doc(id);
     const receiptRef = db.collection(collections.idempotency).doc(`OPMOVE-${hashId(`${actor.id || ''}|${stableRequestId}`, 40)}`);
-    const requestFingerprint = hashId(JSON.stringify({ id, targetDate, targetTime, requiredVanId, overtimeConsent, reason: moveReason, note: cleanText(note, 1_500) }), 64);
+    const expected = expectedSource == null ? undefined : expectedPlacement(expectedSource);
+    const requestFingerprint = hashId(JSON.stringify({ id, targetDate, targetTime, requiredVanId, overtimeConsent, reason: moveReason, note: cleanText(note, 1_500), expected }), 64);
 
     return db.runTransaction(async (transaction) => {
       const receiptSnapshot = await transaction.get(receiptRef);
@@ -290,7 +541,7 @@ function createOperationalMoveAuthority({
       const appointmentSnapshot = await transaction.get(appointmentRef);
       const appointment = activeAppointment(appointmentSnapshot, id);
 
-      if (!prepareOnly && !overtimeConsent && cleanText(appointment.lastOperationalMoveRequestId, 240) === stableRequestId) {
+      if (!expected && !prepareOnly && !overtimeConsent && cleanText(appointment.lastOperationalMoveRequestId, 240) === stableRequestId) {
         return {
           success: true,
           replayed: true,
@@ -312,6 +563,10 @@ function createOperationalMoveAuthority({
           { reason: "operational-move-date-mismatch", currentDate, targetDate },
         );
       }
+      const hold = appointment.status === 'temporary_hold';
+      if (hold && (!expected || !actor.id || actor.source !== 'office-scheduling' || overtimeConsent || prepareOnly)) changed();
+      if (expected && (expected.status !== appointment.status || expected.appointmentId !== id
+        || expected.vanId !== currentVanId || expected.time !== currentTime)) changed();
       if (currentVanId === requiredVanId && currentTime === targetTime) {
         return {
           success: true,
@@ -323,29 +578,7 @@ function createOperationalMoveAuthority({
         };
       }
 
-      const sameDayQuery = db.collection(collections.workOrders).where("date", "==", targetDate);
-      const dailyAssignmentQuery = db.collection("dailyVanAssignments").where("date", "==", targetDate);
-      const [sameDaySnapshot, vanSnapshot, dailyAssignmentSnapshot, staffSnapshot, absenceSnapshot, halfDaySnapshot, businessSnapshot, closureSnapshot] = await Promise.all([
-        transaction.get(sameDayQuery),
-        transaction.get(db.collection("vans")),
-        transaction.get(dailyAssignmentQuery),
-        transaction.get(db.collection('staffProfiles')),
-        transaction.get(db.collection('staffAbsences')),
-        transaction.get(db.collection('vanHalfDaySchedules')),
-        transaction.get(db.collection('businessSettings')),
-        transaction.get(db.collection('calendarClosures').where('date', '==', targetDate)),
-      ]);
-
-      const canonical = canonicalizeSchedulingData({
-        workOrders: snapshotItems(sameDaySnapshot),
-        vans: snapshotItems(vanSnapshot),
-        dailyVanAssignments: snapshotItems(dailyAssignmentSnapshot),
-        staffProfiles: snapshotItems(staffSnapshot),
-        staffAbsences: snapshotItems(absenceSnapshot),
-        vanHalfDaySchedules: snapshotItems(halfDaySnapshot),
-        businessSettings: snapshotItems(businessSnapshot),
-        calendarClosures: snapshotItems(closureSnapshot),
-      });
+      const canonical = await readDay(transaction, targetDate);
       const targetVan = canonical.vans.find((van) => van.id === requiredVanId);
       if (!targetVan) {
         throw new BookingAuthorityError(
@@ -355,10 +588,20 @@ function createOperationalMoveAuthority({
         );
       }
 
-      const currentOrders = canonical.workOrders.filter((order) => cleanText(order.appointmentId, 180) === id);
+      const currentOrders = canonical.workOrders.filter(order => cleanText(order.appointmentId, 180) === id
+        && (!hold || workOrderBlocksOperationalCapacity(order)));
       const slotCount = slotCountFromCanonicalAppointment(appointment, assignment, currentOrders);
       const durationMinutes = durationFromCanonicalAppointment(appointment, assignment, currentOrders);
-      const ordinarySlots = manualOccupiedSlots(targetDate, targetTime, slotCount,
+      const source = { id, appointment, assignment, currentOrders, currentTime, slotCount, durationMinutes };
+      if (expected) source.order = checkSource({ ...source, expected });
+      let holdDestination;
+      if (hold) {
+        await verifyReservation({ db, transaction, source, date: targetDate, now, data: canonical });
+        await reservationLocks(transaction, targetDate, canonical, source);
+        holdDestination = checkedDestination({ data: canonical, date: targetDate, vanId: requiredVanId,
+          time: targetTime, source, excluded: new Set([source.order.id]) });
+      }
+      const ordinarySlots = holdDestination?.interval.lockSlots || manualOccupiedSlots(targetDate, targetTime, slotCount,
         halfDayRule(requiredVanId, targetDate, canonical.vanHalfDaySchedules));
       if (!prepareOnly && !overtimeConsent && !ordinarySlots.length) throw new BookingAuthorityError(BOOKING_ERROR_CODES.AVAILABILITY_CHANGED, 'The complete appointment block does not fit in the selected time window.', { reason: 'target-outside-visible-capacity', targetVanId: requiredVanId, targetTime, slotCount });
       const overtime = moveOvertimePlan({ data: canonical, appointment, assignment, van: targetVan, date: targetDate, time: targetTime, slotCount, durationMinutes, now, actor, requestId: stableRequestId });
@@ -390,7 +633,6 @@ function createOperationalMoveAuthority({
       }
 
       const newLocks = capacityLocks(targetDate, requiredVanId, requestedSlots);
-      const newLockIds = new Set(newLocks.map((lock) => lock.id));
       const lockSnapshots = await Promise.all(newLocks.map(async (lock) => {
         const lockRef = db.collection(collections.capacityLocks).doc(lock.id);
         return { lock, lockRef, snapshot: await transaction.get(lockRef) };
@@ -398,12 +640,13 @@ function createOperationalMoveAuthority({
       const guard = overtime ? afterHoursGuard(targetDate, requiredVanId) : null;
       const guardRef = guard ? db.collection(collections.capacityLocks).doc(guard.id) : null;
       const guardSnapshot = guardRef ? await transaction.get(guardRef) : null;
-      const sourceLocks = await Promise.all((appointment.capacityLockIds || []).map(lockId => transaction.get(db.collection(collections.capacityLocks).doc(lockId))));
+      const sourceLocks = hold ? [] : await Promise.all((appointment.capacityLockIds || []).map(lockId => transaction.get(db.collection(collections.capacityLocks).doc(lockId))));
       if (sourceLocks.some(snapshot => snapshot.exists && snapshot.data().active !== false && snapshot.data().appointmentId !== id)) {
         throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, 'The source reservation ownership changed; no reservations were released.');
       }
       for (const { snapshot } of lockSnapshots) {
         const lock = snapshot.data();
+        if (hold && lock && lock.active !== false && lock.appointmentId !== id) capacityConflict();
         if (lock?.kind === "internal" && lock.active !== false) {
           throw new BookingAuthorityError(BOOKING_ERROR_CODES.SLOT_CONFLICT, "El spot está bloqueado para uso interno.", { reason: "internal-capacity-block" });
         }
@@ -442,121 +685,13 @@ function createOperationalMoveAuthority({
 
       const dailyAssignment = canonical.dailyVanAssignments.find((item) => item.vanId === requiredVanId && item.date === targetDate);
       const crew = overtime?.crew || targetCrew(targetVan, dailyAssignment);
-      const targetStartMinutes = timeToMinutes(targetTime);
-      const targetEnd = targetStartMinutes === null ? "" : minutesToTime(targetStartMinutes + durationMinutes);
-      const capacityEnd = minutesToTime(Math.max(timeToMinutes(targetEnd), timeToMinutes(requestedSlots.at(-1)) + 60));
-      const nextAssignment = compactObject({
-        ...assignment,
-        vanId: requiredVanId,
-        vanName: targetVan.name || `Van ${requiredVanId.slice(-1)}`,
-        technicianIds: crew.technicianIds,
-        driverStaffId: crew.driverStaffId,
-        helperStaffId: crew.helperStaffId,
-        ...(overtime ? { additionalHelperStaffId: crew.additionalHelperStaffId } : {}),
-        time: targetTime,
-        endTime: targetEnd,
-        capacityEndTime: capacityEnd,
-        slots: slotCount,
-        role: assignment.role || "primary",
+      const result = writePlacement(transaction, {
+        id, appointment, assignment, currentTime, workOrderIds, durationMinutes, slotCount,
+        targetDate, targetTime, requiredVanId, targetVan, crew: holdDestination?.crew || crew,
+        lockSnapshots, overtime, stableRequestId, actor, moveReason, note, now,
       });
-      const previousSchedule = scheduleSnapshot(appointment);
-      const nextSchedule = {
-        dateKey: targetDate,
-        primaryVanId: requiredVanId,
-        primaryStart: targetTime,
-        primaryEnd: targetEnd,
-      };
-      const customerNotificationRecommended = currentTime !== targetTime;
-      const actorInfo = actorFields(actor);
-      const event = lifecycleEvent({
-        requestId: stableRequestId,
-        actor,
-        reason: moveReason,
-        note,
-        now,
-        from: previousSchedule,
-        to: nextSchedule,
-        customerNotificationRecommended,
-      });
-      const overtimeAcceptance = overtime ? {
-        ...overtime.proposal, confirmationToken: undefined,
-        accepted: true, acceptedBy: actorInfo.actorId, acceptedByName: actorInfo.actorName,
-        acceptedAtIso: now.toISOString(), from: previousSchedule, to: nextSchedule,
-      } : null;
-      if (overtimeAcceptance) event.possibleOvertime = compactObject(overtimeAcceptance);
-      const lifecycleHistory = [...(Array.isArray(appointment.lifecycleHistory) ? appointment.lifecycleHistory : []), event];
-      const oldLockIds = Array.isArray(appointment.capacityLockIds) ? appointment.capacityLockIds : [];
-      const patch = compactObject({
-        date: targetDate,
-        startTime: targetTime,
-        endTime: targetEnd,
-        capacityEndTime: capacityEnd,
-        assignments: [nextAssignment],
-        primaryVanId: requiredVanId,
-        capacityLockIds: newLocks.map((lock) => lock.id),
-        rescheduleReason: moveReason,
-        rescheduleNote: cleanText(note, 1_500),
-        lastScheduleChangeKind: "operational_move",
-        customerNotificationRecommended,
-        rescheduledAtIso: now.toISOString(),
-        updatedAtIso: now.toISOString(),
-        lifecycleHistory,
-        lastLifecycleActorId: actorInfo.actorId,
-        lastLifecycleActorName: actorInfo.actorName,
-        lastLifecycleSource: actorInfo.source,
-        lastOperationalMoveRequestId: stableRequestId,
-        lastOperationalMoveAtIso: now.toISOString(),
-        operationalMoveVersion: OPERATIONAL_MOVE_VERSION,
-        operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
-        ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
-        updatedAt: serverTimestamp(),
-      });
-
-      transaction.set(appointmentRef, patch, { merge: true });
-      for (const workOrderId of workOrderIds) {
-        transaction.set(db.collection(collections.workOrders).doc(workOrderId), compactObject({
-          date: targetDate,
-          time: targetTime,
-          appointmentEndTime: targetEnd,
-          vanId: requiredVanId,
-          technicianIds: crew.technicianIds,
-          scheduledSlots: slotCount,
-          appointmentCapacityEndTime: capacityEnd,
-          operationalMoveOvertime: overtimeAcceptance ? compactObject(overtimeAcceptance) : null,
-          ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
-          updatedAt: now.toISOString(),
-          lastOperationalMoveRequestId: stableRequestId,
-        }), { merge: true });
-      }
-      for (const oldLockId of oldLockIds) {
-        if (newLockIds.has(oldLockId)) continue;
-        transaction.set(db.collection(collections.capacityLocks).doc(oldLockId), compactObject({
-          active: false,
-          releasedAtIso: now.toISOString(),
-          updatedAtIso: now.toISOString(),
-          updatedAt: serverTimestamp(),
-        }), { merge: true });
-      }
-      for (const { lock, lockRef } of lockSnapshots) {
-        transaction.set(lockRef, compactObject({
-          ...lock,
-          appointmentId: id,
-          active: true,
-          updatedAtIso: now.toISOString(),
-          updatedAt: serverTimestamp(),
-        }), { merge: true });
-      }
       if (guardRef) transaction.set(guardRef, { ...guard, lastBoundedMoveRequestId: stableRequestId, updatedAtIso: now.toISOString(), ...(guardSnapshot.exists ? {} : { active: false }) }, { merge: true });
 
-      const result = {
-        success: true,
-        replayed: false,
-        appointmentId: id,
-        changeKind: "operational_move",
-        customerNotificationRecommended,
-        appointment: { ...appointment, ...patch },
-        workOrderIds,
-      };
       // Receipt and lifecycle mutation commit together; never replay an older request
       // as a new move after another operator has subsequently moved this appointment.
       transaction.set(receiptRef, compactObject({ requestFingerprint, result, createdAtIso: now.toISOString() }));
@@ -567,6 +702,7 @@ function createOperationalMoveAuthority({
   return {
     version: OPERATIONAL_MOVE_VERSION,
     moveAppointment,
+    swapAppointments,
     prepareMove: (input) => moveAppointment({ ...input, prepareOnly: true }),
   };
 }

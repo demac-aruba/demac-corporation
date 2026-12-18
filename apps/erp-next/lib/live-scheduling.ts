@@ -87,6 +87,17 @@ type LiveWorkOrder = {
   createdAt?: string;
   updatedAt?: string;
   fullDaySingleProperty?: boolean;
+  projectId?: string;
+  projectPhaseId?: string;
+  projectName?: string;
+  project?: unknown;
+  afterHoursOpenEnded?: boolean;
+  actualStartedAt?: unknown;
+  actualCompletedAt?: unknown;
+  operationalOutcomeStatus?: string;
+  partialCompletion?: unknown;
+  backdated?: boolean;
+  workloadSupport?: boolean;
 };
 
 export function liveJobCapacityEnd(job: Pick<CalendarDispatchJob, 'capacityEnd' | 'end'>) {
@@ -390,6 +401,18 @@ function isTemporaryHold(status: unknown) {
   return ['reserva temporal', 'temporary_hold', 'temporary hold'].includes(normalizedStatus(status));
 }
 
+function requiresCoordinatedMove(order: LiveWorkOrder) {
+  // Display legacy hold aliases, but only move the exact silent status recognized
+  // by the notification workers. The authority also verifies field activity and locks.
+  const eligibleStatus = order.status === 'Reserva temporal'
+    || ['confirmada', 'confirmed', 'pendiente', 'pending', 'asignada'].includes(normalizedStatus(order.status));
+  return !eligibleStatus || !Number(order.appointmentDurationMinutes) || !numericSlotCount(order.scheduledSlots)
+    || [order.appointmentAssignmentRole, order.assignmentRole].some(role => Boolean(role) && normalizedStatus(role) !== 'primary')
+    || Boolean(order.projectId || order.projectPhaseId || order.projectName || order.project
+      || order.fullDaySingleProperty || order.afterHoursOpenEnded || order.actualStartedAt || order.actualCompletedAt
+      || order.operationalOutcomeStatus || order.partialCompletion || order.backdated || order.workloadSupport || order.supportForWorkOrderId);
+}
+
 function projectedStatus(status: unknown): CalendarDispatchJob['status'] {
   if (isCancelled(status)) return 'cancelled';
   return isTemporaryHold(status) ? 'temporary_hold' : 'confirmed';
@@ -555,6 +578,7 @@ export function projectLiveSchedulingAppointments(
       totalQuantity: quantity,
       scheduledDurationMinutes: durationMinutes,
       scheduledSlotCount: slotCount,
+      requiresCoordinatedMove: requiresCoordinatedMove(primary),
       durationMinutesPerUnit: perUnitMinutes || undefined,
       workLines: [{
         id: `${appointmentId}-work`,

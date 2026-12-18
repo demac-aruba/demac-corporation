@@ -71,6 +71,7 @@ const OFFICE_BOOKING_ACTIONS = Object.freeze({
   CANCEL_APPOINTMENT: "cancel_appointment",
   RESCHEDULE_APPOINTMENT: "reschedule_appointment",
   MOVE_APPOINTMENT: "move_appointment",
+  SWAP_APPOINTMENTS: "swap_appointments",
   PREPARE_MOVE: "prepare_appointment_move",
   ADD_ADHOC_SUPPORT: "add_adhoc_support",
   ADJUST_HISTORICAL_REGULAR_CAPACITY: "adjust_historical_regular_capacity",
@@ -568,9 +569,12 @@ function createOfficeBookingApi({
     }
     const profileSnapshot = await db.collection("users").doc(uid).get();
     const profile = profileSnapshot.exists ? profileSnapshot.data() || {} : {};
-    const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(cleanText(request.body?.action, 120));
-    const role = isBlockAction ? internalBlockRole(profile.role) : requireOfficeRole(profile.role || decoded.role);
-    if (profile.active === false || (isBlockAction && profile.active !== true)) {
+    const action = cleanText(request.body?.action, 120);
+    const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(action);
+    const requireProfile = isBlockAction || action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS
+      || (action === OFFICE_BOOKING_ACTIONS.MOVE_APPOINTMENT && request.body?.data?.expectedSource?.status === 'temporary_hold');
+    const role = isBlockAction ? internalBlockRole(profile.role) : requireOfficeRole(requireProfile ? profile.role : profile.role || decoded.role);
+    if (profile.active === false || (requireProfile && profile.active !== true)) {
       const error = new Error("This user is inactive.");
       error.code = "permission_denied";
       throw error;
@@ -1350,6 +1354,13 @@ function createOfficeBookingApi({
         },
       });
     }
+    if (action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS) {
+      requireOfficeRole(identity?.role);
+      return getOperationalMove().swapAppointments({
+        requestId: officeRequestId(data.requestId), requestedDate: data.requestedDate,
+        first: data.first, second: data.second, confirmed: data.confirmed === true, actor,
+      });
+    }
     if (action === OFFICE_BOOKING_ACTIONS.MOVE_APPOINTMENT || action === OFFICE_BOOKING_ACTIONS.PREPARE_MOVE) {
       const requestId = officeRequestId(data.requestId);
       return getOperationalMove()[action === OFFICE_BOOKING_ACTIONS.PREPARE_MOVE ? 'prepareMove' : 'moveAppointment']({
@@ -1362,6 +1373,7 @@ function createOfficeBookingApi({
         note: data.note,
         actor,
         overtimeConsent: data.overtimeConsent,
+        expectedSource: data.expectedSource,
       });
     }
     if (action === OFFICE_BOOKING_ACTIONS.ADD_ADHOC_SUPPORT) {
