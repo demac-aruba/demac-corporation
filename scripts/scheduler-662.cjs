@@ -227,6 +227,14 @@ function validateRuntime(root, out, name, candidate) {
     if(name==='sendDailyAppointmentReminders')copy('appointmentNotifications.js');
   }
   for(const file of targets[name].tests)copy(file);
+  if(name==='wacliOutboundPoll'){
+    // The directory itself is a direct dependency of the test as well as an
+    // internal dependency of the recipient module. Exercise that same instance.
+    const test=path.join(testCopy,'bookingChangeRecipients.test.js');
+    const text=fs.readFileSync(test,'utf8');
+    assert.ok(text.includes("require('./customerContactDirectory')"));
+    fs.writeFileSync(test,text.replace("require('./customerContactDirectory')","require('./bookingChangeRecipients/customerContactDirectory')"));
+  }
   const output=runTest(['--test','--test-reporter=tap',...targets[name].tests]);
   const passed=Number(output.match(/^# pass (\d+)/m)?.[1]);
   assert.ok(passed>0 && /^# fail 0$/m.test(output) && /^# skipped 0$/m.test(output));
