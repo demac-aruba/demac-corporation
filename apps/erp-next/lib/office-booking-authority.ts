@@ -598,12 +598,30 @@ export async function confirmOfficeTemporaryHold(input: {
   return result;
 }
 
-export function getOfficeAppointment(appointmentId: string) {
+export function getOfficeAppointment(appointmentId: string, includeText = false) {
   return callOfficeBookingAuthority<{
     success: true;
     appointmentId: string;
     appointment: Record<string, unknown>;
-  }>('get_appointment', { appointmentId }, 8_000);
+    textRevision?: string;
+    textFields?: { customerFacingDescription: string; technicianInstructions: string };
+  }>('get_appointment', includeText ? { appointmentId, includeText } : { appointmentId }, 8_000);
+}
+
+export async function updateOfficeAppointmentText(input: {
+  appointmentId: string;
+  requestId: string;
+  expectedRevision: string;
+  technicianInstructions?: string;
+  customerFacingDescription?: string;
+}) {
+  const result = await callOfficeBookingAuthority<{ success: true; appointmentId: string; replayed?: boolean }>(
+    'update_appointment_text', input, 12_000,
+  );
+  if (result.success !== true || result.appointmentId !== input.appointmentId) {
+    throw new OfficeBookingRequestError('The text update could not be verified. Retry the same changes.', true);
+  }
+  return result;
 }
 
 export type OfficeRegularHistoricalCapacityAdjustment = {

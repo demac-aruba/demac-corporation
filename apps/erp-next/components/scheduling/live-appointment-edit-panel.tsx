@@ -19,6 +19,7 @@ import {
   getOfficeAppointment,
   listOfficeBookingPresets,
   rescheduleOfficeAppointment,
+  updateOfficeAppointmentText,
   type OfficeAvailabilityResult,
   type OfficeBookingPreset,
   type OfficeBookingWorkLine,
@@ -32,6 +33,20 @@ type Props = {
 };
 
 type EditLine = OfficeBookingWorkLine;
+
+type EditBaseline = {
+  appointmentId: string;
+  textRevision: string;
+  workload: string;
+  description: string;
+  instructions: string;
+};
+
+function workloadSignature(lines: EditLine[]) {
+  return JSON.stringify(lines.map((line) => [
+    line.presetId, line.serviceId, line.quantity, line.manualDurationMinutes,
+  ]));
+}
 
 type EditValidation = {
   signature: string;
@@ -130,13 +145,16 @@ function normalizeCanonicalLines(value: unknown): EditLine[] {
 export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props) {
   const [presets, setPresets] = useState<OfficeBookingPreset[]>([]);
   const [lines, setLines] = useState<EditLine[]>([]);
-  const [description, setDescription] = useState(appointment.customerFacingDescription || '');
+  const [draftDescription, setDescription] = useState(appointment.customerFacingDescription || '');
+  const [descriptionEdited, setDescriptionEdited] = useState(false);
   const [instructions, setInstructions] = useState(appointment.technicianInstructions || '');
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [validated, setValidated] = useState<EditValidation | null>(null);
+  const [baseline, setBaseline] = useState<EditBaseline | null>(null);
+  const textRetryRef = useRef<{ key: string; requestId: string } | null>(null);
   const lastAutoRef = useRef('');
   const draftDirtyRef = useRef(false);
   const hydratedAppointmentIdRef = useRef('');
@@ -150,8 +168,17 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
   const presetById = useMemo(() => new Map(presets.map((preset) => [preset.id, preset])), [presets]);
   const generatedDescription = useMemo(() => autoDescription(lines, presetById), [lines, presetById]);
   const hydrationRevision = appointmentDraftRevision(appointment);
-  const workSignature = lines.map((line) => `${line.presetId}:${line.serviceId ?? ''}:${line.quantity}:${line.manualDurationMinutes ?? ''}`).join('|');
-  const signature = [
+  const workSignature = workloadSignature(lines);
+  const original = baseline?.appointmentId === appointment.id ? baseline : null;
+  const workChanged = Boolean(original && original.workload !== workSignature);
+  // Undoing a workload edit must also undo its automatic description changes.
+  const description = original && !workChanged && !descriptionEdited ? original.description : draftDescription;
+  const textChanges = {
+    ...(original && description.trim() !== original.description ? { customerFacingDescription: description.trim() } : {}),
+    ...(original && instructions.trim() !== original.instructions ? { technicianInstructions: instructions.trim() } : {}),
+  };
+  const textChanged = Object.keys(textChanges).length > 0;
+  const signature = JSON.stringify([
     appointment.id,
     appointment.customerId,
     appointment.siteId,
@@ -161,9 +188,9 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
     workSignature,
     description.trim(),
     instructions.trim(),
-  ].join('|');
+  ]);
   validationSignatureRef.current = signature;
-  const activeValidation = validated?.signature === signature ? validated : null;
+  const activeValidation = workChanged && validated?.signature === signature ? validated : null;
   const selectedOption = activeValidation?.result.options.find((option) => option.id === activeValidation.selectedOptionId)
     ?? activeValidation?.result.options[0]
     ?? null;
@@ -175,6 +202,7 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
     if (!appointmentDraftHydrationAllowed(hydratedAppointmentIdRef.current, sourceAppointment.id, draftDirtyRef.current)) return;
     if (initialHydration) {
       draftDirtyRef.current = false;
+      setBaseline(null);
       setLoading(true);
     }
     if (validationTimerRef.current !== null) {
@@ -185,9 +213,12 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
     setChecking(false);
     setValidated(null);
     setError('');
-    void Promise.all([getOfficeAppointment(sourceAppointment.id), listOfficeBookingPresets(true)])
+    void Promise.all([getOfficeAppointment(sourceAppointment.id, true), listOfficeBookingPresets(true)])
       .then(([canonical, presetResult]) => {
         if (!active || !appointmentDraftHydrationAllowed(hydratedAppointmentIdRef.current, sourceAppointment.id, draftDirtyRef.current)) return;
+        if (canonical.success !== true || canonical.appointmentId !== sourceAppointment.id) {
+          throw new Error('The appointment could not be verified. Reopen it and try again.');
+        }
         const activePresets = presetResult.presets.filter((preset) => preset.active !== false);
         setPresets(activePresets);
         const rawLines = normalizeCanonicalLines(canonical.appointment.workLines);
@@ -203,14 +234,25 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
         const nextLines = rawLines.length ? rawLines : fallback;
         setLines(nextLines);
         const first = rawLines[0];
-        const canonicalDescription = text(first?.customerFacingDescription) || sourceAppointment.customerFacingDescription || '';
-        const canonicalInstructions = text(first?.technicianInstructions) || sourceAppointment.technicianInstructions || '';
-        setDescription(canonicalDescription);
-        setInstructions(canonicalInstructions);
+        const canonicalDescription = text(canonical.textFields?.customerFacingDescription
+          ?? (first?.customerFacingDescription || sourceAppointment.customerFacingDescription));
+        const canonicalInstructions = text(canonical.textFields?.technicianInstructions
+          ?? (first?.technicianInstructions || sourceAppointment.technicianInstructions));
         const byId = new Map(activePresets.map((preset) => [preset.id, preset]));
-        lastAutoRef.current = isGeneratedDescription(canonicalDescription, nextLines, byId)
-          ? canonicalDescription
-          : autoDescription(nextLines, byId);
+        // Compare against the initial display value so formatting an automatic
+        // description never turns a private instruction into a customer edit.
+        const generated = autoDescription(nextLines, byId);
+        const initialDescription = generated && (!canonicalDescription || isGeneratedDescription(canonicalDescription, nextLines, byId))
+          ? generated : canonicalDescription;
+        lastAutoRef.current = generated;
+        setDescription(initialDescription);
+        setDescriptionEdited(false);
+        setInstructions(canonicalInstructions);
+        setBaseline({
+          appointmentId: sourceAppointment.id, textRevision: text(canonical.textRevision),
+          workload: workloadSignature(nextLines), description: initialDescription, instructions: canonicalInstructions,
+        });
+        textRetryRef.current = null;
         draftDirtyRef.current = false;
         hydratedAppointmentIdRef.current = sourceAppointment.id;
       })
@@ -288,6 +330,7 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
   });
 
   const validateChanges = useCallback(async (automatic = false) => {
+    if (!workChanged) return;
     if (validationTimerRef.current !== null) {
       window.clearTimeout(validationTimerRef.current);
       validationTimerRef.current = null;
@@ -329,7 +372,9 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
       if (requestEpoch !== validationEpochRef.current || validationSignatureRef.current !== validationSignature) return;
       const exactOptions = fixedAppointmentOptions(result.options, { dateKey: appointment.dateKey, start: primary.start, vanId: primary.vanId });
       if (!result.available || !result.offer || !exactOptions.length) {
-        setError(`The edited work does not fit the appointment's existing capacity${result.reason ? ` (${result.reason})` : ''}. Use Reschedule if the schedule must change.`);
+        setError(result.reason === 'support-selection-count'
+          ? 'The changed work requires additional van support. Use Reschedule or undo the work changes to save only the text.'
+          : `The edited work does not fit the appointment's existing capacity${result.reason ? ` (${result.reason})` : ''}. Use Reschedule if the schedule must change.`);
         return;
       }
       setValidated({
@@ -344,33 +389,46 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
     } finally {
       if (requestEpoch === validationEpochRef.current) setChecking(false);
     }
-  }, [appointment.customerId, appointment.dateKey, appointment.id, appointment.siteId, description, instructions, lines, primary?.start, primary?.vanId, signature, workValid]);
+  }, [appointment.customerId, appointment.dateKey, appointment.id, appointment.siteId, description, instructions, lines, primary?.start, primary?.vanId, signature, workChanged, workValid]);
 
   useEffect(() => {
-    if (loading || saving || !appointment.customerId || !appointment.siteId || !primary?.vanId || !primary.start || !workValid) return;
+    if (!workChanged || loading || saving || !appointment.customerId || !appointment.siteId || !primary?.vanId || !primary.start || !workValid) return;
     const timer = window.setTimeout(() => { void validateChanges(true); }, 350);
     validationTimerRef.current = timer;
     return () => {
       window.clearTimeout(timer);
       if (validationTimerRef.current === timer) validationTimerRef.current = null;
     };
-  }, [appointment.customerId, appointment.siteId, loading, primary?.start, primary?.vanId, saving, validateChanges, workValid]);
+  }, [appointment.customerId, appointment.siteId, loading, primary?.start, primary?.vanId, saving, validateChanges, workChanged, workValid]);
 
+  const canSave = !loading && !saving && !checking && (workChanged
+    ? Boolean(workValid && activeValidation?.result.offer && selectedOption)
+    : Boolean(textChanged && original?.textRevision));
   const saveChanges = async () => {
-    if (!activeValidation?.result.offer || !selectedOption || saving || checking) return;
+    if (!canSave || !original) return;
     setSaving(true);
     setError('');
     try {
-      await rescheduleOfficeAppointment({
-        appointmentId: appointment.id,
-        requestId: createOfficeLifecycleRequestId('details-edit-save'),
-        offerId: activeValidation.result.offer.id,
-        offerVersion: activeValidation.result.offer.version,
-        optionId: selectedOption.id,
-        reason: 'Appointment work/details updated',
-        note: 'Edited from Live Scheduling appointment details.',
-        changeKind: 'details_edited',
-      });
+      if (!workChanged) {
+        const patch = { appointmentId: appointment.id, expectedRevision: original.textRevision, ...textChanges };
+        const key = JSON.stringify(patch);
+        if (textRetryRef.current?.key !== key) {
+          textRetryRef.current = { key, requestId: createOfficeLifecycleRequestId('details-text') };
+        }
+        await updateOfficeAppointmentText({ ...patch, requestId: textRetryRef.current.requestId });
+      } else {
+        if (!activeValidation?.result.offer || !selectedOption) return;
+        await rescheduleOfficeAppointment({
+          appointmentId: appointment.id,
+          requestId: createOfficeLifecycleRequestId('details-edit-save'),
+          offerId: activeValidation.result.offer.id,
+          offerVersion: activeValidation.result.offer.version,
+          optionId: selectedOption.id,
+          reason: 'Appointment work/details updated',
+          note: 'Edited from Live Scheduling appointment details.',
+          changeKind: 'details_edited',
+        });
+      }
       await onSaved();
     } catch (cause) {
       validationEpochRef.current += 1;
@@ -385,7 +443,7 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
     <header><strong>Edit appointment</strong><span>Work details may change; date, start time and primary Van stay fixed.</span></header>
     <div style={{ padding: 11, display: 'grid', gap: 10 }}>
       {loading ? <div className={styles.descriptionPreview}><span>LOADING</span><strong>Loading canonical appointment…</strong></div> : null}
-      {!loading ? <>
+      {!loading && original ? <>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 6 }}>
           {presets.map((preset) => {
             const selected = lines.find((line) => line.presetId === preset.id);
@@ -412,10 +470,16 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
         })}
 
         <div className={styles.formGrid}>
-          <label className={styles.wide}><span>Customer-facing work description</span><textarea rows={3} disabled={saving} value={description} onChange={(event) => { setDescription(event.target.value); resetValidation(); }} /></label>
+          <label className={styles.wide}><span>Customer-facing work description</span><textarea rows={3} disabled={saving} value={description} onChange={(event) => { setDescriptionEdited(true); setDescription(event.target.value); resetValidation(); }} /></label>
           <label className={styles.wide}><span>Technician instructions</span><textarea rows={3} disabled={saving} value={instructions} onChange={(event) => { setInstructions(event.target.value); resetValidation(); }} /></label>
         </div>
 
+        {!workChanged && textChanged && !error ? <div className={styles.descriptionPreview}>
+          <span>{original.textRevision ? 'TEXT ONLY' : 'ATTENTION'}</span>
+          <strong>{original.textRevision
+            ? 'The reserved spots, van assignments and any approved overtime will stay unchanged.'
+            : 'The appointment version is unavailable. Reopen the appointment before saving.'}</strong>
+        </div> : null}
         {checking ? <div className={styles.descriptionPreview}><span>CHECKING LIVE CAPACITY</span><strong>Booking Authority is validating this draft in the background. You can keep editing.</strong></div> : null}
         {activeValidation?.result.offer && selectedOption ? <div className={styles.descriptionPreview} style={{ display: 'grid', gap: 8 }}>
           <span>{optionSupportAssignment(selectedOption) ? 'BOOKING AUTHORITY APPROVED · VAN SUPPORT REQUIRED' : 'BOOKING AUTHORITY APPROVED'}</span>
@@ -473,15 +537,15 @@ export function LiveAppointmentEditPanel({ appointment, onBack, onSaved }: Props
             })}
           </div>
         </div> : null}
-        {error ? <div className={styles.descriptionPreview}><span>ATTENTION</span><strong>{error}</strong></div> : null}
       </> : null}
+      {error ? <div className={styles.descriptionPreview}><span>ATTENTION</span><strong>{error}</strong></div> : null}
     </div>
     <footer className={styles.drawerFooter}>
       <div><span>Schedule remains</span><strong>{appointment.dateKey} · {primary?.start || '—'} · {primary?.vanId?.replace('VAN-', 'Van ') || '—'}</strong></div>
       <div>
         <button type="button" className={styles.secondary} disabled={saving} onClick={onBack}>Back</button>
-        <button type="button" className={styles.secondary} disabled={saving || checking || loading || !workValid} onClick={() => void validateChanges(false)}>{checking ? 'Checking…' : 'Recheck now'}</button>
-        <button type="button" className={styles.primary} disabled={saving || checking || !activeValidation?.result.offer || !selectedOption} onClick={() => void saveChanges()}>{saving ? 'Saving…' : 'Save changes'}</button>
+        {workChanged ? <button type="button" className={styles.secondary} disabled={saving || checking || loading || !workValid} onClick={() => void validateChanges(false)}>{checking ? 'Checking…' : 'Recheck now'}</button> : null}
+        <button type="button" className={styles.primary} disabled={!canSave} onClick={() => void saveChanges()}>{saving ? 'Saving…' : 'Save changes'}</button>
       </div>
     </footer>
   </section>;

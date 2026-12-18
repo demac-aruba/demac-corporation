@@ -68,6 +68,7 @@ const OFFICE_BOOKING_ACTIONS = Object.freeze({
   CREATE_TEMPORARY_HOLD: "create_temporary_hold",
   CONFIRM_TEMPORARY_HOLD: "confirm_temporary_hold",
   GET_APPOINTMENT: "get_appointment",
+  UPDATE_APPOINTMENT_TEXT: "update_appointment_text",
   CANCEL_APPOINTMENT: "cancel_appointment",
   RESCHEDULE_APPOINTMENT: "reschedule_appointment",
   MOVE_APPOINTMENT: "move_appointment",
@@ -574,6 +575,8 @@ function createOfficeBookingApi({
     const action = cleanText(request.body?.action, 120);
     const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(action);
     const requireProfile = isBlockAction || action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS
+      || action === OFFICE_BOOKING_ACTIONS.UPDATE_APPOINTMENT_TEXT
+      || (action === OFFICE_BOOKING_ACTIONS.GET_APPOINTMENT && request.body?.data?.includeText === true)
       || action === OFFICE_BOOKING_ACTIONS.GET_CHANGE_RECIPIENTS || action === OFFICE_BOOKING_ACTIONS.SEND_CHANGE_NOTIFICATION
       || (action === OFFICE_BOOKING_ACTIONS.MOVE_APPOINTMENT && request.body?.data?.expectedSource?.status === 'temporary_hold');
     const role = isBlockAction ? internalBlockRole(profile.role) : requireOfficeRole(requireProfile ? profile.role : profile.role || decoded.role);
@@ -1325,7 +1328,16 @@ function createOfficeBookingApi({
     }
     if (action === OFFICE_BOOKING_ACTIONS.GET_APPOINTMENT) {
       const appointment = await authority.getAppointment(data.appointmentId);
-      return { success: true, appointmentId: appointment.appointmentId || appointment.id, appointment };
+      const appointmentId = appointment.appointmentId || appointment.id;
+      const text = data.includeText === true
+        ? await require('./bookingChangeText').readAppointmentText(db, appointment, data.appointmentId) : {};
+      return { success: true, appointmentId, appointment, ...text };
+    }
+    if (action === OFFICE_BOOKING_ACTIONS.UPDATE_APPOINTMENT_TEXT) {
+      requireOfficeRole(identity?.role);
+      return require('./bookingChangeText').updateAppointmentText({
+        db, data, actor, requestId: officeRequestId(data.requestId), requireOfficeRole,
+      });
     }
     if (action === OFFICE_BOOKING_ACTIONS.CANCEL_APPOINTMENT) {
       officeRequestId(data.requestId);

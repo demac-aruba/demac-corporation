@@ -244,7 +244,7 @@ jobs:
           node --test functions/bookingAdhocSupport.test.js
           node --test functions/bookingOperationalMove.test.js
           node --test functions/bookingOperationalSwap.test.js
-          node --test functions/bookingChangeNotification.test.js functions/bookingChangeRecipients.test.js
+          node --test functions/bookingChangeNotification.test.js functions/bookingChangeRecipients.test.js functions/bookingChangeText.test.js
           node --test functions/bookingRegularHistoricalCapacity.test.js
           node --test functions/bookingCapacityAvailability.test.js
           node --test functions/bookingAuthorityAppointmentLifecycle.test.js
