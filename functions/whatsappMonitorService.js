@@ -2,7 +2,7 @@
 
 const C = require('./whatsappMonitorCore');
 const { role } = require('./performanceTelemetryService');
-const { confirmationEligible, customerVisibleChanges, selectedRecipients } = require('./appointmentNotificationService');
+const { automaticConfirmationPlan, selectedRecipients } = require('./appointmentNotificationService');
 const { normalizeWhatsAppPhone } = require('./whatsappTransactionalService');
 const { sameDayScheduleChangeRequired, isAdhocSupportOrder, supportPrimaryOrder } = require('./technicianScheduleChangeService');
 const { canonicalizeVanCatalog, resolveCanonicalVanId } = require('./bookingVanIdentity');
@@ -41,7 +41,7 @@ function createMessagingMonitor({ db, verifyIdToken, timestamp = ms => new Date(
     if (!control.enabled || !after || sourceAtMs < control.startedAtMs || !Number.isFinite(sourceAtMs)) return { observed: false };
     const date = C.localDate(sourceAtMs);
     const clock = new Date(sourceAtMs - 4*3600000).toISOString().slice(11,16);
-    const customer = confirmationEligible(after) && (!before || !confirmationEligible(before) || customerVisibleChanges(before,after).length > 0);
+    const customer = automaticConfirmationPlan(before, after);
     const technician = sameDayScheduleChangeRequired(before,after,{ date, time: clock });
     if (!customer && !technician) return { observed: false };
     const targets = [];

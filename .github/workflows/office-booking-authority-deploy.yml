@@ -61,6 +61,9 @@ on:
       - 'functions/bookingAdhocSupport.test.js'
       - 'functions/bookingOperationalMove.js'
       - 'functions/bookingOperationalMove.test.js'
+      - 'functions/bookingOperationalPlacement.js'
+      - 'functions/bookingOperationalSwap.test.js'
+      - 'functions/bookingChange*'
       - 'functions/bookingRegularHistoricalCapacity.js'
       - 'functions/bookingRegularHistoricalCapacity.test.js'
       - 'functions/bookingAuthorityCore.js'
@@ -146,6 +149,9 @@ on:
       - 'functions/bookingAdhocSupport.test.js'
       - 'functions/bookingOperationalMove.js'
       - 'functions/bookingOperationalMove.test.js'
+      - 'functions/bookingOperationalPlacement.js'
+      - 'functions/bookingOperationalSwap.test.js'
+      - 'functions/bookingChange*'
       - 'functions/bookingRegularHistoricalCapacity.js'
       - 'functions/bookingRegularHistoricalCapacity.test.js'
       - 'functions/bookingAuthorityCore.js'
@@ -215,6 +221,7 @@ jobs:
           node --check functions/customerContactDirectory.js
           node --check functions/bookingAdhocSupport.js
           node --check functions/bookingOperationalMove.js
+          node --check functions/bookingOperationalPlacement.js
           node --check functions/bookingRegularHistoricalCapacity.js
           node --check functions/bookingAuthorityCore.js
           node --check functions/bookingAuthorityFirestore.js
@@ -236,6 +243,8 @@ jobs:
           node --test functions/bookingAuthorityWorkOrders.test.js
           node --test functions/bookingAdhocSupport.test.js
           node --test functions/bookingOperationalMove.test.js
+          node --test functions/bookingOperationalSwap.test.js
+          node --test functions/bookingChangeNotification.test.js functions/bookingChangeRecipients.test.js
           node --test functions/bookingRegularHistoricalCapacity.test.js
           node --test functions/bookingCapacityAvailability.test.js
           node --test functions/bookingAuthorityAppointmentLifecycle.test.js

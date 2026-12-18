@@ -45,6 +45,8 @@ export type BrowserAppointmentRecord = {
   totalQuantity: number;
   scheduledDurationMinutes?: number;
   scheduledSlotCount?: number;
+  /** The live work order requires a separate workflow for swaps or hold moves. */
+  requiresCoordinatedMove?: boolean;
   durationMinutesPerUnit?: number;
   workLines?: BookingWorkLine[];
   bookingRestriction?: BookingRestriction;

@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const {
+  automaticConfirmationPlan,
   createAppointmentNotificationService,
   nextOpenBusinessDate,
   notificationQueueIds,
@@ -10,6 +11,69 @@ const {
 } = require("./appointmentNotificationService");
 const { ReferenceDb } = require('./test-support/referenceDb.cjs');
 const { bookingLocationLabel, bookingMessageAddress, bookingMessageAddressLines } = require('./bookingLocationDisplay');
+
+test('Office moves, exchanges and date changes never promise an automatic customer message', () => {
+  const original = { status: 'Confirmada', date: '2026-12-19', time: '08:30', vanId: 'VAN-3',
+    notificationRecipients: [{ sendConfirmation: true, sendReminder: true }] };
+  assert.equal(automaticConfirmationPlan(null, original).reason, 'appointment-created');
+  for (const change of [
+    { time: '10:30', lastOfficeScheduleChangeId: 'first' },
+    { time: '09:30', vanId: 'VAN-4', lastOfficeScheduleChangeId: 'second' },
+    { date: '2026-12-21', problem: 'Updated service', lastOfficeScheduleChangeId: 'third' },
+    { vanId: 'VAN-2', problem: 'Rebuilt service', lastOfficeScheduleChangeId: 'fourth' },
+    { time: '10:30', lastOperationalMoveRequestId: 'previous-version' },
+    { date: '2026-12-21', bookingOfferId: 'previous-version' },
+  ]) {
+    const after = { ...original, ...change };
+    assert.equal(automaticConfirmationPlan(original, after), null);
+    assert.equal(automaticConfirmationPlan(after, { ...after, confirmationNotifications: { queueIds: ['q'] } }), null);
+    assert.deepEqual(automaticConfirmationPlan(after, { ...after, address: 'Other location' }),
+      { reason: 'appointment-updated', changedFields: ['address'] });
+    assert.equal(reminderEligible(after), true);
+  }
+  const hold = { ...original, status: 'Reserva temporal', whatsappNotificationsEnabled: false };
+  const moved = { ...hold, time: '11:30', lastOfficeScheduleChangeId: 'move-hold' };
+  assert.equal(automaticConfirmationPlan(hold, moved), null);
+  assert.equal(reminderEligible(moved), false);
+  const confirmed = { ...moved, status: 'Confirmada', whatsappNotificationsEnabled: true };
+  assert.equal(automaticConfirmationPlan(moved, confirmed).reason, 'appointment-confirmed');
+});
+
+test('the actual Work Order trigger keeps team updates separate from opt-in customer changes', async () => {
+  const { compileFunction } = require('node:vm');
+  const filename = require.resolve('./appointmentNotifications');
+  const db = new ReferenceDb({ 'clients/demo': { name: 'Synthetic contact' } });
+  const team = [];
+  const mocks = {
+    'firebase-admin/firestore': { getFirestore: () => db },
+    'firebase-functions/v2/firestore': { onDocumentWritten: (_options, handler) => handler },
+    'firebase-functions/v2/scheduler': { onSchedule: (_options, handler) => handler },
+    './technicianScheduleChangeService': {
+      sameDayScheduleChangeRequired: () => true,
+      isAdhocSupportOrder: () => false,
+      createTechnicianScheduleChangeService: () => ({
+        async queueSameDayChange({ eventId }) { team.push(eventId); return { queued: true }; },
+      }),
+    },
+  };
+  const trigger = {};
+  compileFunction(require('node:fs').readFileSync(filename, 'utf8'), ['require', 'exports'], { filename })(
+    name => mocks[name] || require(name), trigger);
+  const snapshot = value => ({ exists: Boolean(value), id: 'demo-order', data: () => value, updateTime: { toMillis: () => 12345 } });
+  const run = (id, before, after) => trigger.queueAppointmentConfirmation({ id, data: { before: snapshot(before), after: snapshot(after) } });
+  const original = { clientId: 'demo', status: 'Confirmada', date: '2026-12-19', time: '08:30',
+    notificationRecipients: [{ id: 'contact', sendConfirmation: true, whatsapp: '+2975600000' }] };
+  const changed = { ...original, time: '10:30', lastOfficeScheduleChangeId: 'move-test' };
+  await run('move', original, changed);
+  await run('move', original, changed);
+  assert.deepEqual(team, ['move', 'move']);
+  assert.equal([...db.records.keys()].some(key => key.startsWith('whatsappOutboundQueue/')), false);
+  await run('created', null, original);
+  const queue = [...db.records.entries()].filter(([key]) => key.startsWith('whatsappOutboundQueue/'));
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0][1].appointmentTime, original.time);
+  assert.equal(queue[0][1].appointmentDate, original.date);
+});
 
 const dwellingSnapshot = {
   propertyId: 'synthetic-property', dwellingId: 'synthetic-unit-4',

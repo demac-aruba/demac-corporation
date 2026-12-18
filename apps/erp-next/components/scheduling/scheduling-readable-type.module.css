@@ -57,9 +57,22 @@
 
 /* The consent warning must be readable independently of the dense agenda. */
 .readable [data-overtime-confirmation] p,
-.readable [data-overtime-confirmation] button {
+.readable [data-overtime-confirmation] button,
+.readable :is([data-swap-confirmation], [data-hold-move]) :where(p, button) {
   font-size: 13px !important;
   line-height: 1.5;
+}
+
+.readable :is([data-swap-confirmation], [data-hold-move]) span {
+  font-size: 11px !important;
+}
+
+.readable :is([data-swap-confirmation], [data-hold-move]) strong {
+  font-size: 14px !important;
+}
+
+.readable :is([data-swap-confirmation], [data-hold-move]) small {
+  font-size: 12px !important;
 }
 
 @media (max-width: 900px) {

@@ -503,3 +503,37 @@ test("internal block actions require a provisioned active scheduling principal",
     }
   }
 });
+
+test('swaps and hold moves require a current active Office profile and never trust the posted actor', async () => {
+  for (const action of ['swap_appointments', 'move_appointment']) {
+    const body = { action, data: {
+      actor: { id: 'forged' }, requestId: 'schedule-office-123', expectedSource: { status: 'temporary_hold' },
+      confirmed: true, first: { appointmentId: 'A' }, second: { appointmentId: 'B' },
+    } };
+    for (const [profile, status] of [
+      [null, 403], [{ active: true }, 403], [{ role: 'office', active: false }, 403],
+      [{ role: 'technician', active: true }, 403], [{ role: 'office_operator', active: true }, 200],
+    ]) {
+      const calls = [];
+      const capture = async input => { calls.push(input); return { success: true }; };
+      const db = createDb();
+      const collection = db.collection;
+      db.collection = name => name === 'users'
+        ? { doc: () => ({ get: async () => snapshot(profile, Boolean(profile)) }) }
+        : collection(name);
+      const api = createOfficeBookingApi({
+        db, verifyIdToken: async () => ({ uid: 'current-user', role: 'owner' }),
+        bookingAuthority: createAuthority(), schedulingProvider: {},
+        operationalMoveAuthority: { swapAppointments: capture, moveAppointment: capture },
+      });
+      assert.equal((await api.handle(request(body))).status, status);
+      assert.equal(calls.length, status === 200 ? 1 : 0);
+      if (status === 200) {
+        assert.equal(calls[0].actor.id, 'current-user');
+        assert.equal(calls[0].actor.source, 'office-scheduling');
+        if (action === 'swap_appointments') assert.deepEqual(calls[0].second, body.data.second);
+        else assert.deepEqual(calls[0].expectedSource, body.data.expectedSource);
+      }
+    }
+  }
+});

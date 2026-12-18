@@ -1,5 +1,5 @@
 const { UNCERTAIN_DELIVERY, reconnectDispatchRef, dispatchEnabled, suppressionReason,
-  discardedByDispatch, discardClaim } = require('./whatsappReconnectDispatch');
+  appointmentSuppression, discardedByDispatch, discardClaim } = require('./whatsappReconnectDispatch');
 const { currentBundlePart, bundleAcknowledgement, bundleFailure, dependencyReady } = require('./whatsappReferenceBundle');
 const crypto = require("node:crypto");
 const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestore");
@@ -584,6 +584,12 @@ async function authorizeOutboundSend({ bridgeId, queueId, claimToken, dispatchGe
       || row.claimedBy !== bridgeId || row.dispatchProtocol !== 1 || row.dispatchGeneration !== dispatchGeneration
       || row.sendAuthorizedClaimToken || timestampMillis(row.leaseUntil) <= Date.now()
       || suppressionReason(snap, policy)) return false;
+    const cause = await appointmentSuppression(tx, db, row);
+    if (cause) {
+      const lockRef = outboundLockRef(row);
+      discardClaim(tx, snap, lockRef, await tx.get(lockRef), cause, FieldValue.serverTimestamp());
+      return false;
+    }
     // Non-repeatable permit: a lost success response sacrifices the one send
     // rather than risking a second provider submission after a crash.
     tx.set(ref, { sendAuthorizedClaimToken: claimToken, sendAuthorizedAt: FieldValue.serverTimestamp() }, { merge: true });
@@ -637,14 +643,14 @@ async function claimOutboundCommand(bridgeId, dispatchProtocol) {
         if (current.provider !== "wacli") return null;
         if (!["queued", "processing"].includes(current.status || "queued")) return null;
         const dispatchRef = outboundLockRef(current);
-        const cause = suppressionReason(currentSnapshot, currentPolicy);
+        const suppressedByControl = suppressionReason(currentSnapshot, currentPolicy);
+        if (!suppressedByControl && current.status === "processing" && timestampMillis(current.leaseUntil) > Date.now()) return null;
+        const cause = suppressedByControl || await appointmentSuppression(transaction, db, current);
         if (cause) {
           const lock = await transaction.get(dispatchRef);
           discardClaim(transaction, currentSnapshot, dispatchRef, lock, cause, FieldValue.serverTimestamp());
           return discarded;
         }
-        if (current.status === "processing" && timestampMillis(current.leaseUntil) > Date.now()) return null;
-
         if (Date.parse(current.retryAfterIso || '') > Date.now()) return null;
         if (!await dependencyReady({ transaction, db, record: current })) return null;
         const to = String(current.to || current.phone || current.recipient || "").trim();

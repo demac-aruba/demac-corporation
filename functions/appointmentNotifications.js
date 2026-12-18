@@ -3,12 +3,10 @@ const logger = require("firebase-functions/logger");
 const { onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const {
-  CUSTOMER_VISIBLE_FIELDS,
   REMINDER_SEARCH_DAYS,
   TIME_ZONE,
-  confirmationEligible,
+  automaticConfirmationPlan,
   createAppointmentNotificationService,
-  customerVisibleChanges,
   dateKeyInTimeZone,
   reminderEligible,
 } = require("./appointmentNotificationService");
@@ -80,19 +78,14 @@ exports.queueAppointmentConfirmation = onDocumentWritten(
       }
     }
 
-    const changedFields = created ? [...CUSTOMER_VISIBLE_FIELDS] : customerVisibleChanges(before, order);
-    const becameConfirmed = !confirmationEligible(before) && confirmationEligible(order);
-    if (!confirmationEligible(order)) return;
-    if (!created && !becameConfirmed && changedFields.length === 0) return;
-
-    const reason = created ? "appointment-created" : becameConfirmed ? "appointment-confirmed" : "appointment-updated";
+    const plan = automaticConfirmationPlan(before, order);
+    if (!plan) return;
     try {
       const result = await notificationService.queueConfirmationForOrder({
         order,
         eventId: event.id,
         sourceVersionMs,
-        reason,
-        changedFields,
+        ...plan,
       });
       if (!result.queued) {
         logger.info("Appointment confirmation was not queued.", {

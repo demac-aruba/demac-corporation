@@ -170,12 +170,35 @@ export type OfficeAppointmentCommunication = {
 
 export type OfficeLifecycleChangeKind = 'customer_reschedule' | 'operational_move' | 'details_edited';
 
+/** An appointment-specific change receipt, not an instruction to send. */
+export type OfficeScheduleChange = { appointmentId: string; changeId: string };
+
+export type OfficeChangeRecipients = OfficeScheduleChange & {
+  success: true;
+  customerName: string;
+  date: string;
+  time: string;
+  previousDate: string;
+  previousTime: string;
+  status: 'confirmed' | 'temporary_hold';
+  queuedCount: number;
+  recipients: Array<{
+    recipientKey: string;
+    name: string;
+    role: string;
+    phone: string;
+    originalConfirmation: boolean;
+    message: string;
+  }>;
+};
+
 export type OfficeLifecycleResult = {
   success: true;
   replayed?: boolean;
   appointmentId: string;
   changeKind?: OfficeLifecycleChangeKind;
   customerNotificationRecommended?: boolean;
+  scheduleChanges?: OfficeScheduleChange[];
   appointment: Record<string, unknown>;
   workOrderIds?: string[];
 };
@@ -687,6 +710,36 @@ export function sendOfficeAppointmentCommunication(input: {
   );
 }
 
+export async function getOfficeChangeRecipients(change: OfficeScheduleChange, uid: string, signal: AbortSignal) {
+  const { appointmentId, changeId } = change;
+  const result = await callOfficeBookingAuthority<OfficeChangeRecipients>(
+    'get_change_recipients', { appointmentId, changeId }, 12_000, signal, uid,
+  );
+  if (!result.success || result.appointmentId !== appointmentId || result.changeId !== changeId
+    || !['confirmed', 'temporary_hold'].includes(result.status) || !Array.isArray(result.recipients)
+    || !Number.isSafeInteger(result.queuedCount) || result.queuedCount < 0
+    || (result.date === result.previousDate && result.time === result.previousTime)
+    || result.recipients.some(r => !r.recipientKey || !r.message || !r.phone)
+    || new Set(result.recipients.map(r => r.recipientKey)).size !== result.recipients.length) {
+    throw new Error('No se pudieron verificar los contactos para este cambio.');
+  }
+  return result;
+}
+
+export async function sendOfficeChangeNotification(
+  change: OfficeScheduleChange, recipientKeys: string[], requestId: string, uid: string,
+) {
+  const { appointmentId, changeId } = change;
+  const result = await callOfficeBookingAuthority<OfficeScheduleChange & {
+    success: true; queuedCount: number; replayed: boolean;
+  }>('send_change_notification', {
+    appointmentId, changeId, recipientKeys, requestId, confirmed: true,
+  }, 15_000, undefined, uid);
+  if (!result.success || result.appointmentId !== appointmentId || result.changeId !== changeId
+    || result.queuedCount !== recipientKeys.length) throw new Error('No se pudo verificar la solicitud de WhatsApp.');
+  return result;
+}
+
 export async function checkOfficeRescheduleAvailability(input: {
   appointmentId: string;
   requestId: string;
@@ -746,6 +799,16 @@ export type OfficeMoveOvertimeProposal = {
   confirmationToken: string;
 };
 
+export type OfficeMoveSource = {
+  appointmentId: string;
+  vanId: string;
+  time: string;
+  status: 'confirmed' | 'temporary_hold';
+  durationMinutes: number;
+  slots: number;
+  updatedAt?: string;
+};
+
 export type OfficeMoveInput = {
   appointmentId: string;
   requestId: string;
@@ -753,6 +816,7 @@ export type OfficeMoveInput = {
   requestedTime: string;
   requiredVanId: string;
   reason: string;
+  expectedSource?: OfficeMoveSource;
   note?: string;
   overtimeConsent?: { accepted: true; confirmationToken: string };
 };
@@ -763,6 +827,22 @@ export async function prepareOfficeAppointmentMove(input: OfficeMoveInput) {
 
 export async function moveOfficeAppointment(input: OfficeMoveInput) {
   return callOfficeBookingAuthority<OfficeLifecycleResult>('move_appointment', input, 12_000);
+}
+
+export async function swapOfficeAppointments(input: {
+  requestId: string;
+  requestedDate: string;
+  first: OfficeMoveSource;
+  second: OfficeMoveSource;
+  confirmed: true;
+}) {
+  return callOfficeBookingAuthority<{
+    success: true;
+    replayed: boolean;
+    appointmentIds: string[];
+    customerNotificationRecommended: boolean;
+    scheduleChanges?: OfficeScheduleChange[];
+  }>('swap_appointments', input, 12_000);
 }
 
 export async function addOfficeAdhocSupport(input: {

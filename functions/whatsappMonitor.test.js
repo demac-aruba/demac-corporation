@@ -3,6 +3,32 @@ const test=require('node:test');const assert=require('node:assert/strict');const
 const C=require('./whatsappMonitorCore');const {createMonitorCloud}=require('./whatsappMonitorCloud');const {boundedReader}=require('./whatsappMonitorService');const {packageMonitor}=require('./whatsappMonitorPackage.cjs');const {alertPlan}=require('./whatsappMonitorAlertPlan.cjs');
 const at=Date.parse('2026-10-19T12:06:00Z');const base={at,transport:{available:true,lastSuccessAtMs:at-10000}};
 const record=(patch={})=>({id:'test-message',notificationType:'appointment-confirmation',status:'queued',createdAt:new Date(at-360000),...patch});
+test('an optional schedule change creates no missing client expectation while the team is still monitored', async () => {
+  const { ReferenceDb } = require('./test-support/referenceDb.cjs');
+  const { createMessagingMonitor } = require('./whatsappMonitorService');
+  const db = new ReferenceDb({
+    [C.PATHS.control]: { enabled: true, startedAtMs: at - 1000 },
+    'clients/demo': { name: 'Synthetic client' },
+    'vans/VAN-3': { active: true, whatsappScheduleGroupJid: '120000000000000003@g.us' },
+  });
+  db.doc = path => db.collection(path.slice(0, path.lastIndexOf('/'))).doc(path.split('/').at(-1));
+  const monitor = createMessagingMonitor({ db, enabled: true, now: () => at });
+  const before = { appointmentId: 'demo-appointment', clientId: 'demo', vanId: 'VAN-3',
+    status: 'Confirmada', date: '2026-10-20', time: '08:30',
+    notificationRecipients: [{ id: 'contact', sendConfirmation: true, whatsapp: '+2975600000' }] };
+  const moved = { ...before, time: '10:30', lastOfficeScheduleChangeId: 'demo' };
+  const id = 'test-order';
+  const path = C.PATHS.expectations + '/' + C.hash(id);
+  assert.equal((await monitor.observeOrder({ id, before, after: moved, sourceAtMs: at })).observed, false);
+  assert.equal(db.records.has(path), false);
+  const today = { ...moved, date: C.localDate(at) };
+  await monitor.observeOrder({ id, before, after: today, sourceAtMs: at + 1 });
+  assert.deepEqual(db.records.get(path).targets.map(item => item.flow), ['technicians']);
+  await monitor.observeOrder({ id, before: today, after: { ...today, problem: 'New service' }, sourceAtMs: at + 2 });
+  assert.deepEqual(db.records.get(path).targets.map(item => item.flow), ['clients']);
+  const optional = record({ notificationType: 'appointment-schedule-change', status: 'failed' });
+  assert.equal(C.evaluate({ ...base, queue: [optional] }).incidents[0].flow, 'clients');
+});
 test('healthy needs fresh positive transport evidence; errors, absence and clock skew stay visible',()=>{
   assert.equal(C.evaluate(base).status,'healthy');
   for(const transport of [{},{available:true,lastSuccessAtMs:at-600000},{available:true,lastSuccessAtMs:at+120000},{available:true,lastSuccessAtMs:at-10000,lastErrorAtMs:at}])assert.notEqual(C.evaluate({...base,transport}).status,'healthy');

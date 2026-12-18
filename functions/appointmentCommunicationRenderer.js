@@ -210,3 +210,44 @@ module.exports.normalizePreferredLanguage = normalizePreferredLanguage;
 module.exports.papiamentoUnknownFixedWords = papiamentoUnknownFixedWords;
 module.exports.renderAppointmentText = renderAppointmentText;
 module.exports.templateLanguageForRecipient = templateLanguageForRecipient;
+
+// Schedule changes have no service, free-text notes, property, crew or
+// counterpart fields. The same localized text is previewed and queued.
+function renderScheduleChangeText({ name, languageCode, date, time, previousDate, previousTime, status, now }) {
+  const language = SUPPORTED_LANGUAGES.has(languageCode) ? languageCode : 'en';
+  const pending = status === 'temporary_hold';
+  const copy = {
+    es: [
+      pending ? 'Tu reserva con DEMAC cambió de horario y sigue pendiente de confirmación.'
+        : 'Te confirmamos el nuevo horario de tu cita con DEMAC.',
+      'Horario anterior', pending ? 'Nuevo horario provisional' : 'Nuevo horario',
+      'Si necesitas hacer algún cambio, responde a este mensaje.',
+    ],
+    en: [
+      pending ? 'Your reservation with DEMAC has been rescheduled and is still awaiting confirmation.'
+        : 'We confirm the new time for your appointment with DEMAC.',
+      'Previously', pending ? 'New provisional time' : 'New appointment',
+      'If you need to make a change, please reply to this message.',
+    ],
+    nl: [
+      pending ? 'Uw reservering bij DEMAC is verplaatst en moet nog worden bevestigd.'
+        : 'Hierbij bevestigen we het nieuwe tijdstip van uw afspraak met DEMAC.',
+      'Voorheen', pending ? 'Nieuw voorlopig tijdstip' : 'Nieuwe afspraak',
+      'Als u iets wilt wijzigen, kunt u op dit bericht reageren.',
+    ],
+    pap: [
+      pending ? 'E ora di bo cita cu DEMAC a cambia. E cita ta pendiente di confirmacion.'
+        : 'Nos ta confirma e ora nobo di bo cita cu DEMAC.',
+      'Ora anterior', pending ? 'Ora provisional' : 'Ora nobo',
+      'Si bo mester haci algun cambio, contesta e mensahe aki.',
+    ],
+  }[language];
+  const format = (day, start) => formatAppointmentDate(day, language) + ' · ' + formatAppointmentTime(start, language);
+  return [
+    greetingForLanguage(language, name, now), '', copy[0], '',
+    copy[1] + ': ' + format(previousDate, previousTime),
+    '*' + copy[2] + ': ' + format(date, time) + '*', '', copy[3],
+  ].join('\n');
+}
+
+module.exports.renderScheduleChangeText = renderScheduleChangeText;
