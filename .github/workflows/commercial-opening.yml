@@ -1,0 +1,46 @@
+name: DEMAC commercial opening
+on:
+  push:
+    branches: [release/commercial-live-664]
+permissions:
+  contents: read
+concurrency:
+  group: demac-commercial-workspace-production
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/commercial-live-664'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE: 6dbc4e0948f4a3777f78328cf53a9031d11a8536
+      MODE: enable
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin the reviewed source and prepare tracked files before authentication
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 6dbc4e0948f4a3777f78328cf53a9031d11a8536
+          test "$(git rev-parse HEAD^^{tree})" = 24c681113969c648328f021328c8c645b345b267
+          test "$(git rev-parse HEAD:functions)" = ba6f50e0e7713d2de20d893e0209559ca28a9e3c
+          test "$(git rev-parse HEAD:apps/erp-next)" = 493659013865ac500d2709ea641affdeb224154d
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = $'.github/workflows/commercial-opening.yml\nscripts/commercial-opening.py'
+          mkdir "$RUNNER_TEMP/source"
+          git archive --format=tar HEAD:functions | tar -xf - -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          test -s package-lock.json
+          test -s commercialWorkspaceFunction.js
+          test -z "$(find . \( -type l -o -name '.env*' -o -name 'gha-creds-*.json' -o -name '*.pem' \) -print -quit)"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Activate and verify live office, inventory and document service
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/commercial-opening.py
