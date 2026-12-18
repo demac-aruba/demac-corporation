@@ -12,6 +12,7 @@ import {
   type OfficeAvailabilityResult,
   type OfficeBookingOption,
   type OfficeBookingWorkLine,
+  type OfficeScheduleChange,
 } from '../../lib/office-booking-authority';
 import {
   createPartialOutcomeRequestId,
@@ -72,7 +73,7 @@ type RemainingProps = {
 type RescheduleProps = {
   appointment: BrowserAppointmentRecord;
   onClose: () => void;
-  onRescheduled: () => Promise<void> | void;
+  onRescheduled: (changes?: OfficeScheduleChange[]) => Promise<void> | void;
 };
 
 type VanJob = {
@@ -721,7 +722,7 @@ export function AppointmentRescheduleSchedulePicker({ appointment, onClose, onRe
     }}
     confirmSelection={async (availability, option, routeWarningAcknowledged) => {
       if (!availability.offer) throw new Error('Booking Authority did not return a valid reschedule offer.');
-      await rescheduleOfficeAppointment({
+      const result = await rescheduleOfficeAppointment({
         appointmentId: appointment.id,
         requestId: createOfficeLifecycleRequestId('visual-reschedule'),
         offerId: availability.offer.id,
@@ -732,7 +733,7 @@ export function AppointmentRescheduleSchedulePicker({ appointment, onClose, onRe
         note,
         changeKind: 'customer_reschedule',
       });
-      await onRescheduled();
+      await onRescheduled(result?.scheduleChanges);
     }}
     onClose={onClose}
   />;

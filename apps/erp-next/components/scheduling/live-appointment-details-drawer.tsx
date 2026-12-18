@@ -18,6 +18,7 @@ import {
   confirmOfficeTemporaryHold,
   createOfficeLifecycleRequestId,
   getOfficeAppointment,
+  type OfficeScheduleChange,
 } from '../../lib/office-booking-authority';
 import { AppointmentCommunicationPanel } from './appointment-communication-panel';
 import { LiveAppointmentEditPanel } from './live-appointment-edit-panel';
@@ -34,7 +35,7 @@ type Props = {
   canManage: boolean;
   currentUserId: string;
   onClose: () => void;
-  onChanged: () => Promise<void> | void;
+  onChanged: (changes?: OfficeScheduleChange[]) => Promise<void> | void;
 };
 
 type PartialOutcomeSummary = {
@@ -307,7 +308,7 @@ export function LiveAppointmentDetailsDrawer({ appointment, project, canManage, 
         {mode === 'reschedule' ? <AppointmentRescheduleSchedulePicker
           appointment={appointment}
           onClose={() => begin('details')}
-          onRescheduled={async () => { await onChanged(); close(); }}
+          onRescheduled={async changes => { await onChanged(changes); close(); }}
         /> : null}
 
         {mode === 'cancel' ? <section className={styles.formSection}>

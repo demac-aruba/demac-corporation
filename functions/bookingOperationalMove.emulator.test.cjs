@@ -169,17 +169,17 @@ const office = (action, data, token = 'demo-office') => facade.handle({
   method: 'POST', headers: { authorization: token ? 'Bearer ' + token : '' }, body: { action, data },
 });
 
-async function bookSwapPair() {
+async function bookSwapPair(secondCustomer = {}) {
   const { addDays } = require('./bookingSchedulingPrimitives');
   const tomorrow = addDays(date, 1);
   const requestedDate = new Date(tomorrow + 'T12:00Z').getUTCDay() ? tomorrow : addDays(date, 2);
   const booking = createBookingAuthority({ db, availabilityProvider: createSchedulingProvider({ db }) });
-  async function book(vanId, time, status) {
+  async function book(vanId, time, status, { customerId = 'DEMO-CUSTOMER', propertyId = 'DEMO-PROPERTY' } = {}) {
     const actor = { id: 'demo-office', source: 'office-scheduling' };
     const context = { channel: 'office', requiredPrimaryVanId: vanId };
     const result = await booking.checkAvailability({
       request: {
-        customerId: 'DEMO-CUSTOMER', propertyId: 'DEMO-PROPERTY',
+        customerId, propertyId,
         workLines: [{ id: 'line-1', presetId: 'standard_service', serviceId: 'SYNTHETIC-SERVICE', quantity: 1 }],
         constraints: { requestedDate, requestedTime: time },
       },
@@ -196,7 +196,7 @@ async function bookSwapPair() {
       durationMinutes: order.appointmentDurationMinutes, updatedAt: order.updatedAt };
   }
   return { requestId: 'demo-swap-request-001', requestedDate, confirmed: true,
-    first: await book('VAN-3', '08:30', 'confirmed'), second: await book('VAN-4', '10:30', 'temporary_hold') };
+    first: await book('VAN-3', '08:30', 'confirmed'), second: await book('VAN-4', '10:30', 'temporary_hold', secondCustomer) };
 }
 
 test('Office swaps two real booking projections atomically, then confirms the hold at its new location', async () => {
@@ -254,4 +254,204 @@ test('Office move and swap racing on a hold leave a single committed placement',
     const lock = await get('bookingCapacityLocks/' + appointment.capacityLockIds[0]);
     assert.deepEqual([lock.active, lock.appointmentId, lock.slot, lock.vanId], [true, appointment.appointmentId, order.time, order.vanId]);
   }
+});
+
+// The emulator hosts Firestore only. No transport, live queues or customer data.
+async function noticeFixture() {
+  const { createAppointmentNotificationService } = require('./appointmentNotificationService');
+  const clientId = 'DEMO-CUSTOMER';
+  const propertyId = 'DEMO-PROPERTY';
+  const batch = db.batch();
+  batch.update(db.doc('clients/' + clientId), { name: 'Demo titular', whatsapp: '+12025550101', preferredLanguage: 'es' });
+  batch.set(db.doc('contacts/DEMO-KEYS'), {
+    clientId, active: true, name: 'Demo acceso', whatsapp: '+12025550102', preferredLanguage: 'es',
+  });
+  batch.set(db.doc('contactPropertyAssignments/DEMO-ASSIGN'), {
+    clientId, contactId: 'DEMO-KEYS', scope: 'property', propertyId, active: true,
+    role: 'Acceso', appointmentConfirmation: true, appointmentReminder: true,
+  });
+  batch.set(db.doc('clients/DEMO-OTHER'), {
+    name: 'Demo provisional', active: true, whatsapp: '+12025550103', preferredLanguage: 'es',
+  });
+  batch.set(db.doc('properties/DEMO-OTHER-PROPERTY'), {
+    clientId: 'DEMO-OTHER', active: true, name: 'Otra propiedad', address: 'Prueba', operationalZone: 'Santa Cruz',
+  });
+  await batch.commit();
+  const pair = await bookSwapPair({ customerId: 'DEMO-OTHER', propertyId: 'DEMO-OTHER-PROPERTY' });
+  const orderId = (await get('appointments/' + pair.first.appointmentId)).workOrderIds[0];
+  const order = await get('workOrders/' + orderId);
+  const initial = await createAppointmentNotificationService({ db }).queueConfirmationForOrder({
+    order: { ...order, id: orderId }, eventId: 'synthetic-created', reason: 'appointment-created',
+  });
+  assert.equal(initial.notifications.length, 1);
+  const initialRef = db.doc('whatsappOutboundQueue/' + initial.notifications[0].queueId);
+  await initialRef.update({ status: 'delivered' });
+  return { pair, orderId, initialRef };
+}
+
+async function successfulOffice(action, data) {
+  const response = await office(action, data);
+  assert.equal(response.status, 200, JSON.stringify(response.body.error));
+  assert.equal(response.body.success, true);
+  return response.body;
+}
+
+function sendRequest(change, recipients) {
+  return { ...change, confirmed: true, requestId: 'notice-' + change.changeId, recipientKeys: recipients.map(r => r.recipientKey) };
+}
+
+async function noticeRows() {
+  const queued = await db.collection('whatsappOutboundQueue').where('notificationType', '==', 'appointment-schedule-change').get();
+  return queued.docs.map(doc => doc.data());
+}
+
+test('Office prompts independently after swap, resolves actual initial delivery, and queues only the chosen contact once', async () => {
+  const { pair, orderId, initialRef } = await noticeFixture();
+  const original = (await initialRef.get()).data();
+  const originalOrder = await get('workOrders/' + orderId);
+  const swap = await successfulOffice('swap_appointments', pair);
+  assert.equal(swap.scheduleChanges.length, 2);
+  const first = swap.scheduleChanges.find(change => change.appointmentId === pair.first.appointmentId);
+  const second = swap.scheduleChanges.find(change => change.appointmentId === pair.second.appointmentId);
+  const saved = await snapshot();
+  const a = await successfulOffice('get_change_recipients', first);
+  const b = await successfulOffice('get_change_recipients', second);
+  assert.deepEqual([a.previousTime, a.time, a.status, a.queuedCount], ['08:30', '10:30', 'confirmed', 0]);
+  assert.deepEqual([b.previousTime, b.time, b.status, b.queuedCount], ['10:30', '08:30', 'temporary_hold', 0]);
+  assert.deepEqual(a.recipients.map(r => r.name).sort(), ['Demo acceso', 'Demo titular']);
+  assert.deepEqual(a.recipients.filter(r => r.originalConfirmation).map(r => r.name), ['Demo titular']);
+  assert.deepEqual(b.recipients.map(r => [r.name, r.originalConfirmation]), [['Demo provisional', false]]);
+  assert.deepEqual(await snapshot(), saved);
+  assert.deepEqual(saved.whatsappOutboundQueue.map(row => row.status), ['delivered']);
+  const alternate = a.recipients.find(r => r.name === 'Demo acceso');
+  const request = sendRequest(first, [alternate]);
+  for (const token of ['', 'invalid', 'demo-technician']) {
+    for (const action of ['get_change_recipients', 'send_change_notification']) {
+      assert.ok([401, 403].includes((await office(action, request, token)).status));
+    }
+  }
+  for (const bad of [
+    { ...request, confirmed: false }, { ...request, recipientKeys: [] },
+    sendRequest(first, [alternate, ...b.recipients]), { ...request, changeId: second.changeId },
+  ]) assert.equal((await office('send_change_notification', bad)).status, 409);
+  assert.deepEqual(await snapshot(), saved, 'no partial notice or receipt on an invalid selection');
+  const attempts = await Promise.all([1, 2].map(() => successfulOffice('send_change_notification', request)));
+  assert.deepEqual(attempts.map(r => r.replayed).sort(), [false, true]);
+  assert.ok(attempts.every(r => r.queuedCount === 1));
+  const rows = await noticeRows();
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.deepEqual([row.to, row.text, row.appointmentTime, row.scheduleChangeId, row.appointmentId, row.requestedById],
+    ['12025550102', alternate.message, '10:30', first.changeId, first.appointmentId, 'demo-office']);
+  assert.equal(row.status, 'queued');
+  assert.match(row.text, /10:30/);
+  assert.doesNotMatch(row.text, /\bvan\b|técnico|Demo provisional|VAN-[34]/i);
+  assert.equal((await successfulOffice('get_change_recipients', first)).queuedCount, 1);
+  assert.equal((await successfulOffice('get_change_recipients', second)).queuedCount, 0);
+  const currentOrder = await get('workOrders/' + orderId);
+  assert.deepEqual(currentOrder.notificationRecipients, originalOrder.notificationRecipients);
+  assert.deepEqual(currentOrder.confirmationNotifications, originalOrder.confirmationNotifications);
+  assert.deepEqual((await initialRef.get()).data(), original);
+  const provisional = await successfulOffice('send_change_notification', sendRequest(second, b.recipients));
+  assert.equal(provisional.queuedCount, 1);
+  const provisionalRow = (await noticeRows()).find(entry => entry.appointmentId === second.appointmentId);
+  assert.equal(provisionalRow.text, b.recipients[0].message);
+  assert.equal(provisionalRow.to, '12025550103');
+  assert.match(provisionalRow.text, /8:30/);
+  assert.match(provisionalRow.text, /pendiente de confirmación/i);
+  assert.doesNotMatch(provisionalRow.text, /\bvan\b|técnico|Demo acceso|Demo titular|confirmada/i);
+  const held = await get('appointments/' + second.appointmentId);
+  assert.equal(held.status, 'temporary_hold');
+  assert.equal((await get('workOrders/' + held.workOrderIds[0])).whatsappNotificationsEnabled, false);
+});
+
+test('Office revalidates every number and hold status at send time without undoing a committed move', async () => {
+  const { pair } = await noticeFixture();
+  const { scheduleChanges } = await successfulOffice('swap_appointments', pair);
+  const first = scheduleChanges.find(change => change.appointmentId === pair.first.appointmentId);
+  const second = scheduleChanges.find(change => change.appointmentId === pair.second.appointmentId);
+  const a = await successfulOffice('get_change_recipients', first);
+  const b = await successfulOffice('get_change_recipients', second);
+  await db.doc('contacts/DEMO-KEYS').update({ whatsapp: '+12025550104' });
+  assert.equal((await office('send_change_notification', sendRequest(first, a.recipients))).status, 409);
+  await successfulOffice('confirm_temporary_hold', { appointmentId: second.appointmentId, requestId: 'confirm-before-notice' });
+  assert.equal((await office('send_change_notification', sendRequest(second, b.recipients))).status, 409);
+  assert.deepEqual(await noticeRows(), []);
+  assert.equal((await get('appointments/' + first.appointmentId)).startTime, '10:30');
+  assert.equal((await get('appointments/' + second.appointmentId)).status, 'confirmed');
+
+  const fresh = await successfulOffice('get_change_recipients', first);
+  const refreshed = sendRequest(first, fresh.recipients);
+  await db.doc('businessSettings/whatsapp').set({ transactionalOutboundEnabled: false });
+  assert.equal((await office('send_change_notification', refreshed)).status, 409);
+  assert.deepEqual(await noticeRows(), []);
+  await db.doc('businessSettings/whatsapp').set({ transactionalOutboundEnabled: true });
+  const result = await successfulOffice('send_change_notification', refreshed);
+  assert.equal(result.queuedCount, 2);
+  const replay = await successfulOffice('send_change_notification', {
+    ...refreshed, recipientKeys: [...refreshed.recipientKeys].reverse(), requestId: 'new-request-after-lost-response',
+  });
+  assert.equal(replay.replayed, true);
+  assert.deepEqual((await noticeRows()).map(row => row.to).sort(), ['12025550101', '12025550104']);
+});
+
+test('Office move offers no notices for a Van-only transfer and rejects a time change superseded by a later reschedule', async () => {
+  const { pair } = await noticeFixture();
+  const { appointmentId } = pair.first;
+  const move = { appointmentId, requiredVanId: 'VAN-2', requestedDate: pair.requestedDate };
+  const internal = await successfulOffice('move_appointment', { ...move, requestId: 'internal-only', requestedTime: '08:30' });
+  assert.deepEqual(internal.scheduleChanges ?? [], []);
+  const changed = await successfulOffice('move_appointment', { ...move, requestId: 'time-change', requestedTime: '09:30' });
+  assert.equal(changed.scheduleChanges.length, 1);
+  const change = changed.scheduleChanges[0];
+  const prior = await successfulOffice('get_change_recipients', change);
+  assert.equal(prior.time, '09:30');
+  const { addDays } = require('./bookingSchedulingPrimitives');
+  const next = addDays(pair.requestedDate, 1);
+  const requestedDate = new Date(next + 'T12:00Z').getUTCDay() ? next : addDays(next, 1);
+  const availability = await successfulOffice('check_availability', {
+    appointmentId, requestId: 'new-day-availability', requestedDate, requestedTime: '09:30', requiredVanId: 'VAN-2',
+    customerId: 'DEMO-CUSTOMER', propertyId: 'DEMO-PROPERTY', presetId: 'standard_service', serviceId: 'SYNTHETIC-SERVICE', quantity: 1,
+  });
+  const option = availability.options.find(item => item.date === requestedDate && item.time === '09:30');
+  assert.ok(option);
+  const rescheduled = await successfulOffice('reschedule_appointment', {
+    appointmentId, requestId: 'another-day', offerId: availability.offer.id, offerVersion: availability.offer.version,
+    optionId: option.id, reason: 'Synthetic date-only reschedule',
+  });
+  assert.equal(rescheduled.scheduleChanges.length, 1);
+  const current = await successfulOffice('get_change_recipients', rescheduled.scheduleChanges[0]);
+  assert.deepEqual([current.previousDate, current.date, current.time], [pair.requestedDate, requestedDate, '09:30']);
+  assert.equal((await office('send_change_notification', sendRequest(change, prior.recipients))).status, 409);
+  assert.deepEqual(await noticeRows(), []);
+});
+
+test('the real optional notices reach an isolated send permit only for still-current contacts', async () => {
+  const { gateway } = require('./test-support/wacliGateway.cjs');
+  const { call } = gateway(db, { firestore: require('firebase-admin/firestore') });
+  const bridge = { bridgeId: 'demo-scheduler', dispatchProtocol: 1 };
+  const poll = async () => (await call('wacliOutboundPoll', bridge)).body.command;
+  const permit = async ({ queueId, claimToken, dispatchGeneration }) => (await call('wacliOutboundPoll', {
+    ...bridge, action: 'authorizeSend', queueId, claimToken, dispatchGeneration,
+  })).body.authorized;
+  const { pair } = await noticeFixture();
+  const swap = await successfulOffice('swap_appointments', pair);
+  assert.equal(await poll(), null);
+  for (const change of swap.scheduleChanges) {
+    const preview = await successfulOffice('get_change_recipients', change);
+    const recipient = preview.recipients.find(r => !r.originalConfirmation);
+    await successfulOffice('send_change_notification', sendRequest(change, [recipient]));
+    const command = await poll();
+    assert.equal(command.to, recipient.phone);
+    assert.equal(command.text, recipient.message);
+    if (preview.status === 'confirmed') {
+      await db.doc('contactPropertyAssignments/DEMO-ASSIGN').update({ active: false });
+      assert.equal(await permit(command), false);
+      assert.equal((await get('whatsappOutboundQueue/' + command.queueId)).status, 'cancelled');
+    } else {
+      assert.deepEqual((await Promise.all([permit(command), permit(command)])).sort(), [false, true]);
+      assert.equal((await get('appointments/' + change.appointmentId)).status, 'temporary_hold');
+    }
+  }
+  assert.equal(await poll(), null);
 });

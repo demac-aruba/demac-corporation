@@ -63,6 +63,22 @@ function customerVisibleChanges(before, after) {
   return CUSTOMER_VISIBLE_FIELDS.filter((field) => (before?.[field] ?? null) !== (after?.[field] ?? null));
 }
 
+// The producer and the health monitor must agree on which writes promise
+// an automatic confirmation. An Office move has its own opt-in workflow.
+// Compare event IDs so a later hold confirmation or details edit still works.
+function automaticConfirmationPlan(before, order) {
+  if (!confirmationEligible(order)) return null;
+  if (order.lastOfficeScheduleChangeId && order.lastOfficeScheduleChangeId !== before?.lastOfficeScheduleChangeId) return null;
+  if (!before) return { reason: "appointment-created", changedFields: [...CUSTOMER_VISIBLE_FIELDS] };
+  const changedFields = customerVisibleChanges(before, order);
+  // During rollout a previous Office revision can still commit these writes.
+  if (order.lastOperationalMoveRequestId && order.lastOperationalMoveRequestId !== before.lastOperationalMoveRequestId) return null;
+  if (order.bookingOfferId && order.bookingOfferId !== before.bookingOfferId
+    && (before.date !== order.date || before.time !== order.time || before.vanId !== order.vanId)) return null;
+  if (!confirmationEligible(before)) return { reason: "appointment-confirmed", changedFields };
+  return changedFields.length ? { reason: "appointment-updated", changedFields } : null;
+}
+
 function notificationQueueIds(value, { preferLatest = false } = {}) {
   const latest = Array.isArray(value?.latestQueueIds) ? value.latestQueueIds : [];
   const all = Array.isArray(value?.queueIds) ? value.queueIds : value?.queueId ? [value.queueId] : [];
@@ -159,6 +175,10 @@ function createAppointmentNotificationService({ db } = {}) {
         clientId: client.id,
         appointmentId: order.appointmentId || null,
         workOrderId: order.id,
+        appointmentDate: order.date || null,
+        appointmentTime: order.time || null,
+        scheduleChangeId: order.lastOfficeTimeChangeId || null,
+        lastOfficeTimeChangedAtIso: order.lastOfficeTimeChangedAtIso || null,
         notificationType,
         sourceOccurredAtMs,
         ...(Number.isFinite(sourceVersionMs) ? { monitoringSourceVersionMs: sourceVersionMs, monitoringRecipientKey: String(recipientKey) } : {}),
@@ -322,6 +342,7 @@ module.exports.DEFAULT_CLOSED_WEEKDAYS = DEFAULT_CLOSED_WEEKDAYS;
 module.exports.REMINDER_SEARCH_DAYS = REMINDER_SEARCH_DAYS;
 module.exports.TIME_ZONE = TIME_ZONE;
 module.exports.addDays = addDays;
+module.exports.automaticConfirmationPlan = automaticConfirmationPlan;
 module.exports.confirmationEligible = confirmationEligible;
 module.exports.createAppointmentNotificationService = createAppointmentNotificationService;
 module.exports.customerVisibleChanges = customerVisibleChanges;

@@ -444,41 +444,42 @@ function applyRecipientSelections(recipients, selections) {
   });
 }
 
-async function clientCollectionSnapshot(db, collectionName, clientId) {
+async function clientCollectionSnapshot(db, collectionName, clientId, transaction) {
   const collection = db.collection(collectionName);
-  if (typeof collection.where === 'function') return collection.where('clientId', '==', clientId).get();
-  return collection.get();
+  const query = typeof collection.where === 'function' ? collection.where('clientId', '==', clientId) : collection;
+  return transaction ? transaction.get(query) : query.get();
 }
 
-async function resolveAppointmentRecipients(db, { clientId, propertyId, dwellingId = '', selections = [] }) {
+// Keep the canonical identity records available to callers that must revalidate
+// a one-time recipient choice in the same transaction as a messaging command.
+async function appointmentRecipientDirectory(db, { clientId, propertyId, dwellingId = '', selections = [], transaction }) {
   const customerRef = db.collection('clients').doc(clientId);
   const propertyRef = db.collection('properties').doc(propertyId);
   const [customerSnapshot, propertySnapshot, contactSnapshot, assignmentSnapshot] = await Promise.all([
-    customerRef.get(),
-    propertyRef.get(),
-    clientCollectionSnapshot(db, CONTACT_COLLECTION, clientId),
-    clientCollectionSnapshot(db, CONTACT_ASSIGNMENT_COLLECTION, clientId),
+    transaction ? transaction.get(customerRef) : customerRef.get(),
+    transaction ? transaction.get(propertyRef) : propertyRef.get(),
+    clientCollectionSnapshot(db, CONTACT_COLLECTION, clientId, transaction),
+    clientCollectionSnapshot(db, CONTACT_ASSIGNMENT_COLLECTION, clientId, transaction),
   ]);
-  if (!customerSnapshot.exists || !propertySnapshot.exists) return [];
+  if (!customerSnapshot.exists || !propertySnapshot.exists) return { recipients: [] };
   const customer = { id: customerSnapshot.id || clientId, ...customerSnapshot.data() };
   const property = { id: propertySnapshot.id || propertyId, ...propertySnapshot.data() };
   const contacts = contactSnapshot.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }))
+    .map((doc) => ({ ...doc.data(), id: doc.id }))
     .filter((contact) => contact.active !== false && cleanText(contact.clientId, 180) === clientId);
   const contactById = new Map(contacts.map((contact) => [contact.id, contact]));
-  const relevantAssignments = assignmentSnapshot.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }))
-    .filter((assignment) => assignment.active !== false
-      && cleanText(assignment.clientId, 180) === clientId
-      && (!assignment.dwellingId || cleanText(assignment.dwellingId, 180) === dwellingId)
-      && (assignment.scope === 'all_properties' || cleanText(assignment.propertyId, 180) === propertyId));
+  const assignments = assignmentSnapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
+  const relevantAssignments = assignments.filter((assignment) => assignment.active !== false
+    && cleanText(assignment.clientId, 180) === clientId
+    && (!assignment.dwellingId || cleanText(assignment.dwellingId, 180) === dwellingId)
+    && (assignment.scope === 'all_properties' || cleanText(assignment.propertyId, 180) === propertyId));
   const linkedCustomerIds = [...new Set(relevantAssignments
     .map((assignment) => cleanText(contactById.get(assignment.contactId)?.linkedCustomerId, 180))
-    .filter(Boolean))];
-  const linkedCustomerSnapshots = await readDocumentSnapshots(
-    db,
-    linkedCustomerIds.map((linkedCustomerId) => db.collection('clients').doc(linkedCustomerId)),
-  );
+    .filter(id => id && !id.includes('/') && id !== '.' && id !== '..'))];
+  const linkedRefs = linkedCustomerIds.map((id) => db.collection('clients').doc(id));
+  const linkedCustomerSnapshots = transaction && typeof transaction.getAll !== 'function'
+    ? await Promise.all(linkedRefs.map((ref) => transaction.get(ref)))
+    : await readDocumentSnapshots(transaction || db, linkedRefs);
   const linkedCustomerById = new Map(linkedCustomerSnapshots
     .map((item, index) => item.exists && item.data()?.active !== false
       ? [linkedCustomerIds[index], { id: linkedCustomerIds[index], ...(item.data() || {}) }]
@@ -488,7 +489,7 @@ async function resolveAppointmentRecipients(db, { clientId, propertyId, dwelling
   relevantAssignments
     .sort((a, b) => (Number(a.scope === 'property') + Number(Boolean(a.dwellingId))) - (Number(b.scope === 'property') + Number(Boolean(b.dwellingId))))
     .forEach((assignment) => effective.set(assignment.contactId, assignment));
-  let contactRecipients = [...effective.values()]
+  const contactRecipients = [...effective.values()]
     .map((assignment) => {
       const contact = contactById.get(assignment.contactId);
       if (!contact) return null;
@@ -499,16 +500,30 @@ async function resolveAppointmentRecipients(db, { clientId, propertyId, dwelling
       return contactRecipient(projectLinkedCustomerContact({ ...contact, linkedCustomerId }, linkedCustomer), assignment);
     })
     .filter(Boolean);
+  const legacyProfiles = new Map();
   if (!dwellingId && !property.hasIndependentDwellings && !relevantAssignments.length && Array.isArray(property.contacts)) {
-    contactRecipients = property.contacts.filter((contact) => contact?.active !== false).map(legacyContactRecipient).filter(Boolean);
+    for (const contact of property.contacts) {
+      if (!contact || contact.active === false) continue;
+      const recipient = legacyContactRecipient(contact);
+      if (!recipient) continue;
+      contactRecipients.push(recipient);
+      // Keep the raw channel alongside the resolver's stable legacy ID, which
+      // can be generated even when an embedded contact lacks an explicit ID.
+      legacyProfiles.set(recipient.id, legacyProfiles.has(recipient.id) ? null : contact);
+    }
   }
   const hasContactNoticeDefault = contactRecipients.some((recipient) => recipient.sendConfirmation || recipient.sendReminder);
   const primary = primaryCustomerRecipient(customer, !hasContactNoticeDefault);
   const recipients = [...(primary ? [primary] : []), ...contactRecipients];
-  return applyRecipientSelections(recipients, selections);
+  return { customer, property, contactById, assignments, linkedCustomerById, legacyProfiles, recipients: applyRecipientSelections(recipients, selections) };
+}
+
+async function resolveAppointmentRecipients(db, options) {
+  return (await appointmentRecipientDirectory(db, options)).recipients;
 }
 
 module.exports = {
+  appointmentRecipientDirectory,
   CONTACT_ASSIGNMENT_COLLECTION,
   CONTACT_COLLECTION,
   applyRecipientSelections,

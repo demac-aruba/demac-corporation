@@ -196,8 +196,9 @@ function createWhatsAppTransactionalService({ db } = {}) {
     throw new Error("A Firestore-compatible db is required for transactional WhatsApp messaging.");
   }
 
-  async function getTransportSettings() {
-    const snapshot = await db.collection("businessSettings").doc("whatsapp").get();
+  async function getTransportSettings(transaction) {
+    const ref = db.collection("businessSettings").doc("whatsapp");
+    const snapshot = await (transaction ? transaction.get(ref) : ref.get());
     const settings = snapshot.exists ? snapshot.data() || {} : {};
     if (settings.transactionalOutboundEnabled === false) {
       const error = new Error("DEMAC transactional WhatsApp outbound messaging is disabled in business settings.");
@@ -232,7 +233,7 @@ function createWhatsAppTransactionalService({ db } = {}) {
     }
   }
 
-  async function queueWacliText({ queueId, to, text, metadata = {} } = {}) {
+  async function queueWacliText({ queueId, to, text, metadata = {}, transaction } = {}) {
     const normalizedTo = normalizeWacliRecipient(to);
     if (!validWacliRecipient(normalizedTo)) {
       return { queued: false, created: false, provider: "wacli", reason: "invalid-whatsapp-recipient", to: normalizedTo, queueId: safeDocumentId(queueId) };
@@ -244,7 +245,7 @@ function createWhatsAppTransactionalService({ db } = {}) {
       throw error;
     }
     const id = safeDocumentId(queueId);
-    const result = await createQueueItem(id, {
+    const payload = {
       ...metadata,
       provider: "wacli",
       type: "text",
@@ -255,7 +256,14 @@ function createWhatsAppTransactionalService({ db } = {}) {
       createdByName: metadata.createdByName || "DEMAC",
       createdAt: FieldValue.serverTimestamp(),
       createdAtIso: new Date().toISOString(),
-    });
+    };
+    if (transaction) {
+      // A caller that validated transport settings in this transaction can
+      // commit all recipients and the one-time operator receipt together.
+      transaction.create(db.collection("whatsappOutboundQueue").doc(id), payload);
+      return { queued: true, created: true, existing: false, provider: "wacli", queueId: id, to: normalizedTo };
+    }
+    const result = await createQueueItem(id, payload);
     return { queued: true, created: result.created, existing: !result.created, provider: "wacli", queueId: id, to: normalizedTo };
   }
 

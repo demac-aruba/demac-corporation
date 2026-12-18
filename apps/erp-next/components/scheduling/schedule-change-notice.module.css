@@ -1,0 +1,83 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: rgb(8 20 38 / 46%);
+  backdrop-filter: blur(2px);
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(510px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.45;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 24px 70px rgb(10 24 44 / 28%);
+  outline: none;
+}
+.dialog :is(p, button, label, span, strong) { font-size: inherit !important; line-height: 1.45; }
+.dialog p { color: var(--muted); margin: 5px 0 0; }
+.dialog > header { padding: 17px 20px 14px; border-bottom: 1px solid var(--border); }
+.dialog h2 { margin: 6px 0 0; font-size: 18px; }
+.dialog h3 { margin: 0; font-size: 15px; }
+.saved { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 750; color: var(--success); }
+.dialog svg { width: 17px; height: 17px; flex: none; }
+.body { padding: 14px 18px; overflow: auto; overscroll-behavior: contain; }
+.body section { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.body section + section { margin-top: 12px; }
+.appointment { padding: 10px 14px; background: var(--surface-2); }
+.name, .time { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.time { color: var(--muted); margin-top: 3px; }
+.time strong { color: var(--brand); }
+.dialog .name :is(.original, .hold) { font-size: 11px !important; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
+.original { background: var(--brand-soft); color: var(--brand); }
+.hold { color: var(--warning); background: var(--warning-soft); }
+.appointment p, .phone { color: var(--muted); font-size: 12px !important; }
+.contact { position: relative; padding: 10px 14px; border-top: 1px solid var(--border); }
+.contact:has(input:checked) { background: color-mix(in srgb, var(--success) 6%, var(--surface)); }
+.contact label { display: flex; gap: 10px; align-items: center; cursor: pointer; padding-right: 90px; }
+.contact input { width: 17px; height: 17px; margin: 0; accent-color: var(--success); flex: none; }
+.contact summary { position: absolute; top: 21px; right: 13px; font-size: 12px; font-weight: 650; color: var(--brand); cursor: pointer; }
+.contact details p { white-space: pre-wrap; padding: 10px; border-radius: 8px; background: var(--surface-2); margin-top: 10px; }
+.info, .error, .body .saved { padding: 12px 14px; }
+.info { color: var(--muted); }
+.error { color: var(--danger); }
+.dialog > footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; padding: 13px 18px; border-top: 1px solid var(--border); }
+.dialog button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text);
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  padding: 9px 13px;
+  background: var(--surface);
+}
+.dialog button:disabled { opacity: .58; cursor: default; }
+.dialog button:not(:disabled):hover { border-color: var(--brand); }
+.dialog button.send { background: #067a58; color: white; border-color: transparent; }
+.dialog button.send:not(:disabled):hover { background: #056448; border-color: transparent; }
+.error button { margin: 5px 0 0 8px; padding: 5px 9px; }
+.dialog :is(input, button, summary):focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+@media (max-width: 490px) {
+  .dialog > header { padding: 13px 14px; }
+  .body { padding: 10px; }
+  .contact { padding: 9px 12px; }
+  .contact label { padding-right: 0; }
+  .contact summary { position: static; margin: 5px 0 0 27px; }
+  .dialog > footer { padding: 10px; justify-content: space-between; }
+  .dialog button { padding: 9px; }
+  .dialog button.send { flex: 1; }
+}

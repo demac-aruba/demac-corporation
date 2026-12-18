@@ -195,7 +195,7 @@ function actorFields(actor = {}) {
 function lifecycleEvent({ requestId, actor, reason, note, now, from, to, customerNotificationRecommended }) {
   const actorInfo = actorFields(actor);
   return compactObject({
-    id: `LIFE-OPMOVE-${hashId(requestId, 20).toUpperCase()}`,
+    id: `LIFE-OPMOVE-${hashId(JSON.stringify([actorInfo.actorId, requestId]), 20).toUpperCase()}`,
     kind: "operational_move",
     at: now.toISOString(),
     actorId: actorInfo.actorId,
@@ -379,6 +379,8 @@ function createOperationalMoveAuthority({
         ...(appointment.scheduledOvertime ? { scheduledOvertime: null } : {}),
         updatedAt: now.toISOString(),
         lastOperationalMoveRequestId: stableRequestId,
+        lastOfficeScheduleChangeId: event.id,
+        ...(currentTime !== targetTime ? { lastOfficeTimeChangeId: event.id, lastOfficeTimeChangedAtIso: event.at } : {}),
       }), { merge: true });
     }
     for (const oldLockId of oldLockIds) {
@@ -406,6 +408,7 @@ function createOperationalMoveAuthority({
       appointmentId: id,
       changeKind: "operational_move",
       customerNotificationRecommended,
+      scheduleChanges: currentTime !== targetTime ? [{ appointmentId: id, changeId: event.id }] : [],
       appointment: { ...appointment, ...patch },
       workOrderIds,
     };
@@ -491,6 +494,7 @@ function createOperationalMoveAuthority({
       const moves = plans.map(plan => writePlacement(transaction, plan));
       const result = {
         success: true, replayed: false, appointmentIds: moves.map(move => move.appointmentId),
+        scheduleChanges: moves.flatMap(move => move.scheduleChanges),
         customerNotificationRecommended: moves.some(move => move.customerNotificationRecommended),
       };
       transaction.set(receiptRef, { requestFingerprint, result, createdAtIso: now.toISOString() });

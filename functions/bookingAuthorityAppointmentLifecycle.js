@@ -745,6 +745,9 @@ function createBookingAppointmentLifecycle({
         acceptedRouteWarnings,
       });
       const lifecycleHistory = [...(Array.isArray(current.lifecycleHistory) ? current.lifecycleHistory : []), event];
+      const officeChange = normalizedChangeKind !== "details_edited" && actorInfo.source === "office-scheduling";
+      const changedTime = officeChange && (previousSchedule.dateKey !== nextSchedule.dateKey
+        || previousSchedule.primaryStart !== nextSchedule.primaryStart);
       const lifecycleMetadata = normalizedChangeKind === "details_edited"
         ? {
           detailsEditReason: lifecycleReason,
@@ -799,6 +802,8 @@ function createBookingAppointmentLifecycle({
           ...(current.scheduledOvertime ? { scheduledOvertime: null } : {}),
           status: currentTemporaryHold ? "Reserva temporal" : "Confirmada",
           bookingOfferId: canonicalOfferId,
+          ...(officeChange ? { lastOfficeScheduleChangeId: event.id } : {}),
+          ...(changedTime ? { lastOfficeTimeChangeId: event.id, lastOfficeTimeChangedAtIso: event.at } : {}),
           updatedAt: now.toISOString(),
         }), { merge: true });
       }
@@ -850,6 +855,7 @@ function createBookingAppointmentLifecycle({
         success: true,
         appointmentId: id,
         changeKind: normalizedChangeKind,
+        scheduleChanges: changedTime ? [{ appointmentId: id, changeId: event.id }] : [],
         customerNotificationRecommended,
         appointment: {
           ...current,

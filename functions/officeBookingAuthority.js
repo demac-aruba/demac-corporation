@@ -72,6 +72,8 @@ const OFFICE_BOOKING_ACTIONS = Object.freeze({
   RESCHEDULE_APPOINTMENT: "reschedule_appointment",
   MOVE_APPOINTMENT: "move_appointment",
   SWAP_APPOINTMENTS: "swap_appointments",
+  GET_CHANGE_RECIPIENTS: "get_change_recipients",
+  SEND_CHANGE_NOTIFICATION: "send_change_notification",
   PREPARE_MOVE: "prepare_appointment_move",
   ADD_ADHOC_SUPPORT: "add_adhoc_support",
   ADJUST_HISTORICAL_REGULAR_CAPACITY: "adjust_historical_regular_capacity",
@@ -572,6 +574,7 @@ function createOfficeBookingApi({
     const action = cleanText(request.body?.action, 120);
     const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(action);
     const requireProfile = isBlockAction || action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS
+      || action === OFFICE_BOOKING_ACTIONS.GET_CHANGE_RECIPIENTS || action === OFFICE_BOOKING_ACTIONS.SEND_CHANGE_NOTIFICATION
       || (action === OFFICE_BOOKING_ACTIONS.MOVE_APPOINTMENT && request.body?.data?.expectedSource?.status === 'temporary_hold');
     const role = isBlockAction ? internalBlockRole(profile.role) : requireOfficeRole(requireProfile ? profile.role : profile.role || decoded.role);
     if (profile.active === false || (requireProfile && profile.active !== true)) {
@@ -1353,6 +1356,12 @@ function createOfficeBookingApi({
           changeKind,
         },
       });
+    }
+    if (action === OFFICE_BOOKING_ACTIONS.GET_CHANGE_RECIPIENTS || action === OFFICE_BOOKING_ACTIONS.SEND_CHANGE_NOTIFICATION) {
+      requireOfficeRole(identity?.role);
+      const send = action === OFFICE_BOOKING_ACTIONS.SEND_CHANGE_NOTIFICATION;
+      if (send) officeRequestId(data.requestId);
+      return require('./bookingChangeNotification').scheduleChangeNotice({ db, data, send, actor, requireOfficeRole });
     }
     if (action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS) {
       requireOfficeRole(identity?.role);

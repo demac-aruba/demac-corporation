@@ -210,7 +210,7 @@ function buildWorkOrders({ appointment, option, request, customer, property, act
       technicianInstructions,
       officeNotes: temporaryHold
         ? (isPrimary
-          ? `Reserva temporal creada por DEMAC Booking Authority${supportCount ? ` con ${supportCount} van(es) de apoyo` : ""}. No enviar comunicación al cliente hasta confirmar.`
+          ? `Reserva temporal creada por DEMAC Booking Authority${supportCount ? ` con ${supportCount} van(es) de apoyo` : ""}. Sin confirmación ni recordatorio automático. Solo se permite el aviso provisional de cambio de horario si lo solicita el operador.`
           : "Asignación interna de apoyo reservada temporalmente. No enviar comunicación al cliente.")
         : backdated
           ? (isPrimary

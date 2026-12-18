@@ -39,6 +39,7 @@ import {
   swapOfficeAppointments,
   type OfficeAdhocSupportResult,
   type OfficeMoveSource,
+  type OfficeScheduleChange,
 } from '../../lib/office-booking-authority';
 import {
   afterHoursTargetForVan,
@@ -58,6 +59,7 @@ import { buildOperationalWeek, currentArubaDateKey, jobOwnsCapacityStart } from 
 import { type AdhocSupportTarget } from './adhoc-support-drawer';
 import { AfterHoursEmergencyDrawer } from './after-hours-emergency-panel';
 import { DragMoveConfirmation, type PendingDragMove } from './drag-move-confirmation';
+import { ScheduleChangeNotice } from './schedule-change-notice';
 import { LiveAppointmentCreateDrawer, type LiveBookingTarget, type LiveCreatedBooking } from './live-appointment-create-drawer';
 import { LiveAppointmentDetailsDrawer } from './live-appointment-details-drawer';
 import { historyForSlots, type SlotHistoryItem } from '../../lib/scheduling-slot-history';
@@ -225,6 +227,7 @@ function LiveSchedulingSession() {
   const [afterHoursTarget, setAfterHoursTarget] = useState<AfterHoursVanTarget | null>(null);
   const [moveArmedJobId, setMoveArmedJobId] = useState('');
   const [pendingDragMove, setPendingDragMove] = useState<PendingLiveMove | null>(null);
+  const [scheduleChanges, setScheduleChanges] = useState<OfficeScheduleChange[] | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
   const [moveNotice, setMoveNotice] = useState('');
   const [loading, setLoading] = useState(true);
@@ -292,7 +295,7 @@ function LiveSchedulingSession() {
   const mountedRef = useRef(false);
   const refreshInFlight = useRef<{ key: string; sequence: number; promise: Promise<void> } | null>(null);
   const actor = useMemo(() => ({ id: principal.userId, name: principal.displayName }), [principal.displayName, principal.userId]);
-  const interactionActive = Boolean(blockTarget || blockBusy || selectedHistory) || liveSchedulingInteractionActive({
+  const interactionActive = Boolean(blockTarget || blockBusy || selectedHistory || scheduleChanges) || liveSchedulingInteractionActive({
     selectedAppointmentId,
     bookingTarget,
     supportTarget,
@@ -777,6 +780,12 @@ function LiveSchedulingSession() {
     setMoveNotice(pendingDragMove?.swap ? 'Intercambio cancelado. Ambas citas siguen en su lugar.' : 'Move cancelled. Nothing was changed.');
   };
 
+  const offerChangeNotice = (changes: OfficeScheduleChange[] | undefined, ids: string[]) => {
+    if (!changes?.length || !canManage || !mountedRef.current) return;
+    const matches = ids.flatMap(id => changes.filter(change => change.appointmentId === id && change.changeId).slice(0, 1));
+    if (matches.length) setScheduleChanges(matches);
+  };
+
   const confirmPendingMove = async () => {
     const pending = pendingDragMove;
     if (!pending || moveBusy || moveRequestInFlight.current) return;
@@ -811,9 +820,10 @@ function LiveSchedulingSession() {
         await refresh(true);
         setMoveNotice([
           'Citas intercambiadas.',
-          result.customerNotificationRecommended && 'Revisa el nuevo horario con los clientes que ya confirmaron.',
+          !result.scheduleChanges?.length && result.customerNotificationRecommended && 'Revisa el nuevo horario con los clientes que ya confirmaron.',
           pending.swap.checkCrews && 'Verifica la agenda con ambos equipos.',
         ].filter(Boolean).join(' '));
+        if (pending.fromStart !== pending.targetStart) offerChangeNotice(result.scheduleChanges, [appointment.id, pending.swap.second.appointmentId]);
         return;
       }
       const result = await moveOfficeAppointment({
@@ -834,6 +844,7 @@ function LiveSchedulingSession() {
         void history.refresh(true);
         await refresh(true);
         setMoveNotice('Reserva temporal movida. Sigue pendiente de confirmación.');
+        if (pending.fromStart !== pending.targetStart) offerChangeNotice(result.scheduleChanges, [appointment.id]);
         return;
       }
 
@@ -866,7 +877,10 @@ function LiveSchedulingSession() {
       setError('');
       void history.refresh(true);
       setLastSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      setMoveNotice(result.customerNotificationRecommended || pending.customerNotificationRecommended
+      if (pending.fromStart !== pending.targetStart && result.scheduleChanges?.length) {
+        setMoveNotice(`Cita movida a las ${formatTime(pending.targetStart)}.`);
+        offerChangeNotice(result.scheduleChanges, [appointment.id]);
+      } else setMoveNotice(result.customerNotificationRecommended || pending.customerNotificationRecommended
         ? `Appointment moved to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}. Customer follow-up is recommended because the promised time changed.`
         : `Appointment reassigned immediately to ${pending.targetVanId.replace('VAN-', 'Van ')} at ${formatTime(pending.targetStart)}.`);
 
@@ -1100,7 +1114,14 @@ function LiveSchedulingSession() {
       </div>
 
       {selectedHistory ? <SlotHistoryDialog items={selectedHistory} onClose={() => setSelectedHistory(null)} /> : null}
-      {selectedAppointment ? <LiveAppointmentDetailsDrawer currentUserId={principal.userId} appointment={selectedAppointment} project={projectLabels.get(selectedAppointment.id)} canManage={canManage} onClose={() => setSelectedAppointmentId('')} onChanged={() => { void history.refresh(true); return refresh(); }} /> : null}
+      {selectedAppointment ? <LiveAppointmentDetailsDrawer currentUserId={principal.userId} appointment={selectedAppointment} project={projectLabels.get(selectedAppointment.id)} canManage={canManage} onClose={() => setSelectedAppointmentId('')} onChanged={async changes => {
+        void history.refresh(true);
+        await refresh();
+        if (changes?.length) {
+          setMoveNotice('Cita reprogramada.');
+          offerChangeNotice(changes, [selectedAppointment.id]);
+        }
+      }} /> : null}
       {bookingTarget ? <LiveAppointmentCreateDrawer availableSlotStarts={capacityVerified ? displaySlotsForVan(activeDay, bookingTarget.vanId, capacityState, activeJobs)
         .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : []} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && capacityVerified && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingTarget(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
       {canManage && blockTarget && <dialog className={laneStyles.blockDialog} aria-labelledby="internal-block-title" ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); if (!blockBusy) setBlockTarget(null); }}>
@@ -1128,7 +1149,9 @@ function LiveSchedulingSession() {
         </form>
       </dialog>}
       {afterHoursTarget ? <AfterHoursEmergencyDrawer target={afterHoursTarget} onClose={() => setAfterHoursTarget(null)} onCreated={handleCreatedAfterHours} /> : null}
-      {pendingDragMove ? <DragMoveConfirmation move={pendingDragMove} busy={moveBusy} onCancel={cancelPendingMove} onConfirm={() => void confirmPendingMove()} /> : null}
+      {pendingDragMove ? <DragMoveConfirmation live move={pendingDragMove} busy={moveBusy} onCancel={cancelPendingMove} onConfirm={() => void confirmPendingMove()} /> : null}
+      {scheduleChanges && canManage ? <ScheduleChangeNotice changes={scheduleChanges} uid={principal.userId}
+        onClose={summary => { setScheduleChanges(null); setMoveNotice(current => [current, summary].filter(Boolean).join(' ')); }} /> : null}
     </section>
   );
 }

@@ -33,6 +33,18 @@ engineering index; it does not replace that registry.
   A failed exchange leaves both bookings unchanged. Projects, coordinated support,
   full-day exceptions, overtime, emergencies and executed work stay outside this action.
   See [the scheduling task](tasks/scheduling-swap-20261218.md).
+- `OPS-SCHED-NOTICE-001` — Office scheduling request of 2026-12-18, pending release.
+  A saved Office move, exchange or reschedule never triggers a new automatic
+  confirmation. Only a change to the promised date or start time offers a
+  WhatsApp notification. All choices start empty. The operator may omit the
+  entire step or select recipients independently for each appointment. Mark an
+  original addressee only when a successful initial confirmation matches the
+  current person and phone. Never expose a crew, Van, internal notes or another
+  customer. A hold may receive a provisional time notice only and stays on hold.
+  Preserve the normal initial confirmation, later explicit hold confirmation,
+  technician notifications and existing reminder preferences. Discard obsolete
+  times and recheck the chosen contact before releasing the new message.
+  See [implementation and recovery](tasks/scheduling-notices-20261218.md).
 - `OPS-SCHED-INTERNAL-001`: Office schedulers may reserve consecutive operating spots on one van
   for internal, non-billable time. Calendar closures, breaks, crew availability and existing
   capacity ownership apply. The reservation is atomic across the selected spots. Releasing it

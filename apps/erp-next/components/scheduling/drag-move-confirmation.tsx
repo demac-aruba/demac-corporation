@@ -66,8 +66,8 @@ function SwapSummary({ move }: { move: PendingDragMove }) {
     <div style={{ fontSize: 12, lineHeight: 1.5 }}>
       Ambas citas conservarán su estado y sus datos.
       {sectors[0] !== sectors[1] && ' Revisa el tiempo de traslado entre sectores antes de confirmar.'}
-      {entries.some(entry => entry.hold) && ' Las reservas temporales no recibirán confirmaciones ni recordatorios.'}
-      {move.customerNotificationRecommended && ' Revisa el cambio de hora con los clientes que ya confirmaron.'}
+      {entries.some(entry => entry.hold) && ' Las reservas temporales seguirán pendientes de confirmación.'}
+      {move.fromStart !== move.targetStart && ' Después de guardar podrás elegir a quién avisar por WhatsApp.'}
       {move.swap.checkCrews && ' Verifica la agenda con ambos equipos después del intercambio.'}
     </div>
   </div>;
@@ -78,11 +78,13 @@ export function DragMoveConfirmation({
   onCancel,
   onConfirm,
   busy = false,
+  live = false,
 }: {
   move: PendingDragMove;
   onCancel: () => void;
   onConfirm: () => void;
   busy?: boolean;
+  live?: boolean;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -100,7 +102,7 @@ export function DragMoveConfirmation({
     : move.overtime?.kind === 'weekly_rest_overtime' ? 'Mover a horario libre con overtime'
     : move.overtime ? 'Traslado con posible overtime' : supportOnly ? 'Confirm support reassignment?' : 'Confirm appointment move?';
   const subtitle = swap ? `El horario elegido ya está ocupado. Cada cita dura ${swap.second.durationMinutes} min y usa ${swap.second.slots} ${swap.second.slots === 1 ? 'cupo' : 'cupos'}.`
-    : move.temporaryHold ? `${move.customer} · La reserva seguirá pendiente. No se enviarán confirmaciones ni recordatorios.`
+    : move.temporaryHold ? `${move.customer} · La reserva seguirá pendiente.${move.fromStart !== move.targetStart ? ' Después de guardar podrás avisar del horario provisional por WhatsApp.' : ''}`
     : `${move.customer} · ${supportOnly ? 'Only the support assignment will move.' : 'The linked appointment schedule will move.'}`;
   return <div
     role="presentation"
@@ -139,7 +141,7 @@ export function DragMoveConfirmation({
         {swap ? <SwapSummary move={move} /> : <MoveRoute move={move} />}
         {!swap && !move.temporaryHold && <>
         {supportOnly ? <div style={{ marginTop: 12, padding: 10, borderRadius: 8, background: 'var(--brand-soft)', color: 'var(--text)', fontSize: 10, lineHeight: 1.45 }}>The primary van and the customer-facing appointment remain unchanged.</div> : null}
-        {move.customerNotificationRecommended ? <div style={{ marginTop: 12, padding: 10, border: '1px solid color-mix(in srgb,var(--warning) 35%,var(--border))', borderRadius: 8, background: 'color-mix(in srgb,var(--warning) 9%,var(--surface))', color: 'var(--text)', fontSize: 10, lineHeight: 1.45 }}><strong style={{ color: 'var(--warning)' }}>Customer-facing time changes.</strong> Confirming this move will flag the appointment for customer communication.</div> : null}
+        {move.customerNotificationRecommended ? <div style={{ marginTop: 12, padding: 10, border: '1px solid color-mix(in srgb,var(--warning) 35%,var(--border))', borderRadius: 8, background: 'color-mix(in srgb,var(--warning) 9%,var(--surface))', color: 'var(--text)', fontSize: 12, lineHeight: 1.45 }}><strong style={{ color: 'var(--warning)' }}>Cambia la hora de la cita.</strong> {live ? 'Después de guardar podrás elegir a quién avisar por WhatsApp.' : 'Revisa el nuevo horario con el cliente.'}</div> : null}
         <p style={{ margin: '12px 0 0', color: 'var(--muted)', fontSize: 9, lineHeight: 1.5 }}>Nothing is saved until you confirm. Choosing No leaves the appointment exactly where it was.</p>
         </>}
       </div>
