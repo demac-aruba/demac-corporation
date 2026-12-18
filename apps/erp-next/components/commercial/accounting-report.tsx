@@ -58,7 +58,7 @@ function AccountantReport({ uid }: { uid: string }) {
     setReport(null);
     setError('');
     if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
-      setError('Selecciona un período de hasta 366 días consecutivos.');
+      setError('Choose a period of up to 366 consecutive days.');
       return;
     }
     setBusy(true);
@@ -76,14 +76,14 @@ function AccountantReport({ uid }: { uid: string }) {
         }, undefined, uid);
         if (generation.current !== id) return;
         if (page.schemaVersion !== 2)
-          throw new Error('La versión del reporte aún no incluye todos los movimientos de inventario.');
+          throw new Error('This report version does not include all inventory movements.');
         if (!Array.isArray(page.rows) || !page.asOf || (asOf && asOf !== page.asOf))
-          throw new Error('La fecha de corte cambió. Genera el reporte de nuevo.');
+          throw new Error('The cutoff changed. Generate the report again.');
         asOf = page.asOf;
         rows.push(...page.rows);
         cursor = page.nextCursor;
         if (cursor !== null && (typeof cursor !== 'string' || !cursor || cursors.has(cursor)))
-          throw new Error('La lectura del período quedó incompleta.');
+          throw new Error('Could not load the entire reporting period.');
         if (cursor) cursors.add(cursor);
       } while (cursor);
       setReport({ from, to, asOf, rows, summary: reportGroups(rows), groups: hierarchyTotals(rows) });
@@ -99,7 +99,7 @@ function AccountantReport({ uid }: { uid: string }) {
         <fieldset disabled={busy}>
           <div className={styles.filters}>
             <label>
-              Desde
+              From
               <input
                 type="date"
                 required
@@ -112,7 +112,7 @@ function AccountantReport({ uid }: { uid: string }) {
               />
             </label>
             <label>
-              Hasta
+              To
               <input
                 type="date"
                 required
@@ -124,13 +124,13 @@ function AccountantReport({ uid }: { uid: string }) {
                 }}
               />
             </label>
-            <button className={styles.primary}>Generar reporte</button>
+            <button className={styles.primary}>Generate Report</button>
           </div>
         </fieldset>
       </form>
       {busy && (
         <p role="status" className={styles.notice}>
-          Preparando el período completo…
+          Preparing the full reporting period…
         </p>
       )}
       {error && (
@@ -143,89 +143,87 @@ function AccountantReport({ uid }: { uid: string }) {
           <header className={styles.head}>
             <div>
               <h2>
-                DEMAC · {report.from} al {report.to}
+                DEMAC · {report.from} to {report.to}
               </h2>
               <p>
-                Fecha y hora de consulta en Aruba ·{' '}
-                {new Date(report.asOf).toLocaleString('es-AW', { timeZone: 'America/Aruba' })}
+                Report as of (Aruba time) ·{' '}
+                {new Date(report.asOf).toLocaleString('en-US', { timeZone: 'America/Aruba' })}
               </p>
             </div>
             <div className={styles.actions}>
-              <button onClick={() => window.print()}>Imprimir / PDF</button>
+              <button onClick={() => window.print()}>Print / PDF</button>
               <button onClick={() => download(
-                'DEMAC_resultados_' + report.from + '_' + report.to + '.csv',
+                'DEMAC_income_statement_' + report.from + '_' + report.to + '.csv',
                 operatingStatementCsv(report.rows, report),
-              )}>Resultados CSV</button>
+              )}>Income Statement CSV</button>
               <button
                 onClick={() =>
                   download(
-                    'DEMAC_resumen_' + report.from + '_' + report.to + '.csv',
+                    'DEMAC_summary_' + report.from + '_' + report.to + '.csv',
                     accountantSummaryCsv(report.rows, report),
                   )
                 }
               >
-                Descargar resumen CSV
+                Download Summary CSV
               </button>
               <button
                 className={styles.primary}
                 onClick={() =>
                   download(
-                    'DEMAC_detalle_' + report.from + '_' + report.to + '.csv',
+                    'DEMAC_details_' + report.from + '_' + report.to + '.csv',
                     accountantCsv(report.rows, report),
                   )
                 }
               >
-                Descargar detalle CSV
+                Download Details CSV
               </button>
             </div>
           </header>
           {!report.rows.length ? (
-            <p>Sin movimientos para el período seleccionado.</p>
+            <p>No transactions for the selected period.</p>
           ) : (
             <>
-              <h3>Estado de resultados operativo</h3>
+              <h3>Operating Income Statement</h3>
               <p className={styles.hint}>
-                Ventas por fecha de emisión y costos por fecha de entrega o consumo en Aruba.
-                El resultado solo descuenta los impuestos y gastos registrados.
+                Sales use the invoice date. Costs use the delivery or consumption date in Aruba. Only recorded taxes and expenses are deducted.
               </p>
               {report.summary.pending.size > 0 && (
                 <div className={styles.notice}>
-                  <strong>Resultado pendiente · {report.summary.pending.size === 1
-                    ? '1 partida por conciliar' : report.summary.pending.size + ' partidas por conciliar'}</strong>
+                  <strong>Income pending · {report.summary.pending.size === 1
+                    ? '1 item to reconcile' : report.summary.pending.size + ' items to reconcile'}</strong>
                   <ul>
                     {[...report.summary.pending].slice(0, 8).map(([row, reason], index) => (
                       <li key={index}>{row.number} · {row.description || row.catalogItemId} · {reason}</li>
                     ))}
                   </ul>
-                  {report.summary.pending.size > 8 && <p>Consulta la lista completa en el detalle CSV.</p>}
+                  {report.summary.pending.size > 8 && <p>Download the details CSV for the full list.</p>}
                 </div>
               )}
               <div className={styles.scroll}>
-                <table className={styles.table + ' ' + styles.periodComparison} aria-label="Estado de resultados">
+                <table className={styles.table + ' ' + styles.periodComparison} aria-label="Income Statement">
                   <thead>
-                    <tr><th>Concepto</th><th className={styles.number}>Importe en florines</th></tr>
+                    <tr><th>Description</th><th className={styles.number}>Amount (Afl)</th></tr>
                   </thead>
                   <tbody>
                     {report.summary.statement.map((row) => (
                       <tr key={row.label} data-total={row.total || undefined}>
                         <th scope="row">{row.label}</th>
-                        <td className={styles.number}>{row.value === null ? 'Pendiente' : money(row.value)}</td>
+                        <td className={styles.number}>{row.value === null ? 'Pending' : money(row.value)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
               <p className={styles.hint}>
-                El costo se toma de cada salida valorada. Las transferencias entre depósito y vans,
-                los fondos de reposición y las reservas de dinero se excluyen del resultado.
+                Costs reflect the value of each stock issue. Transfers between the warehouse and vans, replenishment funds and cash reserves are excluded from operating income.
               </p>
-              <h3>Cobros y compras para conciliación</h3>
+              <h3>Payments and Purchases for Reconciliation</h3>
               <dl className={styles.totals}>
                 {([
-                  ['Cobros', report.summary.totals.receipt],
-                  ['Reembolsos', report.summary.additional.refund],
-                  ['Cobros netos', report.summary.netCash],
-                  ['Compras de inventario', report.summary.totals.inventory_purchase],
+                  ['Payments', report.summary.totals.receipt],
+                  ['Refunds', report.summary.additional.refund],
+                  ['Net Payments', report.summary.netCash],
+                  ['Inventory Purchases', report.summary.totals.inventory_purchase],
                 ] as const).map(([label, amount]) => (
                   <div key={label}>
                     <dt>{label}</dt>
@@ -235,16 +233,16 @@ function AccountantReport({ uid }: { uid: string }) {
               </dl>
               {report.groups.length > 0 && (
                 <div className={styles.scroll + ' ' + print.accounts}>
-                  <h3>Subtotales del plan de cuentas</h3>
+                  <h3>Account Subtotals</h3>
                   <p className={styles.hint}>
-                    Cada cuenta superior incluye los movimientos de sus subcuentas.
+                    Each parent account includes transactions from its subaccounts.
                   </p>
                   <table className={styles.table}>
                     <thead>
                       <tr>
-                        <th>Movimiento</th>
-                        <th>Código</th>
-                        <th>Cuenta</th>
+                        <th>Transaction</th>
+                        <th>Code</th>
+                        <th>Account</th>
                         <th className={styles.number}>Subtotal</th>
                       </tr>
                     </thead>
@@ -262,8 +260,7 @@ function AccountantReport({ uid }: { uid: string }) {
                 </div>
               )}
               <p className={styles.hint}>
-                El detalle contiene {report.rows.length} líneas de documentos, cobros y salidas de inventario.
-                Las ventas y los gastos conservan sus cuentas originales.
+                The detailed report includes {report.rows.length} lines covering documents, payments and stock issues. Sales and expenses retain their original accounts.
               </p>
             </>
           )}
@@ -275,6 +272,6 @@ function AccountantReport({ uid }: { uid: string }) {
 export function CommercialAccountantReport() {
   const { principal } = useAuth();
   if (!['super_admin', 'finance', 'auditor'].includes(principal.role))
-    return <p role="alert">Necesitas acceso a reportes financieros.</p>;
+    return <p role="alert">You need access to financial reports.</p>;
   return <AccountantReport key={principal.userId + ':' + principal.role} uid={principal.userId} />;
 }

@@ -29,6 +29,10 @@ import styles from './service-catalog-workspace.module.css';
 
 const filters = ['Todos', 'Servicio', 'Producto'] as const;
 type CatalogFilter = typeof filters[number];
+const catalogLabels: Record<CatalogFilter, string> = { Todos: 'All', Servicio: 'Service', Producto: 'Product' };
+function categoryLabel(category: string) {
+  return category === 'Servicio' || category === 'Producto' ? catalogLabels[category] : category;
+}
 type PolicyEditor = { id: string; owner: string; status: 'loading' | 'ready' | 'error'; enabled: boolean;
   original: CatalogPolicy | null; draft: RuleDraft; error: string };
 const recoveryKey = (uid: string) => 'demac.erp.catalog-policy.pending.v1.' + uid;
@@ -50,9 +54,9 @@ function durationLabel(item: CatalogItem) {
 }
 
 function pricingLabel(item: CatalogItem) {
-  if (item.pricingDefinition?.mode === 'quote') return 'Por cotizar';
-  if (item.pricingDefinition?.mode === 'tiered_btu') return 'Según BTU';
-  return typeof item.basePrice === 'number' ? money(item.basePrice) : 'Por cotizar';
+  if (item.pricingDefinition?.mode === 'quote') return 'Estimate required';
+  if (item.pricingDefinition?.mode === 'tiered_btu') return 'By BTU';
+  return typeof item.basePrice === 'number' ? money(item.basePrice) : 'Estimate required';
 }
 
 function canEdit(principal: AuthPrincipal | null) {
@@ -107,7 +111,7 @@ export function ServiceCatalogWorkspace() {
       if (command && (!command.id || command.id !== command.patch?.id || !command.allocationPolicy)) throw Error();
       setPending(command ? { owner: principal.userId, command } : null);
     } catch {
-      setError('No se pudo recuperar el último guardado de este operador. Revisa el catálogo antes de registrar artículos.');
+      setError('Could not recover this operator’s last save. Check the catalog before adding items.');
     }
   }, [canApprove, principal?.userId]);
 
@@ -136,7 +140,7 @@ export function ServiceCatalogWorkspace() {
       const type = catalogItemType(item);
       if (filter !== 'Todos' && type !== filter) return false;
       if (!needle) return true;
-      return `${item.name} ${item.category} ${item.sku ?? ''} ${item.description ?? ''}`
+      return `${item.name} ${catalogLabels[type]} ${item.category} ${item.sku ?? ''} ${item.description ?? ''}`
         .toLowerCase()
         .includes(needle);
     });
@@ -163,7 +167,7 @@ export function ServiceCatalogWorkspace() {
       })
       .catch(cause => {
         if (version === policyVersion.current)
-          setPolicyEditor({ ...initial, status: 'error', error: cause instanceof Error ? cause.message : 'Regla no disponible.' });
+          setPolicyEditor({ ...initial, status: 'error', error: cause instanceof Error ? cause.message : 'Rule unavailable.' });
       });
   };
 
@@ -190,7 +194,7 @@ export function ServiceCatalogWorkspace() {
   };
 
   const openEdit = (item: CatalogItem) => {
-    try { setDraft(draftFromCatalogItem(item)); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Revisa la configuración de tarifa.'); return; }
+    try { setDraft(draftFromCatalogItem(item)); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Check the pricing settings.'); return; }
     setEditingBase(item);
     setEditingId(item.id);
     preparePolicy(item.id, true);
@@ -259,9 +263,9 @@ export function ServiceCatalogWorkspace() {
     try {
       const item = await persistRule(pendingCommand, principal.userId, true);
       acceptSaved(item);
-      setMessage(item.name + ' · Artículo y regla confirmados.');
+      setMessage(item.name + ' · Item and rule confirmed.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'No se pudo confirmar el guardado.');
+      setError(cause instanceof Error ? cause.message : 'Could not confirm the save.');
     } finally { submitting.current = false; setSaving(false); }
   };
 
@@ -290,12 +294,12 @@ export function ServiceCatalogWorkspace() {
       });
       const editor = canApprove && policyEditor?.owner === principal.userId && policyEditor.id === id ? policyEditor : null;
       const policy = editor?.enabled && editor.status === 'ready' ? buildPolicyWrite(editor.draft, editor.original, draft.itemType === 'Producto') : undefined;
-      if (policy && !draft.active) throw Error('Activa el artículo antes de aprobar su regla.');
+      if (policy && !draft.active) throw Error('Activate the item before approving its rule.');
       const saved = policy
         ? await persistRule({ id, expectedToken: existing?.catalogToken ?? null, patch: item, allocationPolicy: policy }, principal.userId, false)
         : existing ? await updateCatalogItem(item) : await createCatalogItem(item);
       acceptSaved(saved);
-      setMessage(policy ? saved.name + ' · Artículo y regla guardados.' : existing ? `${saved.name} updated in the canonical Firestore catalog.` : `${saved.name} created in the canonical Firestore catalog.`);
+      setMessage(policy ? saved.name + ' · Item and rule saved.' : existing ? `${saved.name} updated in the canonical Firestore catalog.` : `${saved.name} created in the canonical Firestore catalog.`);
 
     } catch (cause) {
       setEditorError(cause instanceof Error ? cause.message : 'The catalog item could not be saved.');
@@ -333,7 +337,7 @@ export function ServiceCatalogWorkspace() {
         <div className={styles.actions}>
           <button className={styles.button} type="button" onClick={() => void refresh()} disabled={loading || saving}>Refresh</button>
           {commercialWorkspaceEnabled && principal && ['super_admin', 'finance'].includes(principal.role) &&
-            <Link className={styles.button} href="/expenses/new-internal-stock-item/">Crear insumo de uso interno</Link>}
+            <Link className={styles.button} href="/expenses/new-internal-stock-item/">Create internal supply item</Link>}
           {editable ? <button className={`${styles.button} ${styles.primary}`} type="button" onClick={() => openNew('Servicio')}>+ Service</button> : null}
           {editable ? <button className={styles.button} type="button" onClick={() => openNew('Producto')}>+ Product</button> : null}
         </div>
@@ -347,7 +351,7 @@ export function ServiceCatalogWorkspace() {
       </section>
 
       {pendingCommand && <div className={styles.notice} role="status">
-        Guardado pendiente de confirmar · {pendingCommand.patch.name}. <button className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Confirmar guardado pendiente</button>
+        Save awaiting confirmation · {pendingCommand.patch.name}. <button className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Confirm pending save</button>
       </div>}
       {error ? <div className={`${styles.notice} ${styles.error}`}>{error}</div> : null}
       {message ? <div className={styles.notice}>{message}</div> : null}
@@ -356,7 +360,7 @@ export function ServiceCatalogWorkspace() {
 
       <section className={styles.toolbar}>
         <div className={styles.search}><input className={styles.input} placeholder="Search name, category, SKU or description…" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-        <div className={styles.filters}>{filters.map((value) => <button key={value} className={`${styles.filter} ${filter === value ? styles.filterActive : ''}`} type="button" onClick={() => setFilter(value)}>{value}</button>)}</div>
+        <div className={styles.filters}>{filters.map((value) => <button key={value} className={`${styles.filter} ${filter === value ? styles.filterActive : ''}`} type="button" onClick={() => setFilter(value)}>{catalogLabels[value]}</button>)}</div>
       </section>
 
       <section className={styles.layout}>
@@ -368,7 +372,7 @@ export function ServiceCatalogWorkspace() {
               <button key={item.id} className={`${styles.row} ${selected?.id === item.id ? styles.rowActive : ''}`} type="button" onClick={() => setSelectedId(item.id)}>
                 <div>
                   <div className={styles.rowTitle}><strong>{item.name}</strong>{item.active === false ? <span className={`${styles.pill} ${styles.inactive}`}>Inactive</span> : null}</div>
-                  <div className={styles.rowMeta}>{catalogItemType(item)} · {item.category}{item.sku ? ` · ${item.sku}` : ''}</div>
+                  <div className={styles.rowMeta}>{catalogLabels[catalogItemType(item)]} · {categoryLabel(item.category)}{item.sku ? ` · ${item.sku}` : ''}</div>
                 </div>
                 <div className={styles.rowRight}><strong>{pricingLabel(item)}</strong>{migrationPill(item)}</div>
               </button>
@@ -380,7 +384,7 @@ export function ServiceCatalogWorkspace() {
           {selected ? (
             <div className={styles.detail}>
               <div className={styles.detailTop}>
-                <div><div className={styles.eyebrow}>{catalogItemType(selected)}</div><h2>{selected.name}</h2><p>{selected.category}{selected.sku ? ` · SKU ${selected.sku}` : ''}</p></div>
+                <div><div className={styles.eyebrow}>{catalogLabels[catalogItemType(selected)]}</div><h2>{selected.name}</h2><p>{categoryLabel(selected.category)}{selected.sku ? ` · SKU ${selected.sku}` : ''}</p></div>
                 <div className={styles.detailActions}>
                   {editable ? <button className={styles.button} type="button" onClick={() => openEdit(selected)}>Edit</button> : null}
                   {editable ? <button className={`${styles.button} ${selected.active === false ? '' : styles.danger}`} type="button" disabled={saving} onClick={() => void toggleActive(selected)}>{selected.active === false ? 'Activate' : 'Deactivate'}</button> : null}
@@ -407,13 +411,13 @@ export function ServiceCatalogWorkspace() {
               ) : null}
 
               {catalogItemType(selected) === 'Producto' ? <section className={styles.section}>
-                <h3>Existencias por ubicación</h3>
-                <p>La ficha guarda el artículo y su precio. Inventario muestra las unidades físicas, reservadas y disponibles en el depósito y en cada van.</p>
+                <h3>Stock by location</h3>
+                <p>The catalog stores the item and its price. Inventory shows on-hand, reserved and available quantities in the warehouse and each van.</p>
                 <div className={styles.actions}>
                   {principal && ['super_admin', 'operations', 'warehouse'].includes(principal.role) &&
-                    <Link className={styles.button} href={'/inventory/?inventoryView=warehouse&itemKind=product&itemId=' + encodeURIComponent(selected.id)}>Ver existencias</Link>}
+                    <Link className={styles.button} href={'/inventory/?inventoryView=warehouse&itemKind=product&itemId=' + encodeURIComponent(selected.id)}>View stock</Link>}
                   {commercialWorkspaceEnabled && principal && ['super_admin', 'operations', 'office_operator', 'finance'].includes(principal.role) &&
-                    <Link className={styles.button} href="/expenses/?view=supplier-bills">Facturas de proveedor</Link>}
+                    <Link className={styles.button} href="/expenses/?view=supplier-bills">Supplier Bills</Link>}
                 </div>
               </section> : null}
             </div>
@@ -425,7 +429,7 @@ export function ServiceCatalogWorkspace() {
         <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeEditor(); }}>
           <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="Catalog editor">
             <header className={styles.drawerHeader}>
-              <div><div className={styles.eyebrow}>{editingId ? 'Edit canonical record' : 'New canonical record'}</div><h2>{editingId ? 'Edit catalog item' : 'Create catalog item'}</h2><p>Los cambios se guardan con control de versión. Si otro operador modifica el artículo, tu borrador se conserva.</p></div>
+              <div><div className={styles.eyebrow}>{editingId ? 'Edit canonical record' : 'New canonical record'}</div><h2>{editingId ? 'Edit catalog item' : 'Create catalog item'}</h2><p>Changes are versioned. If another operator edits this item, your draft is preserved.</p></div>
               <button className={styles.close} type="button" disabled={saving} onClick={closeEditor}>×</button>
             </header>
             <fieldset className={styles.drawerBody} disabled={saving || Boolean(pendingCommand)} style={{ border: 0, margin: 0, minWidth: 0 }}>
@@ -438,49 +442,55 @@ export function ServiceCatalogWorkspace() {
                   <label className={styles.field}><span>Type</span><select className={styles.select} value={draft.itemType} onChange={(event) => updateItemType(event.target.value as CatalogItemType)} disabled={Boolean(editingId)}><option value="Servicio">Service</option><option value="Producto">Product</option></select><small>{editingId ? 'Type is fixed after creation to protect catalog references.' : 'Choose whether this record is a service or sellable product.'}</small></label>
                   <label className={styles.field}><span>SKU</span><input className={styles.input} value={draft.sku} onChange={(event) => setDraft((current) => ({ ...current, sku: event.target.value }))} /></label>
                   {draft.itemType === 'Producto' && <>
-                    <label className={styles.field}><span>Tipo de inventario</span>
+                    <label className={styles.field}><span>Inventory type</span>
                       <select className={styles.select} disabled={Boolean(editingBase?.inventoryUse)} value={draft.inventoryUse || 'equipment'}
                         onChange={event => setDraft(current => ({ ...current, inventoryUse: event.target.value as CatalogItem['inventoryUse'] }))}>
-                        <option value="equipment">Equipo o producto por pieza</option>
-                        <option value="material">Material para la venta</option>
-                        <option value="consumable">Insumo para la venta</option>
+                        <option value="equipment">Equipment or individual product</option>
+                        <option value="material">Material for sale</option>
+                        <option value="consumable">Supply for sale</option>
                       </select>
                     </label>
-                    <label className={styles.field}><span>Unidad de inventario y venta</span>
+                    <label className={styles.field}><span>Stock and sales unit</span>
                       <input className={styles.input} disabled={Boolean(editingBase?.inventoryUnit)} maxLength={80} list="stock-units"
-                        placeholder="unidad" value={draft.inventoryUnit ?? ''} onChange={event => setDraft(current => ({ ...current, inventoryUnit: event.target.value }))} />
-                      <datalist id="stock-units"><option value="m">Metro</option><option value="unidad">Pieza completa</option></datalist>
+                        placeholder="unit" value={draft.inventoryUnit === 'unidad' ? 'unit' : draft.inventoryUnit ?? ''} onChange={event => setDraft(current => ({ ...current, inventoryUnit: event.target.value }))} />
+                      <datalist id="stock-units"><option value="m">Meter</option><option value="unidad">Whole unit</option></datalist>
                       <small>{draft.inventoryUse === 'material' && isMeterUnit(draft.inventoryUnit)
-                        ? 'Precio por metro. Puedes recibir rollos de distinta longitud y vender solo los metros usados.'
+                        ? 'Price per meter. Receive rolls of different lengths and sell only the meters used.'
                         : isPieceUnit(draft.inventoryUnit) || !draft.inventoryUse || draft.inventoryUse === 'equipment'
-                          ? 'Las piezas se venden por unidades enteras. Para cable elige Material para la venta y usa m.'
-                          : 'Para metros usa m. Para artículos como brackets usa unidad.'}</small>
+                          ? 'Pieces are sold in whole units. For cable, select Material for sale and use m.'
+                          : 'Use m for meters and unit for individual items such as brackets.'}</small>
                     </label>
                   </>}
-                  <label className={styles.field}><span>Category</span><input className={styles.input} value={draft.category} onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))} /></label>
+                  <label className={styles.field}><span>Category</span><input className={styles.input} value={categoryLabel(draft.category)} onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))} /></label>
                 </div>
                 <div style={{ display: 'flex', gap: 18, marginTop: 9 }}><label className={styles.checkbox}><input type="checkbox" checked={draft.active} onChange={(event) => setDraft((current) => ({ ...current, active: event.target.checked }))} />Active</label></div>
                 {draft.itemType === 'Servicio' ? <div className={styles.notice} style={{ marginTop: 10 }}>Need this service as a fast appointment category? Configure it separately in <strong>System Settings → Appointment Work Types</strong>. Detailed BTU services remain here without cluttering Scheduling.</div> : null}
               </section>
 
               <section className={styles.formSection}>
-                <header><strong>Sales</strong><span>Descripción y precio de venta al cliente.</span></header>
+                <header><strong>Sales</strong><span>Customer-facing description and selling price.</span></header>
                 <label className={styles.field}><span>Description</span><textarea className={styles.textarea} value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} /></label>
                 <div className={styles.grid2} style={{ marginTop: 9 }}>
-                  <label className={styles.field}><span>Price (AWG)</span><input className={styles.input} type="number" min="0" step="0.01" value={draft.basePrice} onChange={(event) => setDraft((current) => ({ ...current, basePrice: event.target.value }))} /><small>Vacío = por cotizar. Cero debe escribirse explícitamente.</small></label>
-                  <label className={styles.field}><span>Income account</span><input className={styles.input} value={incomeAccountPlaceholder(draft.itemType)} disabled /><small>Reference only for now. It is not yet connected to accounting postings or a chart of accounts.</small></label>
+                  <label className={styles.field}><span>Price (AWG)</span><input className={styles.input} type="number" min="0" step="0.01" value={draft.basePrice} onChange={(event) => setDraft((current) => ({ ...current, basePrice: event.target.value }))} /><small>Leave blank for an estimate. Enter 0 explicitly for a zero price.</small></label>
+                  {commercialWorkspaceEnabled ? (
+                    <div className={styles.field}><span>Income account</span>
+                      <small>Select the income account on an Invoice or Estimate. Finance can save it as the default for this item.</small>
+                    </div>
+                  ) : (
+                    <label className={styles.field}><span>Income account</span><input className={styles.input} value={incomeAccountPlaceholder(draft.itemType)} disabled /><small>For reference only.</small></label>
+                  )}
                 </div>
               </section>
 
               {canApprove && policyEditor && policyEditor.owner === principal?.userId && policyEditor.id === (editingId ?? draftId) && <section className={styles.formSection}>
-                <header><strong>Distribución y precio por artículo</strong><span>Define marketing, ganancia y operaciones para este producto o servicio. Para un insumo de uso interno, registra el gasto o consumo correspondiente.</span></header>
-                {policyEditor.status === 'loading' ? <p role="status">Consultando la regla de este artículo…</p>
-                  : policyEditor.status === 'error' ? <div className={styles.notice} role="alert">{policyEditor.error} El guardado básico conserva la distribución vigente.
-                    <button className={styles.button} onClick={() => preparePolicy(policyEditor.id, true)}>Volver a consultar</button></div>
+                <header><strong>Item allocation and pricing</strong><span>Set marketing, profit and operations allocations for this product or service. Record the expense or usage for internal supplies separately.</span></header>
+                {policyEditor.status === 'loading' ? <p role="status">Loading the item rule…</p>
+                  : policyEditor.status === 'error' ? <div className={styles.notice} role="alert">{policyEditor.error} Saving the item alone preserves the current allocation.
+                    <button className={styles.button} onClick={() => preparePolicy(policyEditor.id, true)}>Try again</button></div>
                   : <>
                     <label className={styles.checkbox}><input type="checkbox" checked={policyEditor.enabled}
                       onChange={e => setPolicyEditor({ ...policyEditor, enabled: e.target.checked })} />
-                      {policyEditor.original ? 'Editar la regla de este artículo' : 'Configurar la regla de este artículo'}</label>
+                      {policyEditor.original ? 'Edit this item’s rule' : 'Set up this item’s rule'}</label>
                     {policyEditor.enabled && <CatalogAllocationFields draft={policyEditor.draft}
                       change={next => setPolicyEditor({ ...policyEditor, draft: next })} price={draft.basePrice}
                       physicalProduct={draft.itemType === 'Producto'} priceMode={draft.pricingDefinition.mode} setPrice={basePrice => setDraft(current => ({ ...current, basePrice }))} />}
@@ -496,7 +506,7 @@ export function ServiceCatalogWorkspace() {
                 </section>
               ) : null}
             </fieldset>
-            {pendingCommand && <div className={styles.notice}>Este guardado requiere confirmación. <button type="button" className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Reintentar el guardado original</button></div>}
+            {pendingCommand && <div className={styles.notice}>This save requires confirmation. <button type="button" className={styles.button} disabled={saving} onClick={() => void recoverSave()}>Retry original save</button></div>}
             <footer className={styles.drawerFooter}><button className={styles.button} type="button" disabled={saving} onClick={closeEditor}>Cancel</button><button className={`${styles.button} ${styles.primary}`} type="button" disabled={saving || Boolean(pendingCommand) || (canApprove && policyEditor?.status === 'loading')} onClick={() => void save()}>{saving ? 'Saving…' : 'Save canonical item'}</button></footer>
           </aside>
         </div>

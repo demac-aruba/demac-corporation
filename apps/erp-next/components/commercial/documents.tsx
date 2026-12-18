@@ -27,7 +27,7 @@ export function CommercialPayments() {
   const { principal } = useAuth();
   const [type, setType] = useState<DocumentType>('invoice');
   if (!isAuthenticatedRouteAllowed('/payments', principal.role))
-    return <p role="alert">Necesitas acceso a cobros y anticipos.</p>;
+    return <p role="alert">You need access to payments and deposits.</p>;
   return (
     <Workspace
       key={[principal.userId, principal.role, type].join(':')}
@@ -38,7 +38,7 @@ export function CommercialPayments() {
   );
 }
 type Page = { documents: CommercialDocument[]; nextCursor: string | null };
-const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo completar la solicitud.');
+const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'Could not complete the request.');
 
 function Workspace({ type, uid, changeCollection }: {
   type: DocumentType;
@@ -100,7 +100,7 @@ function Workspace({ type, uid, changeCollection }: {
         const result = await commercialRequest<DocumentRead>('get_document', { id });
         if (active() && n === readGeneration.current) {
           if (changeCollection && (result.document.type !== type || result.document.id !== id))
-            throw Error('Verifica el número y el tipo de documento seleccionado.');
+            throw Error('Check the document number and type.');
           if (changeCollection) setLookup(result.document.number);
           setSelected(result);
           setEditor(false);
@@ -149,7 +149,7 @@ function Workspace({ type, uid, changeCollection }: {
 
   async function send(command: PendingCommand) {
     if (flight.current || storageError || !active())
-      throw Error('La operación no está disponible. Actualiza la pantalla.');
+      throw Error('This action is unavailable. Refresh the page.');
     flight.current = true;
     setWriting(true);
     setError('');
@@ -187,7 +187,7 @@ function Workspace({ type, uid, changeCollection }: {
       clearPending(window.sessionStorage, command);
       setPending(null);
       if (command.action === 'save_item_account') {
-        setNotice('Cuenta predeterminada guardada.');
+        setNotice('Default account saved.');
         return;
       }
       if (result.document) {
@@ -200,20 +200,20 @@ function Workspace({ type, uid, changeCollection }: {
         }
         setNotice(result.adjustment?.number
           ? result.adjustment.number + (command.action === 'issue_credit_note'
-            ? ' · Nota de crédito emitida.'
-            : ' · Reembolso registrado.')
+            ? ' · Credit note issued.'
+            : ' · Refund recorded.')
           : result.receipt?.number
           ? result.receipt.number + (command.action === 'record_estimate_payment'
-            ? ' · Anticipo registrado en Cash.'
-            : ' · Pago registrado.')
-          : doc.number + ' · Operación registrada.');
+            ? ' · Deposit recorded in Cash.'
+            : ' · Payment recorded.')
+          : doc.number + ' · Operation recorded.');
         setEditor(false);
         setEditingDoc(null);
         setAppointment('');
         await readDocument(doc.id);
         await loadList();
       } else if (command.action === 'update_invoice_stock') {
-        setNotice('Movimiento de inventario registrado.');
+        setNotice('Inventory movement recorded.');
         await readDocument(String(command.data.invoiceId));
       }
     } catch (e) {
@@ -225,7 +225,7 @@ function Workspace({ type, uid, changeCollection }: {
     }
   }
   async function submit(action: string, data: Record<string, unknown>) {
-    if (pending) throw Error('Recupera primero la operación anterior.');
+    if (pending) throw Error('Recover the previous operation first.');
     await send({ userId: uid, requestId: crypto.randomUUID(), action, data });
   }
   const lock = writing || !!pending || storageError;
@@ -256,32 +256,32 @@ function Workspace({ type, uid, changeCollection }: {
     <main className={styles.workspace}>
       <header className={styles.head}>
         <div>
-          <h1>{changeCollection ? 'Cobros y anticipos' : type === 'invoice' ? 'Facturas' : 'Cotizaciones'}</h1>
+          <h1>{changeCollection ? 'Payments' : type === 'invoice' ? 'Invoices' : 'Estimates'}</h1>
         </div>
         <div className={styles.actions}>
           {changeCollection ? (
             <>
               <button type="button" className={type === 'invoice' ? 'btn primary' : 'btn'}
                 aria-pressed={type === 'invoice'} disabled={lock || editor} onClick={() => changeCollection('invoice')}>
-                Facturas
+                Invoices
               </button>
               <button type="button" className={type === 'estimate' ? 'btn primary' : 'btn'}
                 aria-pressed={type === 'estimate'} disabled={lock || editor} onClick={() => changeCollection('estimate')}>
-                Cotizaciones
+                Estimates
               </button>
             </>
           ) : (
             <>
-              <a className="btn" href="/catalog/">Catálogo</a>
-              <a className="btn" href="/expenses/accounts/">Plan de cuentas</a>
+              <a className="btn" href="/catalog/">Catalog</a>
+              <a className="btn" href="/expenses/accounts/">Chart of Accounts</a>
             </>
           )}
           <button type="button" className="btn" disabled={lock || loading} onClick={reopen}>
-            Actualizar
+            Refresh
           </button>
           {!changeCollection && access?.canSell && (
             <button type="button" className="btn primary" disabled={lock} onClick={start}>
-              Nueva {documentLabel[type].toLowerCase()}
+              New {documentLabel[type]}
             </button>
           )}
         </div>
@@ -293,15 +293,15 @@ function Workspace({ type, uid, changeCollection }: {
           if (id && !reading) selectDocument(id);
         }}>
           <p>{type === 'invoice'
-            ? 'Abre una factura para verificar el saldo y registrar el pago. Los cobros de citas se registran desde la cita.'
-            : 'Abre una cotización aprobada para registrar un anticipo. Si ya se convirtió, consulta la factura vinculada.'}</p>
+            ? 'Open an invoice to check the balance and record a payment. Record appointment payments from the appointment.'
+            : 'Open an approved estimate to record a deposit. If you already converted it, open the linked invoice.'}</p>
           <div className={styles.actions}>
-            <label>Número de {documentLabel[type].toLowerCase()}
+            <label>{documentLabel[type]} number
               <input name="number" required maxLength={80} autoComplete="off" disabled={lock || reading}
                 value={lookup} onChange={(event) => setLookup(event.target.value)}
-                pattern=".*\S.*" placeholder={type === 'invoice' ? 'DEMAC-INV-AAAA-000001' : 'DEMAC-EST-AAAA-000001'} />
+                pattern=".*\S.*" placeholder={type === 'invoice' ? 'DEMAC-INV-YYYY-######' : 'DEMAC-EST-YYYY-######'} />
             </label>
-            <button className="btn" type="submit" disabled={lock || reading}>Buscar por número</button>
+            <button className="btn" type="submit" disabled={lock || reading}>Find by Number</button>
           </div>
         </form>
       )}
@@ -317,14 +317,14 @@ function Workspace({ type, uid, changeCollection }: {
       )}
       {pending && (
         <div role="status" className={styles.notice}>
-          Hay una operación pendiente de confirmación.{' '}
+          An operation is awaiting confirmation.{' '}
           <button
             className="btn"
             type="button"
             disabled={writing}
             onClick={() => void send(pending).catch(() => undefined)}
           >
-            {writing ? 'Confirmando…' : 'Recuperar resultado'}
+            {writing ? 'Confirming…' : 'Recover Result'}
           </button>
         </div>
       )}
@@ -345,7 +345,7 @@ function Workspace({ type, uid, changeCollection }: {
           }}
         />
       )}
-      {reading && <p role="status">Cargando documento…</p>}
+      {reading && <p role="status">Loading document…</p>}
       {selected && !editor && access && (
         <DocumentDetail
           key={selected.document.id + ':' + selected.document.version}
@@ -362,16 +362,16 @@ function Workspace({ type, uid, changeCollection }: {
         />
       )}
       <section className={styles.panel}>
-        <h2>{type === 'invoice' ? 'Registro de facturas' : 'Registro de cotizaciones'}</h2>
+        <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
         {records.length > 0 && (
           <div className={styles.scroll}>
             <table>
               <thead>
                 <tr>
-                  <th>Número</th>
-                  <th>Cliente</th>
-                  <th>Fecha</th>
-                  <th>Estado</th>
+                  <th>Number</th>
+                  <th>Customer</th>
+                  <th>Date</th>
+                  <th>Status</th>
                   <th>Total</th>
                 </tr>
               </thead>
@@ -393,10 +393,10 @@ function Workspace({ type, uid, changeCollection }: {
                     <td>{statusLabel[d.status]}</td>
                     <td>
                       {money(d.totalCents)}
-                      {!!d.creditedCents && <small>Venta neta {money(d.totalCents - d.creditedCents)}</small>}
-                      {!!d.refundDueCents && <small>Por devolver {money(d.refundDueCents)}</small>}
+                      {!!d.creditedCents && <small>Net sales {money(d.totalCents - d.creditedCents)}</small>}
+                      {!!d.refundDueCents && <small>Refund due {money(d.refundDueCents)}</small>}
                       {d.type === 'estimate' && d.status === 'approved' && !!d.receivedCents && d.balanceCents != null && (
-                        <small>Anticipos {money(d.receivedCents)} · Pendiente {money(d.balanceCents)}</small>
+                        <small>Deposits {money(d.receivedCents)} · Pending {money(d.balanceCents)}</small>
                       )}
                     </td>
                   </tr>
@@ -406,9 +406,9 @@ function Workspace({ type, uid, changeCollection }: {
           </div>
         )}
         {loading ? (
-          <p role="status">Consultando documentos…</p>
+          <p role="status">Loading documents…</p>
         ) : !records.length && !error ? (
-          <p>Todavía no hay documentos emitidos.</p>
+          <p>No documents have been issued yet.</p>
         ) : null}
         {cursor && (
           <button
@@ -417,7 +417,7 @@ function Workspace({ type, uid, changeCollection }: {
             disabled={loading || lock}
             onClick={() => void loadList(cursor)}
           >
-            Cargar más documentos
+            Load More Documents
           </button>
         )}
       </section>

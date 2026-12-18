@@ -95,20 +95,20 @@ export type AppointmentSource = {
   receipts: SourceReceipt[];
 };
 export const money = (cents: number) =>
-  'Afl ' + (cents / 100).toLocaleString('es', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  'Afl ' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // Use the unit captured on the sale. Looking up today's catalog when reprinting
 // an older invoice could give a different meaning to its quantity.
 export function saleUnit(unit?: string) {
   if (!unit) return '';
   if (isMeterUnit(unit)) return 'm';
-  if (isPieceUnit(unit)) return 'ud.';
+  if (isPieceUnit(unit)) return 'unit';
   return unit;
 }
 export function saleQuantity(line: Pick<SaleLine, 'quantity' | 'inventoryUnit'>) {
   const unit = saleUnit(line.inventoryUnit);
-  const suffix = unit === 'ud.' && line.quantity !== 1 ? 'uds.' : unit;
-  return [line.quantity.toLocaleString('es', { maximumFractionDigits: 3 }), suffix].filter(Boolean).join(' ');
+  const suffix = unit === 'unit' && line.quantity !== 1 ? 'units' : unit;
+  return [line.quantity.toLocaleString('en-US', { maximumFractionDigits: 3 }), suffix].filter(Boolean).join(' ');
 }
 export function saleRate(line: Pick<SaleLine, 'unitCents' | 'inventoryUnit'>) {
   const unit = saleUnit(line.inventoryUnit);
@@ -130,8 +130,8 @@ export function arubaDate() {
     day: '2-digit',
   }).format(new Date());
 }
-export const statusLabel = { issued: 'Emitida', approved: 'Aprobada', converted: 'Facturada' };
-export const documentLabel = { estimate: 'Cotización', invoice: 'Factura' };
+export const statusLabel = { issued: 'Issued', approved: 'Approved', converted: 'Invoiced' };
+export const documentLabel = { estimate: 'Estimate', invoice: 'Invoice' };
 
 export function incomeChoices(accounts: IncomeAccount[]) {
   // Only active posting accounts can classify a sale. Display the complete hierarchy.
@@ -167,9 +167,9 @@ export type StockLine = {
   version: number;
 };
 export const methodLabel: Record<string, string> = {
-  cash: 'Efectivo',
-  transfer: 'Transferencia bancaria',
-  pos: 'Tarjeta (POS / Swipe)',
+  cash: 'Cash',
+  transfer: 'Bank transfer',
+  pos: 'Card (POS / Swipe)',
   suave: 'SUAVE',
 };
 
@@ -178,5 +178,5 @@ export function availableCredit(doc: CommercialDocument, line: SaleLine) {
     (event.lines?.find(item => item.lineId === line.id)?.amountCents ?? 0), line.totalCents);
 }
 export function adjustmentLabel(event: InvoiceAdjustment) {
-  return event.type === 'credit_note' ? 'Nota de crédito' : 'Reembolso';
+  return event.type === 'credit_note' ? 'Credit Note' : 'Refund';
 }

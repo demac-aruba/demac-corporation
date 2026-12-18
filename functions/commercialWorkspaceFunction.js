@@ -12,6 +12,12 @@ exports.commercialWorkspace = onRequest(
     getConfig: () => ({
       enabled: process.env.DEMAC_COMMERCIAL_ENABLED === 'true',
       startDate: process.env.DEMAC_COMMERCIAL_START_DATE,
+      // Always pass this object. A missing live setting must never select
+      // annual numbering from the practice environment.
+      documentStarts: {
+        INV: process.env.DEMAC_COMMERCIAL_INVOICE_START,
+        EST: process.env.DEMAC_COMMERCIAL_ESTIMATE_START,
+      },
     }),
     verifyIdToken: (token, revoked) => getAuth().verifyIdToken(token, revoked),
   }),

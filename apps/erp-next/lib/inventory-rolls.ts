@@ -1,5 +1,5 @@
 import type { InventoryItem, InventoryRoll } from './inventory-authority';
-import { isMeterUnit } from '../../../functions/inventoryUnits.js';
+import { isMeterUnit, isPieceUnit } from '../../../functions/inventoryUnits.js';
 
 const millis = (value: number) => Math.round(value * 1000);
 
@@ -22,6 +22,10 @@ export function stockByRoll(item: InventoryItem, locationId: string) {
   return { rolls, available: available / 1000, looseAvailable: Math.max(0, available - inRolls) / 1000 };
 }
 
+export function stockUnitLabel(unit?: string) {
+  return isMeterUnit(unit) ? 'm' : isPieceUnit(unit) ? 'ea' : unit?.trim() ?? '';
+}
+
 export function rollLabel(roll: InventoryRoll) {
-  return roll.remaining + ' de ' + roll.capacity + ' m · ' + roll.id;
+  return roll.remaining + ' of ' + roll.capacity + ' m · ' + roll.id;
 }

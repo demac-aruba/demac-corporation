@@ -19,11 +19,11 @@ type Props = {
 };
 
 const funds = [
-  ['restock', 'Reposición', '#2674cc'],
-  ['taxes', 'Impuesto', '#e4a43b'],
+  ['restock', 'Replacement', '#2674cc'],
+  ['taxes', 'Tax', '#e4a43b'],
   ['marketing', 'Marketing', '#896ada'],
-  ['profit', 'Ganancia prevista', '#25936e'],
-  ['operations', 'Operaciones', '#48a3b3'],
+  ['profit', 'Projected profit', '#25936e'],
+  ['operations', 'Operations', '#48a3b3'],
 ] as const;
 
 const analysisIcons = {
@@ -47,7 +47,7 @@ function percent(bps: bigint | null) {
 }
 
 function itemName(line: BillLine, index: number) {
-  return line.description.trim() || 'Artículo ' + (index + 1);
+  return line.description.trim() || 'Item ' + (index + 1);
 }
 
 function Kpi({ icon, label, value, detail, tone }: {
@@ -88,47 +88,47 @@ function MarketPanel({ bill, results, updateLine }: Pick<Props, 'bill' | 'result
   function editMarket(changes: Partial<MarketReference>) {
     updateLine(selected, { market: { ...market, ...changes } });
   }
-  const position = valid?.position === 'below' ? 'por debajo' : 'por encima';
+  const position = valid?.position === 'below' ? 'below' : 'above';
 
   return <section className={s.panel}>
-    <PanelHeader title="Comparación con el mercado" icon={<ChartIcon name="scale" />}
+    <PanelHeader title="Market Comparison" icon={<ChartIcon name="scale" />}
       badge={line && <span className={s.badge} data-sample={!!market.simulated}>
-        {market.simulated ? 'Referencia simulada' : valid ? 'Referencia ingresada' : 'Sin comparar'}
+        {market.simulated ? 'Simulated reference' : valid ? 'Reference entered' : 'No comparison'}
       </span>}>
-      Compara el precio de venta por unidad con una cotización equivalente en florines.
+      Compare the selling price per unit with a comparable estimate in florins.
     </PanelHeader>
-    {!line ? <p className={s.note}>Agrega un artículo para venta para comparar su precio.</p> : <>
-      <label className={s.marketChoice}>Artículo
+    {!line ? <p className={s.note}>Add an item for sale to compare its price.</p> : <>
+      <label className={s.marketChoice}>Item
         <select value={selected} onChange={event => setChosen(Number(event.target.value))}>
           {indices.map(index => <option key={index} value={index}>{itemName(bill.lines[index], index)}</option>)}
         </select>
       </label>
       <div className={s.compare}>
-        <div><small>Precio DEMAC</small><b>{money(price)}</b></div>
-        <div><small>{market.simulated ? 'Referencia de ejemplo' : 'Referencia de mercado'}</small>
+        <div><small>DEMAC price</small><b>{money(price)}</b></div>
+        <div><small>{market.simulated ? 'Sample reference' : 'Market reference'}</small>
           <b>{money(valid?.referencePrice)}</b></div>
-        <div><small>Diferencia</small>{valid ? <><b className={s.marketResult}>
-          {valid.position === 'equal' ? 'Mismo precio' : percent(valid.differenceBps < 0n ? -valid.differenceBps : valid.differenceBps) + ' ' + position}
+        <div><small>Difference</small>{valid ? <><b className={s.marketResult}>
+          {valid.position === 'equal' ? 'Same price' : percent(valid.differenceBps < 0n ? -valid.differenceBps : valid.differenceBps) + ' ' + position}
         </b><small>{valid.difference > 0n ? '+' : ''}{money(valid.difference)}</small></> : <b>—</b>}</div>
       </div>
-      {valid && <p className={s.source}>Fuente: {market.source} · {market.date}</p>}
+      {valid && <p className={s.source}>Source · {market.source} · {market.date}</p>}
       <details className={s.referenceDetails} key={selected}>
-        <summary>{line.market ? 'Editar referencia' : 'Ingresar referencia de mercado'}</summary>
+        <summary>{line.market ? 'Edit reference' : 'Enter market reference'}</summary>
         <div className={s.referenceFields}>
-          <label>Precio de referencia (Afl/u)<input inputMode="decimal" maxLength={16} value={market.price}
+          <label>Reference price (Afl/unit)<input inputMode="decimal" maxLength={16} value={market.price}
             onChange={event => editMarket({ price: event.target.value })} /></label>
-          <label>Fuente de la cotización<input value={market.source} maxLength={240}
+          <label>Estimate source<input value={market.source} maxLength={240}
             onChange={event => editMarket({ source: event.target.value })} /></label>
-          <label>Fecha de la cotización<input type="date" value={market.date}
+          <label>Estimate date<input type="date" value={market.date}
             onChange={event => editMarket({ date: event.target.value })} /></label>
           <label className={s.check}><input type="checkbox" checked={!!market.simulated}
-            onChange={event => editMarket({ simulated: event.target.checked })} />Referencia simulada</label>
+            onChange={event => editMarket({ simulated: event.target.checked })} />Simulated reference</label>
         </div>
       </details>
-      {price == null && <p className={s.note}>Completa el costo, los porcentajes y un precio válido para comparar este artículo.</p>}
-      {comparison?.status === 'incomplete' && <p className={s.note}>Completa el precio, la fuente y la fecha de la cotización.</p>}
-      {comparison?.status === 'invalid' && <p className={s.note}>Revisa el precio de referencia y la fecha. El importe debe ser mayor que cero y tener hasta dos decimales.</p>}
-      <p className={s.marketNote}><ChargeIcon name="info" />{captured} de {indices.length} artículos de venta con cotización ingresada y fechada (excluye simulaciones).</p>
+      {price == null && <p className={s.note}>Enter the cost, percentages and a valid price to compare this item.</p>}
+      {comparison?.status === 'incomplete' && <p className={s.note}>Enter the estimate price, source and date.</p>}
+      {comparison?.status === 'invalid' && <p className={s.note}>Check the reference price and date. Enter an amount greater than zero with up to two decimal places.</p>}
+      <p className={s.marketNote}><ChargeIcon name="info" />Dated estimates entered for {captured} of {indices.length} items for sale (excluding simulations).</p>
     </>}
   </section>;
 }
@@ -151,59 +151,59 @@ export function PricePurchaseAnalysis({ bill, results: original, summary: base, 
   const needsReview = negativeNames.length > 0 || analysis.operationsShortfall > 0n;
   const showUnits = analysis.productUnits !== null && !salesPartial;
   const salesScope = showUnits
-    ? analysis.productUnits!.toLocaleString('en-US') + (analysis.productUnits === 1n ? ' unidad' : ' unidades')
-    : count + (count === 1 ? ' artículo de venta calculado' : ' artículos de venta calculados');
+    ? analysis.productUnits!.toLocaleString('en-US') + (analysis.productUnits === 1n ? ' unit' : ' units')
+    : count + (count === 1 ? ' priced item' : ' priced items');
   const opPercent = percent(percentOf(totals.operations, totals.sales));
   const targetPercent = percent(percentOf(analysis.operationsTarget, totals.sales));
-  let verdict = 'La proyección cubre la meta de operaciones';
-  if (negativeNames.length > 0) verdict = negativeNames.length === 1 ? 'Revisar ' + negativeNames[0] : 'Revisar ' + negativeNames.length + ' artículos';
-  else if (needsReview) verdict = 'Operaciones queda por debajo de la meta';
-  else if (!hasSales) verdict = 'Faltan artículos con precio de venta';
-  else if (salesPartial || costsPartial) verdict = 'Completa los datos pendientes';
-  const purchaseNote = costsPartial ? 'Costos pendientes en las líneas ' + purchasePendingLines.join(', ') + '.' : 'Costo puesto en depósito';
-  const salesNote = salesPartial ? 'Proyección parcial · líneas pendientes: ' + pendingLines.join(', ') : 'A precios sugeridos';
+  let verdict = 'The forecast meets the operations target';
+  if (negativeNames.length > 0) verdict = negativeNames.length === 1 ? 'Review ' + negativeNames[0] : 'Review ' + negativeNames.length + ' items';
+  else if (needsReview) verdict = 'Operations fall short of the target';
+  else if (!hasSales) verdict = 'Enter selling prices for items';
+  else if (salesPartial || costsPartial) verdict = 'Complete the missing information';
+  const purchaseNote = costsPartial ? 'Costs pending on lines ' + purchasePendingLines.join(', ') + '.' : 'Cost delivered to the warehouse';
+  const salesNote = salesPartial ? 'Partial forecast · pending lines ' + pendingLines.join(', ') : 'At suggested prices';
   const purchaseLines = [
-    ['Mercancía en florines', purchase.converted], ['Banco / wire', purchase.wire],
-    ['Importación + shipping', purchase.shipping],
+    ['Merchandise in florins', purchase.converted], ['Bank fee', purchase.wire],
+    ['Import and shipping', purchase.shipping],
   ] as const;
   const imported = bill.currency === 'USD';
   const currency = imported ? 'USD' : 'Afl';
 
   return <div className={s.analysis}>
     {forecast.summary && <div className={s.scenario}>
-      <div role="group" aria-label="Escenario de venta">
-        <button aria-pressed={!offer} onClick={() => setShowOffer(false)}>Precio normal</button>
-        <button aria-pressed={!!offer} onClick={() => setShowOffer(true)}>Con descuento</button>
+      <div role="group" aria-label="Sales scenario">
+        <button aria-pressed={!offer} onClick={() => setShowOffer(false)}>Regular price</button>
+        <button aria-pressed={!!offer} onClick={() => setShowOffer(true)}>Discounted</button>
       </div>
-      <span>Descuento {salesPartial ? 'parcial' : 'total'} <b>{money(base.totals.sales - forecast.summary.totals.sales)}</b></span>
+      <span>{salesPartial ? 'Partial discount' : 'Total discount'} <b>{money(base.totals.sales - forecast.summary.totals.sales)}</b></span>
     </div>}
     {invalidIndex >= 0 && <div className={s.scenario}>
-      <span role="status">Se muestran los precios normales. Revisa el precio con descuento de la línea {invalidIndex + 1}.</span>
-      <button onClick={() => editItem(invalidIndex)}>Revisar artículo</button>
+      <span role="status">Regular prices are shown. Check the discounted price on line {invalidIndex + 1}.</span>
+      <button onClick={() => editItem(invalidIndex)}>Review item</button>
     </div>}
     <div className={s.kpis}>
       <Kpi icon={<InventoryIcon name="package" />} tone="blue"
-        label={costsPartial && hasCosts ? 'Inversión estimada parcial' : 'Inversión estimada'}
+        label={costsPartial && hasCosts ? 'Estimated investment (partial)' : 'Estimated investment'}
         value={hasCosts ? purchase.landed : null} detail={purchaseNote} />
       <Kpi icon={<ChartIcon name="sales" />} tone="indigo"
-        label={salesPartial && hasSales ? 'Venta proyectada parcial' : 'Venta proyectada'}
+        label={salesPartial && hasSales ? 'Projected sales (partial)' : 'Projected sales'}
         value={hasSales ? totals.sales : null} detail={hasSales && !salesPartial ? salesNote + ' · ' + money(analysis.recommendedSales) : salesNote} />
-      <Kpi icon={<ChartIcon name="margin" />} tone="teal" label={salesPartial && hasSales ? 'Margen bruto parcial' : 'Margen bruto'}
-        value={hasSales ? analysis.grossMargin : null} detail={hasSales ? percent(percentOf(analysis.grossMargin, totals.sales)) + ' de la venta proyectada' : 'Venta menos costo de los artículos vendidos'} />
-      <Kpi icon={<ChargeIcon name="money" />} tone="green" label={salesPartial && hasSales ? 'Ganancia prevista parcial' : 'Ganancia prevista'}
-        value={hasSales ? totals.profit : null} detail={hasSales ? 'Reserva objetivo · ' + percent(percentOf(totals.profit, totals.sales)) + ' de la venta' : 'Reserva por artículo'} />
+      <Kpi icon={<ChartIcon name="margin" />} tone="teal" label={salesPartial && hasSales ? 'Gross margin (partial)' : 'Gross margin'}
+        value={hasSales ? analysis.grossMargin : null} detail={hasSales ? percent(percentOf(analysis.grossMargin, totals.sales)) + ' of projected sales' : 'Sales less cost of goods sold'} />
+      <Kpi icon={<ChargeIcon name="money" />} tone="green" label={salesPartial && hasSales ? 'Projected profit (partial)' : 'Projected profit'}
+        value={hasSales ? totals.profit : null} detail={hasSales ? 'Target reserve · ' + percent(percentOf(totals.profit, totals.sales)) + ' of sales' : 'Reserve per item'} />
     </div>
 
     <div className={s.analysisGrid}>
       <section className={s.panel}>
-        <PanelHeader icon={<ChartIcon name="chart" />} title="Distribución de la venta">
-          {hasSales ? 'Proyección ' + (salesPartial ? 'parcial ' : '') + 'en florines para ' + salesScope + '.' : 'Completa los datos de venta para ver la distribución.'}
+        <PanelHeader icon={<ChartIcon name="chart" />} title="Sales Allocation">
+          {hasSales ? (salesPartial ? 'Partial forecast' : 'Forecast') + ' in florins for ' + salesScope + '.' : 'Complete the sales details to see the allocation.'}
         </PanelHeader>
         {hasSales && <>
           {totals.sales > 0n && totals.operations >= 0n
             ? <div className={s.bar} aria-hidden="true">{funds.map(([key, , color]) =>
               <span key={key} style={{ flexGrow: Number(totals[key]), background: color }} />)}</div>
-            : <p className={s.note}>{totals.sales === 0n ? 'El precio total es cero. Los porcentajes sobre la venta no se pueden calcular.' : 'Las reservas superan las ventas. El déficit de operaciones se muestra con signo negativo.'}</p>}
+            : <p className={s.note}>{totals.sales === 0n ? 'The total price is zero. Sales percentages cannot be calculated.' : 'Reserves exceed sales. The operations deficit appears as a negative amount.'}</p>}
           <div className={s.legend}>{funds.map(([key, name, color]) => <div key={key}>
             <span className={s.fundName}><i style={{ background: color }} />{name}</span>
             <b data-negative={totals[key] < 0n}>{amount(totals[key])}</b><small>{percent(percentOf(totals[key], totals.sales))}</small>
@@ -211,36 +211,36 @@ export function PricePurchaseAnalysis({ bill, results: original, summary: base, 
         </>}
       </section>
       <section className={s.decision} data-tone={needsReview ? 'warning' : hasSales && !salesPartial && !costsPartial ? 'success' : 'neutral'}>
-        <div className={s.decisionLabel}>{needsReview ? <InventoryIcon name="warning" /> : <ChargeIcon name={hasSales ? 'check' : 'info'} />}Evaluación de la compra</div>
+        <div className={s.decisionLabel}>{needsReview ? <InventoryIcon name="warning" /> : <ChargeIcon name={hasSales ? 'check' : 'info'} />}Purchase Assessment</div>
         <h2>{verdict}</h2>
-        {negativeNames.length > 0 && <p>{negativeNames.join(', ')}. El precio de venta deja un saldo negativo después de separar las reservas.</p>}
+        {negativeNames.length > 0 && <p>{negativeNames.join(', ')}. The selling price leaves a negative balance after reserves.</p>}
         {hasSales && <div className={s.decisionFoot}>
-          <div><small>Operaciones {salesPartial ? 'del subtotal' : 'del lote'}</small><strong>{opPercent} <span>/ meta {targetPercent}</span></strong></div>
-          <div><small>Faltan para la meta</small><strong>{money(analysis.operationsShortfall)}</strong></div>
+          <div><small>{salesPartial ? 'Subtotal operations' : 'Batch operations'}</small><strong>{opPercent} <span>/ target {targetPercent}</span></strong></div>
+          <div><small>Shortfall</small><strong>{money(analysis.operationsShortfall)}</strong></div>
         </div>}
       </section>
     </div>
 
     <section className={s.panel}>
-      <PanelHeader title="Precios por artículo" icon={<ChargeIcon name="grid" />} badge={hasSales && <span className={s.badge}>{salesScope}</span>}>
-        {offer ? 'Precios por unidad con los descuentos ingresados. Selecciona un artículo para editar su precio.' :
-          'Importes por unidad. Escribe un precio final o deja la casilla vacía para usar el sugerido.'}
+      <PanelHeader title="Item Pricing" icon={<ChargeIcon name="grid" />} badge={hasSales && <span className={s.badge}>{salesScope}</span>}>
+        {offer ? 'Unit prices include all entered discounts. Select an item to edit its price.' :
+          'Amounts are per unit. Enter a final price or leave it blank to use the suggested price.'}
       </PanelHeader>
       <div className={s.tableScroll}><table className={s.table}>
-        <thead><tr>{['Artículo', 'Cant.', 'Proveedor · ' + currency, 'Landed cost · Afl', 'Sugerido · Afl', offer ? 'Con descuento · Afl' : 'Precio de venta · Afl', 'Operaciones · Afl'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+        <thead><tr>{['Item', 'Qty.', 'Supplier · ' + currency, 'Landed cost · Afl', 'Suggested · Afl', offer ? 'Discounted · Afl' : 'Selling price · Afl', 'Operations · Afl'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
         <tbody>{bill.lines.map((line, index) => {
           const { cost, quote } = results[index];
           const name = itemName(line, index);
           return <tr key={index}>
-            <th scope="row"><button type="button" className={s.model} aria-label={'Editar ' + name} onClick={() => editItem(index)}>
+            <th scope="row"><button type="button" className={s.model} aria-label={'Edit ' + name} onClick={() => editItem(index)}>
               <i>{line.use === 'product' ? <ChargeIcon name="air" /> : <InventoryIcon name={line.use === 'tool' ? 'tool' : 'package'} />}</i>{name}
             </button></th>
             <td>{line.quantity || '—'}</td><td>{cost ? amount(cost.cost) : line.unitCost || '—'}</td>
             <td>{cost ? amount(cost.landed) : '—'}</td><td>{quote ? amount(quote.recommended) : '—'}</td>
-            <td>{!sellable(line.use) ? 'Uso interno' : offer ?
+            <td>{!sellable(line.use) ? 'Internal use' : offer ?
               <span className={line.discountPrice?.trim() ? s.discounted : undefined}>{quote?.allocation ? amount(quote.allocation.price) : '—'}</span>
               : <input className={s.salePrice} data-auto={!line.finalPrice.trim()} inputMode="decimal" maxLength={16}
-              aria-label={'Precio final de ' + name + ' (Afl)'} title="Deja en blanco para usar el precio sugerido."
+              aria-label={'Final price for ' + name + ' (Afl)'} title="Leave blank to use the suggested price."
               placeholder={quote ? amount(quote.recommended) : '—'} value={line.finalPrice}
               onChange={event => updateLine(index, { finalPrice: event.target.value })} />}</td>
             <td className={s.operation} data-negative={quote?.allocation && quote.allocation.operations < 0n}>
@@ -250,25 +250,25 @@ export function PricePurchaseAnalysis({ bill, results: original, summary: base, 
         })}</tbody>
       </table></div>
       <footer className={s.tableFoot}>
-        <span>Proveedor{costsPartial ? ' parcial' : ''} <b>{hasCosts ? currency + ' ' + amount(purchase.supplier) : '—'}</b></span>
-        {imported && <><span>Cambio <b>1 USD = 1.80 Afl</b></span><span>Banco <b>{bill.wire.trim() ? bill.wire + '%' : 'Pendiente'}</b></span>
-          <span>Importación + shipping <b>{bill.generalImport.trim() ? bill.generalImport + '% general' : 'Pendiente'}{importRatesVary && ' · ajustes por artículo'}</b></span></>}
+        <span>Supplier{costsPartial ? ' (partial)' : ''} <b>{hasCosts ? currency + ' ' + amount(purchase.supplier) : '—'}</b></span>
+        {imported && <><span>Exchange rate <b>1 USD = 1.80 Afl</b></span><span>Bank <b>{bill.wire.trim() ? bill.wire + '%' : 'Pending'}</b></span>
+          <span>Import and shipping <b>{bill.generalImport.trim() ? bill.generalImport + '% default' : 'Pending'}{importRatesVary && ' · item overrides'}</b></span></>}
       </footer>
       {(salesPartial || costsPartial || internalCount > 0) && <div className={s.tableNotes}>
-        {salesPartial && <p>Proyección de venta pendiente en las líneas {pendingLines.join(', ')}.</p>}
+        {salesPartial && <p>Sales forecast pending for lines {pendingLines.join(', ')}.</p>}
         {costsPartial && <p>{purchaseNote}</p>}
-        {internalCount > 0 && <p>{internalCount} {internalCount === 1 ? 'artículo de uso interno incluido' : 'artículos de uso interno incluidos'} solo en el costo de compra.</p>}
+        {internalCount > 0 && <p>{internalCount} {internalCount === 1 ? 'internal-use item included' : 'internal-use items included'} only in the purchase cost.</p>}
       </div>}
     </section>
 
     <div className={s.bottom}>
       <section className={s.panel}>
-        <PanelHeader title="Costo de la compra" icon={<InventoryIcon name="package" />}>
-          {imported ? 'Importación calculada sobre mercancía más banco.' : 'Compra local en florines.'}{costsPartial && ' Costos pendientes en las líneas ' + purchasePendingLines.join(', ') + '.'}
+        <PanelHeader title="Purchase Cost" icon={<InventoryIcon name="package" />}>
+          {imported ? 'Import charges apply to merchandise and bank fees.' : 'Local purchase in florins.'}{costsPartial && ' Costs pending on lines ' + purchasePendingLines.join(', ') + '.'}
         </PanelHeader>
         <dl className={s.costLines}>{purchaseLines.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{hasCosts ? amount(value) : '—'}</dd></div>)}
-          {purchase.rounding !== 0n && <div><dt>Ajuste por redondeo</dt><dd>{amount(purchase.rounding)}</dd></div>}
-          <div className={s.total}><dt>Landed cost estimado{costsPartial && ' parcial'}</dt><dd>{money(hasCosts ? purchase.landed : null)}</dd></div>
+          {purchase.rounding !== 0n && <div><dt>Rounding adjustment</dt><dd>{amount(purchase.rounding)}</dd></div>}
+          <div className={s.total}><dt>Estimated landed cost{costsPartial && ' (partial)'}</dt><dd>{money(hasCosts ? purchase.landed : null)}</dd></div>
         </dl>
       </section>
       <MarketPanel bill={bill} results={results} updateLine={updateLine} />

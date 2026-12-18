@@ -55,7 +55,7 @@ export function StockReceiptForm({
           Number(raw) <= 0 ||
           (item.itemKind === 'product' && !Number.isSafeInteger(Number(raw)))
         ) {
-          setError('Indica unidades enteras para productos y hasta tres decimales para materiales.');
+          setError('Enter whole units for products and up to three decimal places for materials.');
           return;
         }
         submit({
@@ -69,38 +69,37 @@ export function StockReceiptForm({
         });
       }}
     >
-      <h2>Recepción física de mercancía</h2>
+      <h2>Receive Goods</h2>
       <p>
         {expense.supplier} · {expense.reference} · {line.description}
       </p>
       <p className={styles.hint}>
-        Confirma toda la cantidad recibida de esta línea. La recepción registra una entrada de stock y cierra
-        las correcciones del comprobante.
+        Confirm the full quantity received for this line. This adds the goods to stock and prevents further changes to the entry.
       </p>
       {error && (
         <p role="alert" className={styles.error}>
           {error}
         </p>
       )}
-      {!items && !error && <p role="status">Cargando artículos y ubicaciones…</p>}
+      {!items && !error && <p role="status">Loading items and locations…</p>}
       <fieldset disabled={disabled}>
         <div className={styles.fields}>
           <label>
-            Artículo físico
+            Inventory Item
             <select required value={selection} onChange={(e) => setSelection(e.target.value)}>
-              <option value="">Seleccionar artículo</option>
+              <option value="">Select an item</option>
               {items?.map((i) => (
                 <option key={i.itemKind + '/' + i.id} value={i.itemKind + '/' + i.id}>
                   {i.sku ? i.sku + ' · ' : ''}
-                  {i.name} · {i.itemKind === 'product' ? 'Producto' : 'Material'}
+                  {i.name} · {i.itemKind === 'product' ? 'Product' : 'Material'}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Ubicación
+            Location
             <select required value={locationId} onChange={(e) => setLocationId(e.target.value)}>
-              <option value="">Seleccionar ubicación</option>
+              <option value="">Select a location</option>
               {locations.map((l) => (
                 <option value={l.id} key={l.id}>
                   {l.name}
@@ -109,7 +108,7 @@ export function StockReceiptForm({
             </select>
           </label>
           <label>
-            Cantidad recibida{item?.unit ? ' · ' + item.unit : ''}
+            Quantity Received{item?.unit ? ' · ' + item.unit : ''}
             <input
               inputMode="decimal"
               required
@@ -120,10 +119,10 @@ export function StockReceiptForm({
         </div>
         <div className={styles.actions}>
           <button type="button" onClick={cancel}>
-            Cancelar
+            Cancel
           </button>
           <button className={styles.primary} disabled={!item || !locationId}>
-            Confirmar entrada a stock
+            Confirm Stock Receipt
           </button>
         </div>
       </fieldset>
@@ -160,36 +159,35 @@ export function SupplierStockReceiptForm({
       submit({ expenseId: expense.id, expectedExpenseVersion: expense.version, lineId: line.lineId,
         itemId: purchase.itemId, itemKind: purchase.itemKind, locationId: 'WH-MAIN', quantity: units });
     }}>
-      <h2>Recibir en depósito principal</h2>
+      <h2>Receive at Main Warehouse</h2>
       <p>{expense.supplier} · {expense.reference} · {line.description}</p>
-      <p className={styles.hint}>Facturado {purchase.quantity} · Recibido {receivedUnits(expense, line.lineId)} · Pendiente {pending} {purchase.unit}</p>
+      <p className={styles.hint}>Billed {purchase.quantity} · Received {receivedUnits(expense, line.lineId)} · Pending {pending} {purchase.unit}</p>
       <fieldset disabled={disabled}>
-        <label>{roll ? 'Rollos recibidos de ' + roll + ' m'
-          : pack ? 'Empaques recibidos de ' + pack + ' piezas' : 'Cantidad que llegó al depósito (' + purchase.unit + ')'}
+        <label>{roll ? 'Rolls received, each ' + roll + ' m'
+          : pack ? 'Packs received, each ' + pack + ' pieces' : 'Quantity received at warehouse (' + purchase.unit + ')'}
           <input required inputMode={roll || pack ? 'numeric' : 'decimal'} value={quantity} onChange={e => {setError(''); setQuantity(e.target.value);}} />
         </label>
         {(pack || reference && !roll) && <p className={styles.hint}>
-          Esta recepción fijará el costo de reposición de {isMeterUnit(purchase.unit) ? 'los metros sueltos' : 'las piezas sueltas'}.
+          This receipt will set the replacement cost for {isMeterUnit(purchase.unit) ? 'individual meters' : 'individual pieces'}.
           {roundedPack && purchase.packLandedCostCents != null && <>
-            {' '}El costo unitario de {money(purchase.unitLandedCostCents)} está redondeado. La reposición se calcula
-            con {money(purchase.packLandedCostCents)} por {pack} piezas.
+            {' '}The unit cost of {money(purchase.unitLandedCostCents)} is rounded. Replenishment is calculated at {money(purchase.packLandedCostCents)} per {pack} pieces.
           </>}
           {reference && reference.unitLandedCostCents !== purchase.unitLandedCostCents &&
-            <> La presentación base de esta factura cuesta {money(reference.unitLandedCostCents)} por {isMeterUnit(purchase.unit) ? 'metro' : 'pieza'}.</>}
+            <> The base packaging on this bill costs {money(reference.unitLandedCostCents)} per {isMeterUnit(purchase.unit) ? 'meter' : 'piece'}.</>}
         </p>}
-        {pack && <p className={styles.hint}>Pendientes {pending / pack} empaques.
+        {pack && <p className={styles.hint}>Pending {pending / pack} packs.
           {/^[0-9]+$/.test(quantity) && Number(quantity) > 0 && Number(quantity) * pack <= pending &&
-            ' Entrarán ' + (Number(quantity) * pack) + ' piezas al depósito. Quedarán ' + (pending - Number(quantity) * pack) + ' piezas por recibir.'}
+            ' The warehouse will receive ' + (Number(quantity) * pack) + ' pieces, leaving ' + (pending - Number(quantity) * pack) + ' pieces pending.'}
         </p>}
         {roll && <p className={styles.hint}>
-          Pendientes {pending / roll} rollos.
+          Pending {pending / roll} rolls.
           {/^[0-9]+$/.test(quantity) && Number(quantity) > 0 && Number(quantity) <= 1000 && Number(quantity) * roll <= pending &&
-            ' Entrarán ' + (Number(quantity) * roll) + ' m al depósito. Quedarán ' + (pending - Number(quantity) * roll) + ' m por recibir.'}
+            ' The warehouse will receive ' + (Number(quantity) * roll) + ' m, leaving ' + (pending - Number(quantity) * roll) + ' m pending.'}
         </p>}
         {error && <p role="alert" className={styles.error}>{error}</p>}
         <div className={styles.actions}>
-          <button type="button" onClick={cancel}>Cancelar</button>
-          <button className={styles.primary}>Confirmar recepción</button>
+          <button type="button" onClick={cancel}>Cancel</button>
+          <button className={styles.primary}>Confirm Receipt</button>
         </div>
       </fieldset>
     </form>

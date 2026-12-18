@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Firestore } = require('@google-cloud/firestore');
 const { createCommercialWorkspace } = require('./commercialWorkspace');
-const { RESERVATION_POLICY_ID } = require('./commercialSalesAuthority');
 
 // Run only against a local, explicitly selected emulator. A unique demo project keeps runs independent.
 test('estimate, invoice, collection, mixed purchase, physical stock and monthly report agree', async () => {
@@ -17,11 +16,10 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     'clients/customer': {name:'Cliente de prueba',active:true}, 'properties/site': {clientId:'customer',name:'Propiedad de prueba'},
     'services/product': {name:'Split de prueba',sku:'TEST-12K',itemType:'Producto',basePrice:1000,active:true},
     'services/install': {name:'Labor de instalación',itemType:'Servicio',basePrice:250,active:true},
-    ['businessSettings/' + RESERVATION_POLICY_ID]: {active:true,mode:'manual_release'},
     'commercialProductStock/product': {productId:'product',verifiedAt:at,balances:{'WH-MAIN':{onHand:2,reserved:0}}},
   };
   for (const [path,value] of Object.entries(seed)) await db.doc(path).set(value);
-  const service=createCommercialWorkspace({db,clock:()=>new Date(at),getConfig:()=>({enabled:true,startDate:day})});
+  const service=createCommercialWorkspace({db,clock:()=>new Date(at),getConfig:()=>({enabled:true,startDate:day,documentStarts:{INV:'693594',EST:'485446'}})});
   const call=(action,data,requestId)=>service.execute('owner',{action,data,...(requestId?{requestId}:{})});
   const write=(action,data)=>call(action,data,randomUUID());
   try {
@@ -30,12 +28,14 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
       {catalogItemId:'product',accountId:'residential-split',quantity:1},{catalogItemId:'install',accountId:'labor-installation',quantity:1}]};
     const {quote}=await call('quote_document',input);
     const {document:est}=await write('create_estimate',{...input,quoteToken:quote.quoteToken});
+    assert.equal(est.number,'DEMAC-EST-2026-485446');
     const {document:approved}=await write('approve_estimate',{estimateId:est.id,expectedVersion:est.version,approvalReference:'FIRMA-PRUEBA'});
     const convert={date:day,estimateId:est.id,expectedVersion:approved.version};
     const id=randomUUID();
     const converted=await Promise.all([call('convert_estimate',convert,id),call('convert_estimate',convert,id)]);
     assert.equal(converted[0].document.id,converted[1].document.id);
     const invoice=converted[0].document;
+    assert.equal(invoice.number,'DEMAC-INV-2026-693594');
     assert.equal(invoice.totalCents,125000);
     const receipt={invoiceId:invoice.id,expectedVersion:invoice.version,method:'transfer',reference:'TEST-BANK',amount:'500',receivedDate:day};
     const payId=randomUUID();
@@ -52,6 +52,9 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     const purchaseId=randomUUID();
     await call('receive_expense_stock',purchase,purchaseId);await call('receive_expense_stock',purchase,purchaseId);
     const stock=(await db.doc('commercialProductStock/product').get()).data();
+    assert.equal((await db.collection('commercialProductReservations').get()).empty,true);
+    assert.equal((await db.collection('commercialWorkspaces/DEMAC/invoiceStockReservations').get()).size,1);
+    assert.equal((await db.doc('businessSettings/commercial-sales-reservation-policy').get()).exists,false);
     assert.equal(stock.balances['WH-MAIN'].onHand,2);
     let cursor, stamp;
     const rows=[];

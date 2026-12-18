@@ -19,12 +19,12 @@ function StockPurchasing() {
   const canSeeWarehouse = ['super_admin', 'operations', 'warehouse'].includes(principal.role);
   return <section className="rc-stack">
     <header className="page-head">
-      <div><h1>Compras de inventario</h1><p>Registra la factura del proveedor y confirma en depósito las cantidades que llegaron.</p></div>
-      {canReadBills && <div className="page-actions"><Link className="btn primary" href="/expenses/?view=supplier-bills">Facturas de proveedor</Link></div>}
+      <div><h1>Inventory Purchases</h1><p>Record the supplier bill, then confirm the quantities received at the warehouse.</p></div>
+      {canReadBills && <div className="page-actions"><Link className="btn primary" href="/expenses/?view=supplier-bills">Supplier Bills</Link></div>}
     </header>
     <div className="page-actions">
-      {canSeeWarehouse && <Link className="btn" href="/inventory/?inventoryView=warehouse">Existencias en depósito</Link>}
-      <Link className="btn" href="/purchasing/calculations/">Cálculo de precios</Link>
+      {canSeeWarehouse && <Link className="btn" href="/inventory/?inventoryView=warehouse">Warehouse Stock</Link>}
+      <Link className="btn" href="/purchasing/calculations/">Price Calculator</Link>
     </div>
   </section>;
 }
@@ -42,7 +42,7 @@ function PurchasingPreview() {
 
   return <section className={styles.page}>
     <header className={styles.head}><div><span className={styles.eyebrow}>Purchasing · Inventory driven</span><h1>Purchasing Center</h1><p>Demand from booked work, van replenishment, supplier lead time and approved project needs becomes controlled purchasing — not manual guesswork.</p></div><div className={styles.actions}><button type="button">Supplier history</button><button className={styles.primary} type="button" onClick={() => setNotice('Draft purchase order created in preview. Approval is required before supplier commitment.')}>+ New purchase order</button></div></header>
-    <div className={styles.callout}><strong><Link href="/purchasing/calculations">Cálculo de precios →</Link></strong><p>Calcula costo en florines, importación, banco y precio sugerido por artículo.</p></div>
+    <div className={styles.callout}><strong><Link href="/purchasing/calculations">Price Calculator →</Link></strong><p>Calculate the cost in florins, import charges, bank fees and suggested selling price per item.</p></div>
     {notice ? <div className={styles.callout}><strong>{notice}</strong></div> : null}
     <div className={styles.metrics}>
       <article className={styles.metric}><span>Open purchase orders</span><strong>{previewPurchaseOrders.length}</strong><small>{money(totalOpen, 'AWG')} equivalent preview</small><i style={{ width: '62%' }} /></article>

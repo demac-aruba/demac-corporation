@@ -1,9 +1,9 @@
 export type AccountType = 'income' | 'expense' | 'inventory_asset';
 
 export const accountTypes: Record<AccountType, string> = {
-  income: 'Ingresos',
-  expense: 'Gastos',
-  inventory_asset: 'Inventario',
+  income: 'Income',
+  expense: 'Expenses',
+  inventory_asset: 'Inventory',
 };
 
 export type Account = {
@@ -55,6 +55,22 @@ export type Expense = {
 };
 
 export const reportKinds = {
+  invoice: 'Invoiced Sale',
+  receipt: 'Payment',
+  expense: 'Expense',
+  inventory_purchase: 'Inventory Purchase',
+  credit_note: 'Credit Note',
+  refund: 'Refund',
+  delivery: 'Cost of Goods Delivered',
+  work_order: 'Work Order Materials',
+  return: 'Cost of Goods Returned',
+  loss: 'Damage, Loss or Waste',
+  internal_use: 'Internal Use',
+  review: 'Inventory Review',
+} as const;
+
+// Keep established accountant CSV categories independent of the interface language.
+const csvReportKinds: Record<keyof typeof reportKinds, string> = {
   invoice: 'Venta facturada',
   receipt: 'Cobro',
   expense: 'Gasto',
@@ -104,7 +120,7 @@ export type ReportRow = {
 };
 
 export function decimalCents(cents: number) {
-  if (!Number.isSafeInteger(cents)) throw new Error('Importe fuera de rango.');
+  if (!Number.isSafeInteger(cents)) throw new Error('Amount out of range.');
   const value = BigInt(Math.abs(cents));
   return (cents < 0 ? '-' : '') + String(value / 100n) + '.' + String(value % 100n).padStart(2, '0');
 }
@@ -113,8 +129,8 @@ export const money = (cents: number) => {
   return (
     'Afl ' +
     (cents < 0 ? '-' : '') +
-    BigInt(integer.replace('-', '')).toLocaleString('es-AW') +
-    ',' +
+    BigInt(integer.replace('-', '')).toLocaleString('en-US') +
+    '.' +
     fraction
   );
 };
@@ -159,7 +175,7 @@ export function isDescendant(account: Account, ancestorId: string, accounts: Acc
 
 function checkedSum(...amounts: number[]) {
   const cents = Number(amounts.reduce((sum, amount) => sum + BigInt(amount), 0n));
-  if (!Number.isSafeInteger(cents)) throw new Error('El importe supera el máximo para una exportación.');
+  if (!Number.isSafeInteger(cents)) throw new Error('The amount exceeds the export limit.');
   return cents;
 }
 
@@ -173,32 +189,32 @@ export function reportGroups(rows: ReportRow[]) {
   const deliveries = new Set<string>();
   for (const row of rows) {
     if (row.movementId) {
-      if (movements.has(row.movementId)) throw new Error('El reporte repite una salida de inventario.');
+      if (movements.has(row.movementId)) throw new Error('The report includes a duplicate stock issue.');
       movements.add(row.movementId);
     }
     const link = JSON.stringify([row.invoiceId, row.lineId]);
     if (row.kind === 'delivery' || (row.kind === 'review' && row.movementType === 'commercial_reservation_committed' &&
         row.lineId !== row.movementId && row.invoiceId)) {
       if (!row.invoiceId || !row.movementId || deliveries.has(link))
-        throw new Error('La entrega no corresponde a una única línea de venta.');
+        throw new Error('The delivery must match a single sales line.');
       deliveries.add(link);
     }
     if (row.kind === 'review') {
-      if (row.amountCents !== null || !row.reviewReason) throw new Error('La incidencia requiere conciliación.');
+      if (row.amountCents !== null || !row.reviewReason) throw new Error('This issue requires reconciliation.');
       pending.set(row, row.reviewReason);
       continue;
     }
     const amount = row.amountCents;
     const negative = ['credit_note', 'refund', 'return'].includes(row.kind);
     if (!Object.hasOwn(reportKinds, row.kind) || amount === null || !Number.isSafeInteger(amount) ||
-        (negative ? amount > 0 : amount < 0)) throw new Error('El reporte incluye un importe o tipo desconocido.');
+        (negative ? amount > 0 : amount < 0)) throw new Error('The report includes an invalid amount or transaction type.');
     if (row.kind === 'invoice' && row.discountCents !== undefined) {
       if (!Number.isSafeInteger(row.discountCents) || row.discountCents < 0)
-        throw new Error('El descuento requiere conciliación.');
+        throw new Error('The discount requires reconciliation.');
       discountCents = checkedSum(discountCents, row.discountCents);
     }
     if (row.kind === 'credit_note') {
-      if (!row.invoiceId) throw new Error('La nota de crédito requiere una factura.');
+      if (!row.invoiceId) throw new Error('A credit note requires an invoice.');
       credits.set(link, checkedSum(credits.get(link) || 0, -amount));
     }
     if (row.kind === 'invoice' || row.kind === 'receipt' || row.kind === 'expense' || row.kind === 'inventory_purchase')
@@ -209,8 +225,8 @@ export function reportGroups(rows: ReportRow[]) {
     if (row.kind !== 'invoice' || row.itemKind !== 'product') continue;
     const key = JSON.stringify([row.documentId, row.lineId]);
     if (deliveries.has(key) || (credits.has(key) && credits.get(key) === row.amountCents)) continue;
-    pending.set(row, row.appointmentId ? 'Concilia la salida con la orden de la cita ' + row.appointmentId + '.'
-      : 'Falta la entrega de esta línea al cierre del período.');
+    pending.set(row, row.appointmentId ? 'Match the stock issue to the work order for appointment ' + row.appointmentId + '.'
+      : 'This line has no recorded delivery as of the end of the period.');
   }
   const netSales = checkedSum(totals.invoice, additional.credit_note);
   const netCash = checkedSum(totals.receipt, additional.refund);
@@ -218,20 +234,20 @@ export function reportGroups(rows: ReportRow[]) {
   const gross = pending.size ? null : checkedSum(netSales, -costs);
   const operating = gross === null ? null : checkedSum(gross, -totals.expense, -additional.loss, -additional.internal_use);
   const statement = [
-    { label: 'Importe antes de descuentos', value: checkedSum(totals.invoice, discountCents) },
-    { label: 'Descuentos en factura', value: -discountCents },
-    { label: 'Ventas facturadas', value: totals.invoice, total: true },
-    { label: 'Notas de crédito', value: additional.credit_note },
-    { label: 'Ventas netas', value: netSales, total: true },
-    { label: 'Productos y materiales entregados', value: -additional.delivery },
-    { label: 'Materiales consumidos en órdenes de trabajo', value: -additional.work_order },
-    { label: 'Costo recuperado por devoluciones físicas', value: -additional.return },
-    { label: 'Costo de ventas documentado (COGS)', value: -costs, total: true },
-    { label: 'Utilidad bruta', value: gross, total: true },
-    { label: 'Gastos registrados', value: -totals.expense },
-    { label: 'Daños, pérdidas y desperdicios', value: -additional.loss },
-    { label: 'Consumo interno', value: -additional.internal_use },
-    { label: 'Resultado operativo', value: operating, total: true },
+    { label: 'Sales Before Discounts', csvLabel: 'Importe antes de descuentos', value: checkedSum(totals.invoice, discountCents) },
+    { label: 'Invoice Discounts', csvLabel: 'Descuentos en factura', value: -discountCents },
+    { label: 'Invoiced Sales', csvLabel: 'Ventas facturadas', value: totals.invoice, total: true },
+    { label: 'Credit Notes', csvLabel: 'Notas de crédito', value: additional.credit_note },
+    { label: 'Net Sales', csvLabel: 'Ventas netas', value: netSales, total: true },
+    { label: 'Products and Materials Delivered', csvLabel: 'Productos y materiales entregados', value: -additional.delivery },
+    { label: 'Materials Used on Work Orders', csvLabel: 'Materiales consumidos en órdenes de trabajo', value: -additional.work_order },
+    { label: 'Cost Recovered on Physical Returns', csvLabel: 'Costo recuperado por devoluciones físicas', value: -additional.return },
+    { label: 'Documented Cost of Goods Sold (COGS)', csvLabel: 'Costo de ventas documentado (COGS)', value: -costs, total: true },
+    { label: 'Gross Profit', csvLabel: 'Utilidad bruta', value: gross, total: true },
+    { label: 'Recorded Expenses', csvLabel: 'Gastos registrados', value: -totals.expense },
+    { label: 'Damage, Loss and Waste', csvLabel: 'Daños, pérdidas y desperdicios', value: -additional.loss },
+    { label: 'Internal Use', csvLabel: 'Consumo interno', value: -additional.internal_use },
+    { label: 'Operating Income', csvLabel: 'Resultado operativo', value: operating, total: true },
   ];
   return { totals, additional, netSales, netCash, costs, gross, operating, statement, pending };
 }
@@ -285,7 +301,7 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
       period.from,
       period.to,
       period.asOf,
-      reportKinds[row.kind],
+      csvReportKinds[row.kind],
       row.date,
       row.number,
       row.documentId,
@@ -325,10 +341,10 @@ export function hierarchyTotals(rows: ReportRow[]) {
   >();
   for (const row of rows) {
     if (!['invoice', 'credit_note', 'expense', 'inventory_purchase'].includes(row.kind)) continue;
-    if (row.amountCents === null) throw new Error('Falta el importe de una línea contable.');
+    if (row.amountCents === null) throw new Error('An accounting entry is missing its amount.');
     const ancestors = row.accountHierarchy;
     if (!Array.isArray(ancestors) || !ancestors.length || ancestors.at(-1)?.id !== row.accountId)
-      throw new Error('La jerarquía histórica de una línea requiere revisión.');
+      throw new Error('Review the account hierarchy recorded for this line.');
     const prefix: { id: string; code: string; name: string }[] = [];
     for (const node of ancestors) {
       prefix.push(node);
@@ -341,7 +357,7 @@ export function hierarchyTotals(rows: ReportRow[]) {
       };
       group.amountCents += row.amountCents;
       if (!Number.isSafeInteger(group.amountCents))
-        throw new Error('El subtotal supera el límite de precisión.');
+        throw new Error('The subtotal exceeds the precision limit.');
       groups.set(key, group);
     }
   }
@@ -355,7 +371,7 @@ export function accountantSummaryCsv(rows: ReportRow[], period: ReportPeriod) {
   const header = 'Desde,Hasta,Corte UTC,Nivel,Tipo,Código,Cuenta o categoría,Importe (AWG)';
   const lines = Object.entries({ ...totals, ...additional }).map(
     ([kind, amount]) =>
-      [period.from, period.to, period.asOf, 'Total por tipo', reportKinds[kind as ReportRow['kind']], '', '']
+      [period.from, period.to, period.asOf, 'Total por tipo', csvReportKinds[kind as ReportRow['kind']], '', '']
         .map(csvText)
         .join(',') +
       ',' +
@@ -372,7 +388,7 @@ export function accountantSummaryCsv(rows: ReportRow[], period: ReportPeriod) {
         period.to,
         period.asOf,
         'Subtotal de cuenta',
-        reportKinds[group.kind],
+        csvReportKinds[group.kind],
         group.code,
         group.path,
       ]
@@ -395,7 +411,7 @@ export function operatingStatementCsv(rows: ReportRow[], period: ReportPeriod) {
   );
   write('Base', 'Emisión y salida física. Antes de impuestos y cargos no registrados como gastos.', null);
   if (pending.size) write('Pendiente', 'Revisar partidas antes de cerrar · ' + pending.size, null);
-  for (const row of statement) write(row.total ? 'Subtotal o resultado' : 'Componente', row.label, row.value);
+  for (const row of statement) write(row.total ? 'Subtotal o resultado' : 'Componente', row.csvLabel, row.value);
   write('Conciliación', 'Cobros', totals.receipt);
   write('Conciliación', 'Reembolsos', additional.refund);
   write('Conciliación', 'Cobros netos', netCash);

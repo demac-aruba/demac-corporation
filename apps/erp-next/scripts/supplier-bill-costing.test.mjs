@@ -376,9 +376,9 @@ test('supplier registration keeps quantities and sale rules per SKU and distingu
   assert.equal(preview.quote.allocation.taxes, 6024n);
   assert.equal(previewPurchaseLine(header, rows[3], '2026-12-08').quote, null);
   assert.throws(() => supplierBillCommand(header, [{ ...rows[1], operations: '' }], '2026-12-08'), /operaciones/i);
-  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], isNew: false }], '2026-12-08'), /versión/);
+  assert.throws(() => supplierBillCommand(header, [{ ...rows[0], isNew: false }], '2026-12-08'), /catalog version/);
   assert.throws(() => supplierBillCommand(header, [{ ...rows[0], quantity: '1.5' }], '2026-12-08'), /cantidad/);
-  assert.throws(() => supplierBillCommand(header, [rows[1], { ...rows[1], quantity: '3' }], '2026-12-08'), /ya está/);
+  assert.throws(() => supplierBillCommand(header, [rows[1], { ...rows[1], quantity: '3' }], '2026-12-08'), /already on the bill/);
 });
 
 test('supplier receiving displays the exact remaining balance for each invoiced item across partial deliveries', async () => {

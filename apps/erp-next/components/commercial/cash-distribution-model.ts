@@ -1,11 +1,11 @@
 export const destinations = {
-  tax: 'Impuestos sobre ventas (BBO y relacionados)',
+  tax: 'Sales taxes (BBO and related taxes)',
   marketing: 'Marketing',
-  profit: 'Reserva de ganancia',
-  equipment: 'Reposición de inventario (equipos y productos)',
-  materials: 'Reposición de materiales',
-  consumables: 'Reposición de insumos',
-  operations: 'Operaciones',
+  profit: 'Profit reserve',
+  equipment: 'Stock replenishment (equipment and products)',
+  materials: 'Materials replenishment',
+  consumables: 'Supplies replenishment',
+  operations: 'Operations',
 } as const;
 
 export type Destination = keyof typeof destinations;
@@ -77,7 +77,7 @@ export type DistributionPage = {
 };
 export function sumCents(a: number, b: number) {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(a + b))
-    throw Error('Los importes del período requieren conciliación.');
+    throw Error('Reconcile the amounts for this period.');
   return a + b;
 }
 export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Unapplied[]) {
@@ -110,11 +110,11 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
       (row.status !== 'complete' && row.status !== 'missing_policy') ||
       (row.status === 'complete') !== Boolean(row.buckets)
     )
-      throw Error('El reporte contiene facturas inconsistentes.');
+      throw Error('The report contains inconsistent invoices.');
     invoiceIds.add(row.id);
     for (const receipt of row.receipts) {
       if (!receipt.id || receiptIds.has(receipt.id))
-        throw Error('Un cobro aparece más de una vez en el reporte.');
+        throw Error('A payment appears more than once in this report.');
       receiptIds.add(receipt.id);
     }
     credits = sumCents(credits, row.creditedInPeriodCents ?? 0);
@@ -137,12 +137,12 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
         !Number.isSafeInteger(breakdown.legacyLineCount) ||
         breakdown.legacyLineCount < 0
       )
-        throw Error('Los objetivos de operaciones requieren conciliación.');
+        throw Error('Reconcile the operations targets.');
       hasTargets = true;
       if (breakdown.legacyLineCount > 0) includesResidualRules = true;
       for (const col of allocationColumns) {
         if (sumCents(breakdown.target[col], breakdown.variance[col]) !== row.buckets.operations[col])
-          throw Error('El objetivo y la diferencia deben conciliar con operaciones.');
+          throw Error('The target and variance must add up to the operations amount.');
         target[col] = sumCents(target[col], breakdown.target[col]);
       }
     } else {
@@ -152,7 +152,7 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
     let invoiceAccrual = 0;
     for (const destination of destinationKeys) {
       const bucket = row.buckets[destination];
-      if (!bucket) throw Error('La distribución por destinos está incompleta.');
+      if (!bucket) throw Error('Allocation by destination is incomplete.');
       // Older report servers supplied the invoice's in-period gross and its complete plan.
       const accrual = bucket.accrualInPeriodCents ?? (row.accrualInPeriodCents > 0 ? bucket.plannedCents : 0);
       invoiceAccrual = sumCents(invoiceAccrual, accrual);
@@ -167,17 +167,17 @@ export function summarizeDistribution(rows: InvoiceDistribution[], unapplied: Un
         buckets[destination][col] = sumCents(buckets[destination][col], bucket[col]);
     }
     if (invoiceAccrual !== row.accrualInPeriodCents)
-      throw Error('La distribución de una factura no concilia con lo facturado en el período.');
+      throw Error('An invoice allocation does not match the amount invoiced this period.');
   }
   for (const receipt of unapplied) {
     if (!receipt.id || receiptIds.has(receipt.id))
-      throw Error('Un cobro aparece más de una vez en el reporte.');
+      throw Error('A payment appears more than once in this report.');
     receiptIds.add(receipt.id);
     unappliedCash = sumCents(unappliedCash, receipt.amountCents);
   }
   cash = sumCents(cash, unappliedCash);
   if (destinationKeys.reduce((a, k) => sumCents(a, buckets[k].periodCents), 0) !== allocated)
-    throw Error('La distribución por destinos no concilia con el efectivo asignado.');
+    throw Error('The destination totals do not match the allocated cash.');
   const reserved = sumCents(allocated, -buckets.operations.periodCents);
   return {
     buckets,
@@ -230,15 +230,15 @@ export function cashCoverage(totals: DistributionReport['totals'], funds: StockN
   available: number, transferred: PaidReserves) {
   const nonnegative = (v: number | null) => {
     if (v === null || !Number.isSafeInteger(v) || v < 0)
-      throw Error('Confirma los saldos y el origen de las transferencias de reposición.');
+      throw Error('Confirm the balances and funding sources for replenishment transfers.');
     return v;
   };
   if (totals.missing || totals.unappliedCash || funds.length !== 3 ||
       !['equipment','materials','consumables'].every(k => funds.some(f => f.bucket === k)))
-    throw Error('Completa la clasificación de cobros y la conciliación de reposición.');
+    throw Error('Finish classifying payments and reconciling stock replenishment.');
   const stock = funds.reduce((n,f) => sumCents(n,nonnegative(f.netDueCents)),0);
   const advance = funds.reduce((n,f) => {
-    if (nonnegative(f.advanceNeededCents) > nonnegative(f.netDueCents)) throw Error('Revisa el adelanto de operaciones.');
+    if (nonnegative(f.advanceNeededCents) > nonnegative(f.netDueCents)) throw Error('Review the advance from Operations.');
     return sumCents(n,nonnegative(f.advanceNeededCents));
   },0);
   const rows = reserveKeys.map(key => {

@@ -7,7 +7,7 @@ const {invoiceCashAllocation,buildAllocationSnapshot,discountedLineAmounts}=requ
 const line={lineId:'line-1',equipmentCostCents:60000,materialsCostCents:0,consumablesCostCents:0,discountCents:10000,saleCents:90000,taxBps:700,marketingBps:500,operationsBps:800,profitBps:2000};
 const receipts=[{date:'2026-12-01',id:'some-id',amountCents:63000,method:'pos',status:'recorded'}];
 const snapshot=buildAllocationSnapshot([line]);
-const row={...invoiceCashAllocation({invoiceDate:'2026-12-08',totalCents:90000,snapshot,receipts,from:'2026-12-07',to:'2026-12-12'}),id:'A',number:'DEMAC-INV-2026-000001',date:'2026-12-08',receipts:[],reconciliationWarnings:['Conciliar anticipo.'],lineRules:[{...line,label:'Split de prueba',adjusted:discountedLineAmounts(snapshot.lines).get(line.lineId)}]};
+const row={...invoiceCashAllocation({invoiceDate:'2026-12-08',totalCents:90000,snapshot,receipts,from:'2026-12-07',to:'2026-12-12'}),id:'A',number:'DEMAC-INV-2026-000001',date:'2026-12-08',receipts:[],reconciliationWarnings:['Reconcile the deposit.'],lineRules:[{...line,label:'Sample split',adjusted:discountedLineAmounts(snapshot.lines).get(line.lineId)}]};
 const plugin={name:'synthetic',setup(build){
 build.onResolve({filter:/^next\/link$/},()=>({path:'link',namespace:'link'}));
 build.onLoad({filter:/.*/,namespace:'link'},()=>({contents:"export default 'a'"}));
@@ -25,29 +25,29 @@ const zero={physicalCents:0,cashCents:0,transferredCents:0,transferredFromCashCe
 window.stock={opening:{date:'2026-11-01',buckets:{equipment:zero,materials:zero,consumables:zero}},warnings:[],asOf:'test',nextCursor:null,
   entries:[{key:'A',itemId:'ac',kind:'cash',bucket:'equipment',itemKind:'product',invoiceId:'A',amountCents:42000,periodCents:0}]} },row);
 await page.addStyleTag({path:dir+'/cash.css'});await page.addScriptTag({path:dir+'/cash.js'});
-await page.getByText('Generar reporte').click();
-await page.getByText(/Anticipos de períodos anteriores/).click();
+await page.getByText('Generate Report').click();
+await page.getByText(/Deposits from prior periods/).click();
 const total=await page.locator('table').first().locator('tbody tr').first().innerText();
 assert.match(total,/0[.,]00.*900[.,]00/);
 const prior=await page.locator('details').first().innerText();assert.match(prior,/420[.,]00/);assert.match(prior,/44[.,]10/);
-await page.getByText('Detalle interno y conciliación').click();
+await page.getByText('Internal details and reconciliation').click();
 await page.getByText(/DEMAC-INV/).first().click();
-await page.getByText('Split de prueba').first().waitFor();
+await page.getByText('Sample split').first().waitFor();
 const body=await page.locator('body').innerText();
 assert.match(body,/35[.,]91/);assert.match(body,/143[.,]64/);assert.match(body,/57[.,]45/);
-const balance=page.getByLabel('Saldo libre');
+const balance=page.getByLabel('Available balance');
 await balance.fill('400');
-for(const label of ['Impuestos transferidos','Marketing transferido','Ganancia transferida']) await page.getByLabel(label).fill('0');
-const button=page.getByRole('button',{name:'Comprobar cobertura'});
+for(const label of ['Taxes transferred','Marketing transferred','Profit transferred']) await page.getByLabel(label).fill('0');
+const button=page.getByRole('button',{name:'Check Coverage'});
 await button.click();
 assert.match(await page.getByRole('alert').innerText(),/64[.,]10/);
 await balance.fill('630');
 await button.click();
-await page.getByText('El saldo indicado cubre',{exact:false}).waitFor();
+await page.getByText('The available balance covers',{exact:false}).waitFor();
 await page.evaluate(()=>{window.stock.asOf='different'});
 await button.click();
-await page.getByText('Cambió el corte',{exact:false}).waitFor();
-assert.equal(await page.getByText('El saldo indicado cubre',{exact:false}).count(),0);
+await page.getByText('The cutoff changed',{exact:false}).waitFor();
+assert.equal(await page.getByText('The available balance covers',{exact:false}).count(),0);
 console.log('OK',width,'prior deposit, shortfall, exact snapshot, sufficient funds, changed cutoff');
 await page.close();
 }}finally{await br.close();require('node:fs').rmSync(dir,{recursive:true,force:true});}

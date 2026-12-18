@@ -147,7 +147,7 @@ async function quoteFor({ data, read, now, today, canDiscount = false, originalL
   return { ...quote, quoteToken: createHash('sha256').update(JSON.stringify(quote)).digest('hex') };
 }
 
-async function nextNumber(read, prefix, date) {
+async function nextNumber(read, prefix, date, series) {
   const year = date.slice(0, 4);
   // A dedicated series avoids colliding with numbers already issued outside DEMAC ERP.
   const counterPath = ROOT + '/counters/' + prefix + '-' + year;
@@ -155,13 +155,23 @@ async function nextNumber(read, prefix, date) {
   if (previous && (!Number.isSafeInteger(previous.last) || previous.last < 1 || previous.last >= 999999)) {
     fail('invalid_counter', 'La serie necesita revisión antes de emitir.', 409);
   }
-  const next = (previous?.last || 0) + 1;
+  if ((!series && previous?.continuous) || (series && previous?.last > series.last))
+    fail('invalid_counter', 'The annual counter does not match the document series.', 409);
+  if (series?.year) {
+    const prior = series.year === year ? previous : await read(ROOT + '/counters/' + prefix + '-' + series.year);
+    if (prior?.continuous !== true || prior.last !== series.last)
+      fail('invalid_counter', 'The active document series needs review.', 409);
+  }
+  const next = (series?.last ?? previous?.last ?? 0) + 1;
   const number = ['DEMAC', prefix, year, String(next).padStart(6, '0')].join('-');
-  return { number, counter: { path: counterPath, value: { last: next } } };
+  const value = series ? { last: next, continuous: true } : { last: next };
+  return { number, counter: { path: counterPath, value } };
 }
 
-async function issue({ read, type, fields, actorId, now }) {
-  const { number, counter } = await nextNumber(read, type === 'invoice' ? 'INV' : 'EST', fields.date);
+async function issue({ read, readSeries, type, fields, actorId, now }) {
+  const prefix = type === 'invoice' ? 'INV' : 'EST';
+  const series = await readSeries?.(prefix);
+  const { number, counter } = await nextNumber(read, prefix, fields.date, series);
   const path = documentPath(number);
   if (await read(path)) fail('number_conflict', 'El número de documento ya está asignado.', 409);
   const receivedCents = fields.receivedCentsAtIssue ?? 0;
@@ -169,6 +179,10 @@ async function issue({ read, type, fields, actorId, now }) {
     ? { receivedCents, balanceCents: fields.totalCents - receivedCents } : {};
   const document = { ...fields, ...paymentState, id: number, number, type, status: 'issued', version: 1, createdBy: actorId, createdAt: now };
   const writes = [counter, { path, value: document }];
+  if (series) writes.push({
+    path: ROOT + '/counters/' + prefix,
+    value: { ...series, year: fields.date.slice(0, 4), last: counter.value.last },
+  });
   if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now }));
   return { writes, result: { document } };
 }
@@ -189,7 +203,7 @@ function commercialBalance(document) {
   return { receivedCents, balanceCents };
 }
 
-async function estimateTransition({ action, data, actorId, now, today, read, canDiscount }) {
+async function estimateTransition({ action, data, actorId, now, today, read, readSeries, canDiscount }) {
   const estimateId = identity(data.estimateId);
   const path = documentPath(estimateId);
   const estimate = await read(path);
@@ -227,7 +241,7 @@ async function estimateTransition({ action, data, actorId, now, today, read, can
   // One bidirectional link applies all earlier advances. The original receipts keep
   // their business dates, numbers, estimate IDs and methods, including on retries.
   const { receivedCents } = commercialBalance(estimate);
-  const planned = await issue({ read, type: 'invoice', actorId, now, fields: {
+  const planned = await issue({ read, readSeries, type: 'invoice', actorId, now, fields: {
     ...dates, customerId, customerName, propertyId, propertyName, currency, terms, lines, totalCents,
     receivedCentsAtIssue: receivedCents,
     sourceEstimateId: estimate.id, sourceEstimateVersion: estimate.version, approvalReference: estimate.approvalReference,
@@ -236,7 +250,7 @@ async function estimateTransition({ action, data, actorId, now, today, read, can
   return planned;
 }
 
-async function issueAppointment({ data, actorId, now, today, read, readAppointmentForInvoice }) {
+async function issueAppointment({ data, actorId, now, today, read, readSeries, readAppointmentForInvoice }) {
   const appointmentId = identity(data.appointmentId);
   const claimPath = ROOT + '/appointmentInvoices/' + appointmentId;
   if (await read(claimPath)) fail('appointment_already_invoiced', 'Esta cita ya tiene una factura.', 409);
@@ -271,7 +285,7 @@ async function issueAppointment({ data, actorId, now, today, read, readAppointme
   }));
   if (sumLines(lines) !== closure.totalCents || !Array.isArray(closure.receipts) || !Number.isSafeInteger(closure.receivedCents) ||
       closure.receivedCents < 0 || new Set(lines.map(row => row.id)).size !== lines.length) fail('invalid_closure', 'El cierre de la cita no coincide con la factura.', 409);
-  const planned = await issue({ read, type: 'invoice', actorId, now, fields: {
+  const planned = await issue({ read, readSeries, type: 'invoice', actorId, now, fields: {
     ...party, ...documentDates(data, today), terms: text(data.terms), currency: 'AWG', lines, totalCents: closure.totalCents,
     sourceAppointmentId: appointmentId, sourceChargeVersion: closure.chargeVersion, receiptsAtIssue: closure.receipts, receivedCentsAtIssue: closure.receivedCents,
   } });
@@ -323,12 +337,12 @@ async function recordCommercialPayment({ action, data, actorId, now, read }) {
 
 // Called inside the API's authenticated transaction. The caller also writes its request receipt
 // and immutable actor audit in that transaction. Returns a plan, with no external side effects.
-async function planCommercialDocument({ action, data, actorId, now, read, readAppointmentForInvoice, canDiscount = false }) {
+async function planCommercialDocument({ action, data, actorId, now, read, readSeries, readAppointmentForInvoice, canDiscount = false }) {
   identity(actorId);
   const instant = new Date(now);
   const captured = instant.toISOString();
   const today = arubaDate(instant);
-  const context = { action, data, actorId, now: captured, today, read, readAppointmentForInvoice, canDiscount };
+  const context = { action, data, actorId, now: captured, today, read, readSeries, readAppointmentForInvoice, canDiscount };
   if (['update_estimate', 'approve_estimate', 'convert_estimate'].includes(action)) return estimateTransition(context);
   if (action === 'record_invoice_payment' || action === 'record_estimate_payment') return recordCommercialPayment(context);
   if (action === 'issue_credit_note' || action === 'record_invoice_refund')
@@ -338,7 +352,7 @@ async function planCommercialDocument({ action, data, actorId, now, read, readAp
   const { quoteToken, ...quote } = await quoteFor(context);
   if (action === 'quote_document') return { writes: [], result: { quote: { ...quote, quoteToken } } };
   if (data.quoteToken !== quoteToken) fail('quote_changed', 'Vuelve a revisar los importes y las cuentas antes de emitir.', 409);
-  return issue({ read, type: action === 'create_estimate' ? 'estimate' : 'invoice', actorId, now: captured, fields: quote });
+  return issue({ read, readSeries, type: action === 'create_estimate' ? 'estimate' : 'invoice', actorId, now: captured, fields: quote });
 }
 
 module.exports = { planCommercialDocument };

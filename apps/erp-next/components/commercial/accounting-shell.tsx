@@ -11,18 +11,18 @@ import styles from './accounting.module.css';
 
 export type View = 'expenses' | 'accounts' | 'report' | 'distribution' | 'replenishment' | 'bank' | 'opening';
 const titles = {
-  opening: ['Saldos iniciales', 'Compara las cuentas por cobrar y las existencias con los archivos de apertura.'],
-  bank: ['Conciliación bancaria', 'Compara el extracto y los movimientos del ERP. Revisa los saldos y las diferencias antes de cerrar.'],
-  replenishment: ['Reposición de inventario', 'Concilia las salidas de stock, los cobros y las transferencias a los fondos de reposición.'],
-  distribution: ['Distribución de cobros', 'Compara lo facturado con el efectivo recibido y revisa cuánto corresponde a cada destino.'],
+  opening: ['Opening Balances', 'Compare accounts receivable and inventory with the opening balance files.'],
+  bank: ['Bank Reconciliation', 'Match your bank statement to ERP transactions. Review balances and discrepancies before closing.'],
+  replenishment: ['Stock Replenishment', 'Reconcile stock issues, payments and transfers to replenishment funds.'],
+  distribution: ['Cash Allocation', 'Compare invoiced amounts with payments received and review how each payment is allocated.'],
   expenses: [
-    'Gastos y compras',
-    'Registra el comprobante y distribuye su importe entre las cuentas correspondientes.',
+    'Expenses',
+    'Record expenses and purchases, then allocate each amount to the appropriate accounts.',
   ],
-  accounts: ['Plan de cuentas', 'Organiza ingresos, gastos e inventario en cuentas y subcuentas.'],
+  accounts: ['Chart of Accounts', 'Organize income, expenses and inventory into accounts and subaccounts.'],
   report: [
-    'Reporte para contabilidad',
-    'Consulta las ventas facturadas, los cobros y los desembolsos del período en florines.',
+    'Accounting Report',
+    'Review invoiced sales, payments and disbursements for the period in Aruban florins.',
   ],
 };
 
@@ -37,41 +37,41 @@ export function AccountingShell({ view, children }: { view: View; children: Reac
           <p>{titles[view][1]}</p>
         </div>
       </header>
-      <nav className={styles.tabs} aria-label="Finanzas comerciales">
+      <nav className={styles.tabs} aria-label="Finance">
         <Link href="/expenses/" aria-current={view === 'expenses' ? 'page' : undefined}>
-          Gastos
+          Expenses
         </Link>
         <Link href="/expenses/accounts/" aria-current={view === 'accounts' ? 'page' : undefined}>
-          Plan de cuentas
+          Chart of Accounts
         </Link>
         {canReport && (
           <Link href="/expenses/accountant-report/" aria-current={view === 'report' ? 'page' : undefined}
             onClick={view === 'report' ? (event) => event.preventDefault() : undefined}>
-            Reporte contable
+            Accounting Report
           </Link>
         )}
         {isAuthenticatedRouteAllowed('/payments', principal.role) && (
-          <Link href="/payments/">Cobros y anticipos</Link>
+          <Link href="/payments/">Payments</Link>
         )}
         {canReport && (
           <Link href="/expenses/cash-distribution/" aria-current={view === 'distribution' ? 'page' : undefined}>
-            Distribución de cobros
+            Cash Allocation
           </Link>
         )}
         {canReport && (
           <Link href="/expenses/stock-replenishment/" aria-current={view === 'replenishment' ? 'page' : undefined}>
-            Reposición
+            Stock Replenishment
           </Link>
         )}
         {canReport && (
           <Link href="/expenses/bank-reconciliation/" aria-current={view === 'bank' ? 'page' : undefined}
             onClick={view === 'bank' ? (event) => event.preventDefault() : undefined}>
-            Conciliación bancaria
+            Bank Reconciliation
           </Link>
         )}
         {canReport && (
           <Link href="/expenses/opening-review/" aria-current={view === 'opening' ? 'page' : undefined}>
-            Saldos iniciales
+            Opening Balances
           </Link>
         )}
         <Link href="/estimates/">Estimates</Link>
@@ -87,8 +87,8 @@ export function AccountingInactive() {
     <section className="panel">
       <div className="panel-head">
         <div>
-          <h1>Finanzas comerciales</h1>
-          <p>La activación del módulo está pendiente.</p>
+          <h1>Finance</h1>
+          <p>This module is awaiting activation.</p>
         </div>
       </div>
     </section>
@@ -96,7 +96,7 @@ export function AccountingInactive() {
 }
 
 export const errorText = (e: unknown) =>
-  e instanceof Error ? e.message : 'No se pudo completar la operación.';
+  e instanceof Error ? e.message : 'Could not complete the operation.';
 
 export function useAccountList(revision: number) {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -164,7 +164,7 @@ export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-
       setReady(true);
     } catch {
       setError(
-        'No se puede recuperar el estado de esta pestaña. Revisa el almacenamiento del navegador antes de registrar operaciones.',
+        'Could not recover this tab’s previous state. Check browser storage before recording transactions.',
       );
     }
     return () => {
@@ -182,7 +182,7 @@ export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-
         sessionStorage.setItem(key, JSON.stringify(cmd));
       } catch {
         setError(
-          'El navegador no pudo guardar la referencia del envío. Habilita el almacenamiento para registrar la operación.',
+          'Could not save the request reference. Enable browser storage to record the transaction.',
         );
         running.current = false;
         setBusy(false);
@@ -193,7 +193,7 @@ export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-
         sessionStorage.removeItem(key);
         if (mounted.current) {
           setPending(null);
-          setSuccess('Operación registrada.');
+          setSuccess('Transaction recorded.');
           onSaved(result);
         }
       } catch (e) {
@@ -209,7 +209,7 @@ export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-
           setPending(uncertain ? cmd : null);
           setError(
             uncertain
-              ? 'No llegó la confirmación. Comprueba este mismo envío para recuperar su resultado.'
+              ? 'No confirmation received. Check this request to retrieve its result.'
               : errorText(e),
           );
         }
@@ -237,9 +237,9 @@ export function useAccountingMutation<T = unknown>(view: View | 'internal-stock-
       )}
       {pending && (
         <div className={styles.notice}>
-          <p>Hay una operación pendiente de confirmación en esta pestaña.</p>
+          <p>A transaction in this tab is awaiting confirmation.</p>
           <button type="button" disabled={busy} onClick={() => void execute(pending, true)}>
-            Comprobar el envío
+            Check Request Status
           </button>
         </div>
       )}

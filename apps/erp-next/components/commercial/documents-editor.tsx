@@ -14,6 +14,7 @@ import {
   money,
   parseAfl,
   saleQuantity,
+  saleUnit,
   saleRate,
   type AppointmentSource,
   type DocumentType,
@@ -146,7 +147,7 @@ export function DocumentEditor({
         } else setRows((prev) => (prev.length ? prev : [blankRow()]));
       })
       .catch((e) => {
-        if (current) setError(e instanceof Error ? e.message : 'No se pudieron cargar los datos de emisión.');
+        if (current) setError(e instanceof Error ? e.message : 'Could not load document details.');
       })
       .finally(() => {
         if (current) setLoading(false);
@@ -189,7 +190,7 @@ export function DocumentEditor({
         .catch((e) => {
           if (current)
             setError(
-              e instanceof Error ? e.message : 'No se pudieron consultar las cuentas predeterminadas.',
+              e instanceof Error ? e.message : 'Could not load default accounts.',
             );
         });
     }
@@ -207,7 +208,7 @@ export function DocumentEditor({
       setDefaultRefresh((n) => n + 1);
       setQuote(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo guardar la cuenta.');
+      setError(e instanceof Error ? e.message : 'Could not save the account.');
     }
   }
   const updateRow = (index: number, fields: Partial<Row>) =>
@@ -215,9 +216,9 @@ export function DocumentEditor({
   const options = incomeChoices(dirs?.accounts || []);
   const accountSelect = (value: string, change: (value: string) => void) => (
     <label>
-      Cuenta de ingresos
-      <select aria-label="Cuenta de ingresos" required value={value} onChange={(e) => change(e.target.value)}>
-        <option value="">Seleccionar cuenta</option>
+      Income account
+      <select aria-label="Income account" required value={value} onChange={(e) => change(e.target.value)}>
+        <option value="">Select an account</option>
         {options.map((a) => (
           <option key={a.id} value={a.id}>
             {a.label}
@@ -232,7 +233,7 @@ export function DocumentEditor({
     setError('');
     try {
       if (appointmentId) {
-        if (!source) throw Error('Recarga el cierre confirmado de la cita.');
+        if (!source) throw Error('Reload the confirmed appointment closeout.');
         await onSubmit('create_appointment_invoice', {
           appointmentId,
           expectedChargeVersion: source.chargeVersion,
@@ -255,7 +256,7 @@ export function DocumentEditor({
         lines: rows.map(({ catalogItemId, quantity, accountId, btu, description, discount }, index) => {
           const cents = discount === '' ? 0 : parseAfl(discount);
           if (cents === null)
-            throw Error(`Revisa el descuento de la línea ${index + 1}. Usa hasta dos decimales.`);
+            throw Error(`Check the discount on line ${index + 1}. Use up to two decimal places.`);
           return {
             catalogItemId,
             quantity: Number(quantity),
@@ -271,7 +272,7 @@ export function DocumentEditor({
         const result = await commercialRequest<{ quote: QuotedSale }>('quote_document', data);
         if (result.quote.lines.length !== data.lines.length || result.quote.lines.some(
           (line, i) => (line.discountCents ?? 0) !== (data.lines[i].discountCents ?? 0),
-        )) throw Error('La cotización no confirmó todos los descuentos. Actualiza los importes antes de emitir.');
+        )) throw Error('Some discounts are unconfirmed. Review the amounts before issuing the document.');
         setQuote(result.quote);
       } else {
         await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
@@ -282,7 +283,7 @@ export function DocumentEditor({
       }
     } catch (e) {
       setQuote(null);
-      setError(e instanceof Error ? e.message : 'No se pudo completar la solicitud.');
+      setError(e instanceof Error ? e.message : 'Could not complete the request.');
     } finally {
       setLoading(false);
     }
@@ -304,29 +305,29 @@ export function DocumentEditor({
       <header className={styles.panelHead}>
         <h2>
           {appointmentId
-            ? 'Facturar trabajo de la cita'
+            ? 'Invoice Appointment'
             : initial
-              ? 'Editar ' + initial.number
-              : 'Nueva ' + documentLabel[type].toLowerCase()}
+              ? 'Edit ' + initial.number
+              : 'New ' + documentLabel[type]}
         </h2>
         <button type="button" className="btn" disabled={locked || loading} onClick={onCancel}>
-          Cerrar
+          Close
         </button>
       </header>
       {error && (
         <p role="alert" className={styles.error}>
           {error}{' '}
           <button className="btn" disabled={locked || loading} onClick={() => setRefresh((x) => x + 1)}>
-            Actualizar datos
+            Refresh Data
           </button>
         </p>
       )}
       {discountLocked ? (
         <p role="alert" className={styles.error}>
-          Para editar esta cotización con descuentos se requiere permiso de Finanzas.
+          You need Finance permissions to edit this discounted estimate.
         </p>
       ) : !dirs ? (
-        <p role="status">{loading ? 'Cargando datos de emisión…' : 'Datos de emisión pendientes.'}</p>
+        <p role="status">{loading ? 'Loading document details…' : 'Waiting for document details.'}</p>
       ) : (
         <form onSubmit={submit} onChange={() => setQuote(null)}>
           <fieldset disabled={locked || loading} className={styles.fields}>
@@ -345,18 +346,18 @@ export function DocumentEditor({
             ) : (
               <div className={styles.grid}>
                 <label>
-                  Buscar cliente
+                  Find customer
                   <input
                     value={customerQuery}
                     onChange={(e) => setCustomerQuery(e.target.value)}
-                    placeholder="Nombre o teléfono"
+                    placeholder="Name or phone number"
                   />
                 </label>
                 <label>
-                  Cliente
+                  Customer
                   <select
                     disabled={!!initial}
-                    aria-label="Cliente"
+                    aria-label="Customer"
                     required
                     value={customerId}
                     onChange={(e) => {
@@ -364,7 +365,7 @@ export function DocumentEditor({
                       setProperty('');
                     }}
                   >
-                    <option value="">Seleccionar cliente</option>
+                    <option value="">Select a customer</option>
                     {clients.map((c) => (
                       <option key={c.id} value={c.id}>
                         {customerName(c)}
@@ -373,14 +374,14 @@ export function DocumentEditor({
                   </select>
                 </label>
                 <label>
-                  Propiedad
+                  Property
                   <select
                     disabled={!!initial}
-                    aria-label="Propiedad"
+                    aria-label="Property"
                     value={propertyId}
                     onChange={(e) => setProperty(e.target.value)}
                   >
-                    <option value="">Sin propiedad asignada</option>
+                    <option value="">No property assigned</option>
                     {dirs.properties
                       .filter((p) => p.clientId === customerId)
                       .map((p) => (
@@ -394,7 +395,7 @@ export function DocumentEditor({
             )}
             <div className={styles.grid}>
               <label>
-                Emisión
+                Issue date
                 <input
                   type="date"
                   max={arubaDate()}
@@ -405,21 +406,21 @@ export function DocumentEditor({
                 />
               </label>
               <label>
-                {type === 'estimate' ? 'Válida hasta' : 'Vencimiento'}
+                {type === 'estimate' ? 'Valid until' : 'Due date'}
                 <input type="date" min={date} value={dueDate} onChange={(e) => setDue(e.target.value)} />
               </label>
             </div>
-            <h3>Productos, servicios y mano de obra</h3>
+            <h3>Products, Services and Labor</h3>
             {!source && canDiscount && (
-              <p>El descuento en Afl se aplica una sola vez al total de cada línea.</p>
+              <p>Each discount in Afl applies once to the line total.</p>
             )}
             {!source && (
               <label>
-                Buscar en el catálogo
+                Search catalog
                 <input
                   value={itemQuery}
                   onChange={(e) => setItemQuery(e.target.value)}
-                  placeholder="Nombre o SKU"
+                  placeholder="Name or SKU"
                 />
               </label>
             )}
@@ -445,9 +446,9 @@ export function DocumentEditor({
                     <div key={row.key} className={styles.entry}>
                       <div className={styles.grid}>
                         <label>
-                          Artículo {index + 1}
+                          Item {index + 1}
                           <select
-                            aria-label={`Artículo ${index + 1}`}
+                            aria-label={`Item ${index + 1}`}
                             value={row.catalogItemId}
                             required
                             onChange={(e) =>
@@ -460,7 +461,7 @@ export function DocumentEditor({
                               })
                             }
                           >
-                            <option value="">Seleccionar artículo</option>
+                            <option value="">Select an item</option>
                             {selected && !catalog.includes(selected) && (
                               <option value={selected.id}>{selected.name}</option>
                             )}
@@ -474,8 +475,8 @@ export function DocumentEditor({
                         </label>
                         {accountSelect(row.accountId, (accountId) => updateRow(index, { accountId }))}
                         <label>
-                          {metered ? (type === 'invoice' ? 'Metros utilizados' : 'Metros previstos')
-                            : 'Cantidad' + (selected?.inventoryUnit ? ' (' + selected.inventoryUnit + ')' : '')}
+                          {metered ? (type === 'invoice' ? 'Meters used' : 'Estimated meters')
+                            : 'Quantity' + (selected?.inventoryUnit ? ' (' + saleUnit(selected.inventoryUnit) + ')' : '')}
                           <input
                             type="number"
                             inputMode={wholeUnits ? 'numeric' : 'decimal'}
@@ -488,7 +489,7 @@ export function DocumentEditor({
                         </label>
                         {selected?.pricingDefinition?.mode === 'tiered_btu' || selected?.serviceDefinition ? (
                           <label>
-                            Capacidad (BTU)
+                            Capacity (BTU)
                             <input
                               type="number"
                               min="1"
@@ -501,7 +502,7 @@ export function DocumentEditor({
                         ) : null}
                         {canDiscount && (
                           <label>
-                            Descuento de la línea (Afl)
+                            Line discount (Afl)
                             <input
                               type="number"
                               inputMode="decimal"
@@ -516,10 +517,10 @@ export function DocumentEditor({
                         )}
                       </div>
                       {metered && (
-                        <small>Se cobra por metro. Si se usan varios rollos, añade una línea por rollo.</small>
+                        <small>This item is priced per meter. Add a separate line for each roll.</small>
                       )}
                       <label>
-                        Descripción para el cliente
+                        Customer-facing description
                         <input
                           value={row.description}
                           maxLength={500}
@@ -531,7 +532,7 @@ export function DocumentEditor({
                         row.accountId &&
                         defaults[row.catalogItemId]?.accountId !== row.accountId && (
                           <button type="button" className="btn" onClick={() => void saveDefault(row)}>
-                            Usar esta cuenta en futuras ventas de este artículo
+                            Use this account for future sales of this item
                           </button>
                         )}
                       <button
@@ -543,7 +544,7 @@ export function DocumentEditor({
                           setRows((all) => all.filter((r) => r.key !== row.key));
                         }}
                       >
-                        Quitar línea
+                        Remove Line
                       </button>
                     </div>
                   );
@@ -558,25 +559,25 @@ export function DocumentEditor({
                   setRows((all) => [...all, blankRow()]);
                 }}
               >
-                Añadir línea
+                Add Line
               </button>
             )}
             <label>
-              Condiciones
+              Terms
               <textarea value={terms} rows={2} maxLength={1500} onChange={(e) => setTerms(e.target.value)} />
             </label>
             {quote && (
               <div className={styles.summary} aria-live="polite">
-                <h3>Importes revisados</h3>
+                <h3>Reviewed Amounts</h3>
                 {quote.lines.map((l, i) => (
                   <p key={l.id || i}>
                     {l.label} · {saleQuantity(l)} × {saleRate(l)}
-                    {!!l.discountCents && ' − ' + money(l.discountCents) + ' de descuento'}
+                    {!!l.discountCents && ' − ' + money(l.discountCents) + ' discount'}
                     {' = ' + money(l.totalCents)}
                   </p>
                 ))}
                 {discountCents > 0 && (
-                  <span>Subtotal {money(quote.totalCents + discountCents)} · Descuentos −{money(discountCents)}</span>
+                  <span>Subtotal {money(quote.totalCents + discountCents)} · Discounts −{money(discountCents)}</span>
                 )}
                 <strong>Total {money(quote.totalCents)}</strong>
               </div>
@@ -584,17 +585,17 @@ export function DocumentEditor({
             {source && (
               <div className={styles.summary}>
                 <strong>Total {money(source.totalCents)}</strong>
-                <span>Recibido en la cita {money(source.receivedCents)}</span>
+                <span>Received at appointment {money(source.receivedCents)}</span>
               </div>
             )}
             <button type="submit" className="btn primary" disabled={!!appointmentId && !source}>
               {loading
-                ? 'Consultando…'
+                ? 'Checking…'
                 : source || quote
                   ? initial
-                    ? 'Guardar revisión'
-                    : 'Emitir ' + documentLabel[type].toLowerCase()
-                  : 'Revisar importes'}
+                    ? 'Save Revision'
+                    : 'Issue ' + documentLabel[type]
+                  : 'Review Amounts'}
             </button>
           </fieldset>
         </form>

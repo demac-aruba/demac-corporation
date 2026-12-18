@@ -34,7 +34,7 @@ test('initial hierarchies classify the requested services, physical sales, VRF a
   assert.throws(() => snapshotAccount(initial, 'labor', 'income'), withCode('failed-precondition'));
   assert.throws(() => snapshotAccount(initial, 'fuel', 'income'), withCode('failed-precondition'));
   defaultAccounts()[0].name = 'Mutated';
-  assert.equal(defaultAccounts()[0].name, 'Ingresos');
+  assert.equal(defaultAccounts()[0].name, 'Income');
 });
 
 test('a user can add, change code, rename and move an account under the same type', () => {
@@ -96,7 +96,7 @@ test('a mixed vendor bill freezes each classification and separates supplies/ass
   assert.equal(expense.status, 'active');
   assert.equal(expense.createdBy, context.actorId);
   assert.equal(expense.createdAt, context.at);
-  assert.equal(expense.lines[0].account.path[0].name, 'Gastos');
+  assert.equal(expense.lines[0].account.path[0].name, 'Expenses');
   assert.ok(expense.lines.every(line => line.lineId));
   assert.equal(expense.currency, 'AWG');
   assert.equal(expense.version, 1);
