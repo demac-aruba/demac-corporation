@@ -1,0 +1,36 @@
+name: Read-only runtime compatibility 662
+on:
+  push:
+    branches: [release/appointment-exchange-662-audit]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/appointment-exchange-662-audit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wacliOutboundPoll, wacliOutboundAck, queueAppointmentConfirmation, sendDailyAppointmentReminders, officeBookingAuthority, whatsappMessagingObserveOrder]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify source update controls
+        run: |
+          node --check scripts/scheduler-662.cjs
+          node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/whatsapp-reconnect-source-release.test.cjs scripts/whatsapp-reconnect-source-storage.test.cjs scripts/whatsapp-reconnect-monitor-presence.test.cjs
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read existing module fingerprints
+        run: node scripts/scheduler-662.cjs check "${{ matrix.target }}"
