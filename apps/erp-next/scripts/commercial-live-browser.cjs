@@ -1,0 +1,178 @@
+'use strict';
+
+// Run against a commercial-enabled static export. Chromium serves every request
+// from out/ or an in-memory read API. Unknown traffic is a test failure.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+// This in-memory adapter supplies the read timestamps needed by financial reports.
+const { PracticeStore } = require('../../../functions/commercialPracticeStore');
+const { createCommercialWorkspace } = require('../../../functions/commercialWorkspace');
+
+const app = path.resolve(__dirname, '../out');
+const origin = 'https://demac-aruba.com';
+const functions = 'https://us-central1-demac-corporation.cloudfunctions.net';
+const reads = new Set(['list_documents', 'list_accounts', 'list_expenses', 'get_report', 'get_stock_replenishment']);
+const headers = {
+  'Access-Control-Allow-Origin': origin,
+  'Access-Control-Allow-Headers': 'authorization,content-type',
+  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+};
+
+async function verifyRole(browser, role) {
+  const uid = 'synthetic-' + role;
+  const db = new PracticeStore({ ['users/' + uid]: { role, active: true } });
+  const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: '2026-01-01' }) });
+  const context = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'America/Aruba', viewport: { width: 1440, height: 900 },
+  });
+  const failures = [];
+  const actions = [];
+  await context.addInitScript(userId => {
+    sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify({
+      uid: userId, email: userId + '@example.invalid', idToken: 'synthetic-token',
+      refreshToken: 'synthetic-refresh', expiresAt: Date.now() + 3600000,
+    }));
+  }, uid);
+  await context.routeWebSocket('**/*', socket => {
+    failures.push('Unexpected WebSocket');
+    return socket.close();
+  });
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    try {
+      const pathname = decodeURIComponent(url.pathname);
+      assert.doesNotMatch(pathname, /pruebas|practice-frame|commercialPractice/i);
+      if (url.origin === origin && ['GET', 'HEAD'].includes(request.method())) {
+        const file = path.resolve(app, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
+        assert.ok(file.startsWith(app + path.sep) && fs.statSync(file).isFile(), 'Missing export file');
+        return await route.fulfill(request.method() === 'HEAD' ? { status: 200 } : { path: file });
+      }
+      if (request.method() === 'OPTIONS' && [functions, 'https://firestore.googleapis.com'].includes(url.origin)) {
+        return await route.fulfill({ headers, status: 204 });
+      }
+      assert.equal(request.headers().authorization, 'Bearer synthetic-token');
+      if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'GET' &&
+          pathname.endsWith('/documents/users/' + uid)) {
+        return await route.fulfill({ headers, json: {
+          name: pathname, fields: { role: { stringValue: role }, active: { booleanValue: true } },
+        } });
+      }
+      assert.equal(url.origin, functions);
+      assert.equal(request.method(), 'POST');
+      const body = request.postDataJSON();
+      assert.ok(!Object.hasOwn(body, 'requestId'), 'Unexpected command');
+      if (pathname === '/whatsappMessagingMonitor' && body.action === 'dashboard')
+        return await route.fulfill({ headers, json: { success: true, version: 1, enabled: false } });
+      if (pathname === '/performanceTelemetry' && body.action === 'policy')
+        return await route.fulfill({ headers, json: { success: true, enabled: false } });
+      assert.equal(pathname, '/commercialWorkspace');
+      assert.ok(reads.has(body.action), 'Unexpected commercial action ' + body.action);
+      const data = await api.execute(uid, body);
+      actions.push(body.action === 'list_documents' ? body.action + ':' + body.data.type : body.action);
+      return await route.fulfill({ headers, json: { ok: true, data } });
+    } catch (error) {
+      failures.push(request.method() + ' ' + url.origin + url.pathname + ' ' + error.message);
+      await route.abort().catch(() => {});
+    }
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => failures.push(error.message));
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  const tabs = page.getByRole('navigation', { name: 'Finance', exact: true });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const heading = name => page.getByRole('heading', { name, level: 1, exact: true });
+  const menuItem = name => nav.getByRole('link').filter({ has: page.getByText(name, { exact: true }) });
+  async function checkPage(route, title) {
+    await page.waitForURL(origin + route);
+    await heading(title).waitFor();
+    assert.equal(await page.locator('iframe, a[href*="/pruebas"]').count(), 0);
+    assert.doesNotMatch(await page.locator('body').innerText(), /Pruebas comerciales|SIN VALOR COMERCIAL/i);
+    if (route !== '/purchasing/') {
+      const notice = page.getByRole('note').filter({ hasText: 'Saved transactions update DEMAC records.' });
+      await notice.getByText('Live', { exact: true }).waitFor();
+    }
+    assert.deepEqual(failures, []);
+  }
+  async function openMenu(route, label, title = label) {
+    await menuItem(label).click();
+    await checkPage(route, title);
+  }
+
+  try {
+    await page.goto(origin + '/invoices/');
+    await checkPage('/invoices/', 'Invoices');
+    await page.getByText('No documents have been issued yet.').waitFor();
+    assert.ok(actions.includes('list_accounts') && actions.includes('list_documents:invoice'));
+    if (role === 'auditor') {
+      assert.equal(await button('New Invoice').count(), 0);
+      assert.equal(await menuItem('Payments').count(), 0);
+      const prior = actions.length;
+      await page.goto(origin + '/payments/');
+      await page.waitForURL(origin + '/dashboard/');
+      await heading('Command Center').waitFor();
+      assert.equal(await heading('Payments').count(), 0);
+      assert.equal(actions.length, prior, 'Restricted route requested commercial data');
+    } else {
+      await button('New Invoice').waitFor();
+      await openMenu('/estimates/', 'Estimates');
+      await button('New Estimate').waitFor();
+      await page.getByText('No documents have been issued yet.').waitFor();
+      await openMenu('/payments/', 'Payments');
+      await page.getByLabel('Invoice number').waitFor();
+      await button('Estimates').click();
+      await page.getByLabel('Estimate number').waitFor();
+      await page.getByText('No documents have been issued yet.').waitFor();
+      await openMenu('/finance/', 'Accounting Report');
+      await button('Generate Report').click();
+      await button('Income Statement CSV').waitFor();
+      await openMenu('/banking/', 'Bank Reconciliation');
+      await page.getByLabel('Opening bank balance').waitFor();
+      await openMenu('/expenses/', 'Expenses');
+      await page.getByText('No expenses or purchases recorded yet.').waitFor();
+      for (const [route, title] of [
+        ['accounts', 'Chart of Accounts'], ['cash-distribution', 'Cash Allocation'],
+        ['stock-replenishment', 'Stock Replenishment'], ['opening-review', 'Opening Balances'],
+      ]) {
+        await tabs.getByRole('link', { name: title, exact: true }).click();
+        await checkPage('/expenses/' + route + '/', title);
+        if (route === 'stock-replenishment') await page.getByText(/^Closing report for /).waitFor();
+      }
+      await openMenu('/purchasing/', 'Purchasing', 'Inventory Purchases');
+      await page.getByRole('link', { name: 'Supplier Bills', exact: true }).click();
+      await checkPage('/expenses/?view=supplier-bills', 'Expenses');
+      await page.getByText('No supplier bills recorded yet.').waitFor();
+      await openMenu('/invoices/', 'Invoices');
+      await button('New Invoice').waitFor();
+      for (const read of ['list_documents:estimate', 'list_expenses', 'get_report', 'get_stock_replenishment'])
+        assert.ok(actions.includes(read), 'Missing read ' + read);
+    }
+    assert.deepEqual([...db.store.keys()], ['users/' + uid]);
+    assert.deepEqual(failures, []);
+  } catch (error) {
+    console.error(role, page.url(), actions, failures.slice(0, 5));
+    console.error((await page.locator('body').innerText().catch(() => '')).slice(-700));
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+async function run() {
+  assert.ok(fs.existsSync(path.join(app, 'invoices/index.html')), 'Build the commercial-enabled static export first');
+  const browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    args: ['--disable-dev-shm-usage', '--disable-gpu', '--disable-background-networking'],
+  });
+  try {
+    for (const role of ['owner', 'auditor']) await verifyRole(browser, role);
+    console.log('PASS commercial static export, live menus, financial reports, supplier bills and role restrictions. Synthetic reads only.');
+  } finally {
+    await browser.close();
+  }
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });

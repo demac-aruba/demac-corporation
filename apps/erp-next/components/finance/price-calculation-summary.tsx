@@ -4,22 +4,22 @@ import s from './price-calculator.module.css';
 
 const funds = [
   ['marketing', 'Marketing'],
-  ['profit', 'Ganancia prevista'],
-  ['operations', 'Operaciones'],
-  ['taxes', 'Impuesto sobre venta'],
-  ['restock', 'Reposición de stock'],
+  ['profit', 'Projected profit'],
+  ['operations', 'Operations'],
+  ['taxes', 'Sales tax'],
+  ['restock', 'Stock replenishment'],
 ] as const;
-const comparison = [['sales', 'Venta proyectada'], ...funds] as const;
+const comparison = [['sales', 'Projected sales'], ...funds] as const;
 type Summary = ReturnType<typeof summarizeBill>;
 
 function ForecastComparison({ base, offer }: { base: Summary; offer: Summary }) {
   const negative = offer.analysis.negativeOperationsLines;
   return <>
     <div className={s.scroll}>
-      <table className={s.comparison} aria-label="Pronóstico de venta en florines">
-        <thead><tr><th scope="col">Escenario · Afl</th>{comparison.map(([key, label]) =>
-          <th key={key} scope="col">{label}{key === 'taxes' && ' · ' + (base.salesTaxBps / 100).toLocaleString('es') + '%'}</th>)}</tr></thead>
-        <tbody>{(['Precio normal', 'Con descuento', 'Diferencia'] as const).map((label, i) =>
+      <table className={s.comparison} aria-label="Sales forecast in florins">
+        <thead><tr><th scope="col">Scenario · Afl</th>{comparison.map(([key, label]) =>
+          <th key={key} scope="col">{label}{key === 'taxes' && ' · ' + (base.salesTaxBps / 100).toLocaleString('en-US') + '%'}</th>)}</tr></thead>
+        <tbody>{(['Regular price', 'Discounted', 'Difference'] as const).map((label, i) =>
           <tr key={label}><th scope="row">{label}</th>{comparison.map(([key]) => {
             const delta = offer.totals[key] - base.totals[key];
             const value = i === 0 ? base.totals[key] : i === 1 ? offer.totals[key] : delta;
@@ -32,8 +32,8 @@ function ForecastComparison({ base, offer }: { base: Summary; offer: Summary }) 
     </div>
     {negative.length > 0 && <p role="status" className={s.deficit}>
       <ChargeIcon name="info" />
-      Con descuento, operaciones queda en negativo en {negative.length === 1 ? 'la línea' : 'las líneas'} {negative.join(', ')}.
-      {offer.totals.operations < 0n && ' Faltan Afl ' + amount(-offer.totals.operations) + ' para cubrir las reservas del ' + (offer.pendingLines.length ? 'subtotal.' : 'lote.')}
+      The discount leaves a negative operations balance on {negative.length === 1 ? 'line' : 'lines'} {negative.join(', ')}.
+      {offer.totals.operations < 0n && ' Shortfall of Afl ' + amount(-offer.totals.operations) + ' to cover the reserves for the ' + (offer.pendingLines.length ? 'subtotal.' : 'batch.')}
     </p>}
   </>;
 }
@@ -53,46 +53,46 @@ export function PriceCalculationSummary({ summary, forecast, bill }: {
   return <section className={s.panel} aria-labelledby="price-summary-heading">
     <header className={s.bar}>
       <div>
-        <h2 id="price-summary-heading"><ChargeIcon name="grid" />Resumen de toda la mercancía</h2>
+        <h2 id="price-summary-heading"><ChargeIcon name="grid" />Merchandise Summary</h2>
         {hasSales && <p className={s.inputHelp}>
-          {finalCount + suggestedCount === 1 ? '1 artículo' : (finalCount + suggestedCount) + ' artículos'}
-          {' · '}{finalCount} con precio final · {suggestedCount} con precio sugerido
-          {offer && ' · ' + forecast.count + ' con descuento'}
+          {finalCount + suggestedCount === 1 ? '1 item' : (finalCount + suggestedCount) + ' items'}
+          {' · '}{finalCount} with a final price · {suggestedCount} using the suggested price
+          {offer && ' · ' + forecast.count + ' discounted'}
         </p>}
       </div>
       {hasSales && <div className={s.projectedSales}>
-        <span>{offer ? 'Descuento total' : 'Venta proyectada'}{partial && ' · parcial'}</span>
+        <span>{offer ? 'Total discount' : 'Projected sales'}{partial && ' · partial'}</span>
         <strong>Afl {amount(offer ? totals.sales - offer.totals.sales : totals.sales)}</strong>
       </div>}
     </header>
     <div className={s.summaryBody}>
       {offer ? <ForecastComparison base={summary} offer={offer} /> : hasSales && <dl className={s.summaryFunds}>
         {funds.map(([key, label]) => <div key={key} data-fund={key}>
-          <dt>{label}{key === 'taxes' && ' · ' + (summary.salesTaxBps / 100).toLocaleString('es') + '%'}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
+          <dt>{label}{key === 'taxes' && ' · ' + (summary.salesTaxBps / 100).toLocaleString('en-US') + '%'}</dt><dd data-negative={totals[key] < 0n}>Afl {amount(totals[key])}</dd>
         </div>)}
       </dl>}
       {invalid.length > 0 && <p role="status" className={s.deficit}><ChargeIcon name="info" />
-        Revisa el precio con descuento en {invalid.length === 1 ? 'la línea' : 'las líneas'} {invalid.join(', ')}. Solo se muestra el escenario sin descuentos.
+        Check the discounted price on {invalid.length === 1 ? 'line' : 'lines'} {invalid.join(', ')}. Only regular prices are shown.
       </p>}
       {partial && <p className={s.pending}>
         <ChargeIcon name="info" />
-        {hasSales ? 'Resumen parcial. ' : ''}
-        {pendingLines.length === 1 ? 'Revisa los datos de la línea ' : 'Revisa los datos de las líneas '}
-        {pendingLines.join(', ')} para incluir {pendingLines.length === 1 ? 'su importe' : 'sus importes'} en la venta.
+        {hasSales ? 'Partial summary. ' : ''}
+        {pendingLines.length === 1 ? 'Check line ' : 'Check lines '}
+        {pendingLines.join(', ')} to include {pendingLines.length === 1 ? 'its amount' : 'their amounts'} in the sales total.
       </p>}
-      {hasCosts && <dl className={s.purchaseBreakdown} aria-label="Desglose de la inversión">
-        <div><dt>Pago al proveedor</dt><dd>Afl {amount(purchase.converted)}
+      {hasCosts && <dl className={s.purchaseBreakdown} aria-label="Investment breakdown">
+        <div><dt>Supplier payment</dt><dd>Afl {amount(purchase.converted)}
           {bill.currency === 'USD' && <small>USD {amount(purchase.supplier)}</small>}</dd></div>
-        <div><dt>Comisión bancaria / wire</dt><dd>Afl {amount(purchase.wire)}</dd></div>
-        <div><dt>Importación + envío</dt><dd>Afl {amount(purchase.shipping)}</dd></div>
-        {purchase.rounding !== 0n && <div><dt>Ajuste por redondeo</dt><dd>Afl {amount(purchase.rounding)}</dd></div>}
-        <div><dt>Inversión {costsPartial ? 'parcial' : 'total'}</dt><dd>Afl {amount(purchase.landed)}</dd></div>
+        <div><dt>Bank transfer fee</dt><dd>Afl {amount(purchase.wire)}</dd></div>
+        <div><dt>Import and shipping</dt><dd>Afl {amount(purchase.shipping)}</dd></div>
+        {purchase.rounding !== 0n && <div><dt>Rounding adjustment</dt><dd>Afl {amount(purchase.rounding)}</dd></div>}
+        <div><dt>{costsPartial ? 'Partial investment' : 'Total investment'}</dt><dd>Afl {amount(purchase.landed)}</dd></div>
       </dl>}
       {costsPartial && <p className={s.pending}><ChargeIcon name="info" />
-        {hasCosts ? 'Inversión parcial. ' : ''}Faltan costos válidos en {purchasePendingLines.length === 1 ? 'la línea' : 'las líneas'} {purchasePendingLines.join(', ')}.
+        {hasCosts ? 'Partial investment. ' : ''}Missing or invalid costs on {purchasePendingLines.length === 1 ? 'line' : 'lines'} {purchasePendingLines.join(', ')}.
       </p>}
       {internalCount > 0 && <p className={s.hint}>
-        {internalCount === 1 ? '1 artículo de uso interno figura' : internalCount + ' artículos de uso interno figuran'} solo en los totales de compra.
+        {internalCount === 1 ? '1 internal-use item is included' : internalCount + ' internal-use items are included'} only in purchase totals.
       </p>}
     </div>
   </section>;

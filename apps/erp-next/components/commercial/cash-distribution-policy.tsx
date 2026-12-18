@@ -8,12 +8,12 @@ import { errorText } from './accounting-shell';
 import styles from './accounting.module.css';
 
 const fields = [
-  ['profitBps', 'Reserva de ganancia (%)'],
+  ['profitBps', 'Profit reserve (%)'],
   ['marketingBps', 'Marketing (%)'],
-  ['operationsBps', 'Objetivo de operaciones (%)'],
-  ['equipmentCostCents', 'Reposición de equipos (Afl)'],
-  ['materialsCostCents', 'Reposición de materiales (Afl)'],
-  ['consumablesCostCents', 'Reposición de insumos (Afl)'],
+  ['operationsBps', 'Operations target (%)'],
+  ['equipmentCostCents', 'Equipment replenishment (Afl)'],
+  ['materialsCostCents', 'Materials replenishment (Afl)'],
+  ['consumablesCostCents', 'Supplies replenishment (Afl)'],
 ] as const;
 type Field = (typeof fields)[number][0];
 type Values = Record<Field, string>;
@@ -61,7 +61,7 @@ function submittedFields(draft: Values, requireOperations = false): Amounts {
     if (key === 'operationsBps' && !value && !requireOperations) continue;
     const scaled = /^0+(?:[.,]0{1,2})?$/.test(value) ? 0 : parseAmount(value);
     if (scaled === null || (key.endsWith('Bps') && scaled > 10000))
-      throw Error('Revisa el valor de ' + label + '.');
+      throw Error('Check the value for ' + label + '.');
     out[key] = scaled;
   }
   return out;
@@ -94,7 +94,7 @@ function AllocationFields({
               inputMode="decimal"
               pattern="[0-9]+([.,][0-9]{1,2})?"
               required={key !== 'operationsBps' || requireOperations}
-              placeholder={key === 'operationsBps' && !requireOperations ? 'Remanente' : undefined}
+              placeholder={key === 'operationsBps' && !requireOperations ? 'Remainder' : undefined}
               readOnly={readOnly}
               value={values[key]}
               onChange={(e) => change(key, e.target.value)}
@@ -128,14 +128,14 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
   if (!item.catalogItemId && !item.presetId) return null;
   return (
     <details className={styles.distributionInvoice}>
-      <summary>Reglas para próximas facturas · {item.label}</summary>
+      <summary>Rules for future invoices · {item.label}</summary>
       <form
         className={styles.distributionBody}
         onSubmit={(event) => {
           event.preventDefault();
           setError('');
           try {
-            if (!operationsMode) throw Error('Selecciona cómo asignar el importe para operaciones.');
+            if (!operationsMode) throw Error('Choose how to allocate money to operations.');
             const a = submittedFields(
               { ...draft, ...(requireOperations ? {} : { operationsBps: '' }), ...(service ? { consumablesCostCents: '0' } : {}) },
               requireOperations,
@@ -157,23 +157,22 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
         }}
       >
         <p className={styles.hint}>
-          Introduce los costos de reposición por unidad y los porcentajes de este producto o servicio.
-          El impuesto global sobre ventas es del {(salesTaxBpsOn() / 100).toLocaleString('es-AW')} %.
+          Enter the unit replenishment costs and allocation percentages for this product or service. The overall sales tax rate is {(salesTaxBpsOn() / 100).toLocaleString('en-US')}%.
         </p>
         <fieldset disabled={locked}>
-          {service && <p>Al guardar esta regla, la reposición de insumos generales se calculará solo por despacho a la van.</p>}
+          {service && <p>Once you save this rule, general supplies will count toward replenishment only when dispatched to a van.</p>}
           <label>
-            Regla de operaciones
+            Operations rule
             <select
               required
               value={operationsMode}
               onChange={(event) => setOperationsMode(event.target.value)}
             >
               <option value="" disabled>
-                Selecciona la regla
+                Select a rule
               </option>
-              <option value="residual">Remanente después de los apartados</option>
-              <option value="target">Objetivo porcentual sobre la venta</option>
+              <option value="residual">Remainder after reserves</option>
+              <option value="target">Target percentage of sales</option>
             </select>
           </label>
           <AllocationFields
@@ -184,12 +183,12 @@ function CatalogPolicy({ item, locked, save }: { item: Item; locked: boolean; sa
             change={(key, value) => setDraft((v) => ({ ...v, [key]: value }))}
           />
           <label>
-            Motivo del cambio en el catálogo
+            Reason for catalog change
             <textarea required value={reason} onChange={(e) => setReason(e.target.value)} />
           </label>
           <div>
             <button className={styles.primary} disabled={!reason.trim()}>
-              Guardar regla para próximas facturas
+              Save Rule for Future Invoices
             </button>
           </div>
         </fieldset>
@@ -226,7 +225,7 @@ export function DistributionPolicyEditor({
       .then((data) => {
         if (!current) return;
         if (data.invoice?.id !== invoiceId || !data.invoice.lines?.length)
-          throw Error('La factura no se pudo verificar.');
+          throw Error('Could not verify the invoice.');
         setDrafts(
           Object.fromEntries(data.invoice.lines.map((line) => [
             line.id, initialFields(dispatchOnly(data, line) ? { consumablesCostCents: 0 } : line.frozenLine),
@@ -254,12 +253,12 @@ export function DistributionPolicyEditor({
   return (
     <section className={styles.panel}>
       <header className={styles.head}>
-        <h2>Reglas de distribución{result ? ' · ' + result.invoice.number : ''}</h2>
+        <h2>Allocation Rules{result ? ' · ' + result.invoice.number : ''}</h2>
         <button type="button" onClick={close}>
-          Cerrar reglas
+          Close Rules
         </button>
       </header>
-      {!result && !error && <p role="status">Consultando la clasificación de la factura…</p>}
+      {!result && !error && <p role="status">Loading invoice classification…</p>}
       {error && (
         <p role="alert" className={styles.error}>
           {error}
@@ -269,8 +268,7 @@ export function DistributionPolicyEditor({
         <>
           {result.pendingReason === 'no_cash_base' && (
             <p className={styles.notice}>
-              La factura tiene importe cero y no genera efectivo para distribuir. Las reglas del catálogo
-              pueden modificarse para próximas ventas.
+              This zero-value invoice has no cash to allocate. You can update the catalog rules for future sales.
             </p>
           )}
           {!result.snapshot && result.pendingReason !== 'no_cash_base' && (
@@ -291,22 +289,19 @@ export function DistributionPolicyEditor({
               }}
             >
               <p className={styles.hint}>
-                Confirma marketing, ganancia y operaciones sobre el precio de venta y los costos de reposición de la cantidad
-                completa de cada línea. Si la regla histórica dejaba el remanente para operaciones, conserva
-                vacío ese objetivo. Un 0 % indica un objetivo explícito de cero. La clasificación queda fija
-                para todos los abonos.
+                Confirm the marketing, profit and operations percentages of the sale price and the replenishment cost for the full quantity on each line. Leave the operations target blank if the original rule assigned the remainder to operations. Enter 0% for a zero target. These rules apply to all payments on this invoice.
               </p>
               <fieldset disabled={locked}>
                 {items.map((item) => (
                   <fieldset className={styles.distributionInvoice} key={item.id}>
                     <legend>
-                      {item.label} · Cantidad {item.quantity} · {money(item.totalCents)}
+                      {item.label} · Quantity {item.quantity} · {money(item.totalCents)}
                     </legend>
-                    {item.frozenLine && <small>Reglas conservadas al emitir la factura.</small>}
+                    {item.frozenLine && <small>Rules saved when the invoice was issued.</small>}
                     <p className={styles.hint}>
-                      {item.frozenLine ? 'Impuesto conservado al emitir' : 'Impuesto global a la fecha de la factura'}
+                      {item.frozenLine ? 'Tax rate at issue' : 'Overall tax rate on the invoice date'}
                       {' · '}
-                      {((item.frozenLine?.taxBps ?? result.invoice.taxBps ?? salesTaxBpsOn(result.invoice.date)) / 100).toLocaleString('es-AW')} %
+                      {((item.frozenLine?.taxBps ?? result.invoice.taxBps ?? salesTaxBpsOn(result.invoice.date)) / 100).toLocaleString('en-US')}%
                     </p>
                     <AllocationFields
                       values={drafts[item.id]}
@@ -319,18 +314,18 @@ export function DistributionPolicyEditor({
                   </fieldset>
                 ))}
                 <label>
-                  Justificación de los costos y porcentajes históricos
+                  Reason for historical costs and percentages
                   <textarea required value={reason} onChange={(e) => setReason(e.target.value)} />
                 </label>
                 <div>
                   <button className={styles.primary} disabled={!reason.trim()}>
-                    Confirmar clasificación de esta factura
+                    Confirm Invoice Classification
                   </button>
                 </div>
               </fieldset>
             </form>
           )}
-          {Boolean(result.snapshot) && <p>Esta factura ya conserva una clasificación confirmada.</p>}
+          {Boolean(result.snapshot) && <p>This invoice already has a confirmed classification.</p>}
           {[...uniqueItems.entries()].map(([id, item]) => (
             <CatalogPolicy key={id} item={item} locked={locked} save={save} />
           ))}

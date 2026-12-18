@@ -25,13 +25,13 @@ function verify(ok: unknown, reason: string): asserts ok {
 function index(scope: Scope, rows: Position[], origin: string) {
   const records = new Map<string, Position>();
   for (const [i, row] of rows.entries()) {
-    const point = origin + ' · fila ' + (i + 2);
+    const point = origin + ' · row ' + (i + 2);
     verify(row && validKey(row.id) && validKey(row.owner) && typeof row.unit === 'string' && row.unit.trim() &&
       row.unit.length <= 80 && !/[\u0000-\u001f\u007f]/.test(row.unit) && Number.isSafeInteger(row.amount) &&
       (scope === 'invoices' ? row.kind === 'factura' && row.unit === 'AWG' && row.amount !== 0 :
-        ['producto', 'insumo'].includes(row.kind) && row.amount > 0), point + '. Revisa el tipo, ID, unidad y saldo.');
+        ['producto', 'insumo'].includes(row.kind) && row.amount > 0), point + '. Check the type, ID, unit and balance.');
     const key = identity(row);
-    verify(!records.has(key), point + '. Hay una factura o un artículo por ubicación duplicado.');
+    verify(!records.has(key), point + '. Duplicate invoice or duplicate item at this location.');
     records.set(key, row);
   }
   return records;
@@ -40,29 +40,29 @@ function index(scope: Scope, rows: Position[], origin: string) {
 // The CSV is local. Decode decimal text directly to cents or thousandths.
 export function parseOpening(text: string, scope: Scope, fields: (line: string, sep: string) => string[]) {
   verify(text.length <= 4_000_000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(text),
-    'Selecciona un archivo CSV en UTF-8 de hasta 4 MB.');
+    'Choose a UTF-8 CSV file up to 4 MB.');
   const lines = text.replace(/^\ufeff/, '').trimEnd().split(/\r\n?|\n/);
   const sep = lines[0].includes(';') ? ';' : ',';
-  verify(lines.length <= 25001, 'Se admiten hasta 25.000 filas por archivo.');
+  verify(lines.length <= 25001, 'Each file can contain up to 25,000 rows.');
   const headings = fields(lines[0], sep);
   verify(headings.length === 5 && headings.map(v => v.toLowerCase()).join(',') === header,
-    'Descarga la plantilla para revisar las columnas y su orden.');
+    'Download the template to check the columns and their order.');
   const precision = scope === 'invoices' ? 2 : 3;
   const rows = lines.slice(1).map((line, i): Position => {
     const values = fields(line, sep);
     const [kind, id, owner, unit, value] = values;
     const parsed = /^(-?)(\d{1,14})(?:[.,](\d{1,3}))?$/.exec(value || '');
     verify(values.length === 5 && parsed && (parsed[3] || '').length <= precision,
-      'Fila ' + (i + 2) + '. Verifica las columnas y los decimales sin separadores de miles.');
+      'Row ' + (i + 2) + '. Check the columns and decimal values. Omit thousands separators.');
     const amount = Number(BigInt(parsed[1] + parsed[2] + (parsed[3] || '').padEnd(precision, '0')));
     return { kind:kind.toLowerCase() as Position['kind'], id, owner, unit, amount };
   });
-  index(scope, rows, 'Archivo');
+  index(scope, rows, 'File');
   return rows;
 }
 
 export function compareOpening(scope: Scope, erp: Position[], file: Position[]) {
-  const actual = index(scope, erp, 'ERP'), expected = index(scope, file, 'Archivo');
+  const actual = index(scope, erp, 'ERP'), expected = index(scope, file, 'File');
   const keys = new Set([...actual.keys(), ...expected.keys()]);
   const rows = Array.from(keys, key => {
     const a = actual.get(key), b = expected.get(key);
@@ -70,7 +70,7 @@ export function compareOpening(scope: Scope, erp: Position[], file: Position[]) 
       a.owner !== b.owner ? 'Cliente distinto' : a.unit !== b.unit ? 'Unidad distinta' :
       a.amount !== b.amount ? 'Saldo distinto' : 'Coincide';
     const diff = a && b && a.unit === b.unit && a.owner === b.owner ? a.amount - b.amount : null;
-    verify(diff === null || Number.isSafeInteger(diff), 'Una diferencia supera el límite de precisión.');
+    verify(diff === null || Number.isSafeInteger(diff), 'A difference exceeds the precision limit.');
     return { key, erp:a, file:b, ref:a || b!, status, diff };
   });
   rows.sort((a,b) => Number(a.status === 'Coincide') - Number(b.status === 'Coincide'));
@@ -80,7 +80,7 @@ export function compareOpening(scope: Scope, erp: Position[], file: Position[]) 
       if (row.amount > 0) due += row.amount;
       else credit -= row.amount;
     }
-    verify(Number.isSafeInteger(due) && Number.isSafeInteger(credit), 'Un total supera el límite de precisión.');
+    verify(Number.isSafeInteger(due) && Number.isSafeInteger(credit), 'A total exceeds the precision limit.');
     return { due, credit };
   };
   return { rows, differences:rows.filter(row => row.status !== 'Coincide').length,

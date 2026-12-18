@@ -11,7 +11,7 @@ export function verifyBankPage(page: BankPage, asOf: string, seen: Set<string>) 
   check(Array.isArray(page.entries) && typeof page.asOf === 'string' && Number.isFinite(Date.parse(page.asOf)) &&
     (!asOf || page.asOf === asOf) &&
     (cursor === null || (typeof cursor === 'string' && cursor.trim() && !seen.has(cursor))),
-    'No se pudo completar un único corte. Vuelve a consultar el período.');
+    'Unable to get consistent data for this period. Run the query again.');
 }
 
 export type Statement = Period & {
@@ -39,13 +39,13 @@ function check(ok: unknown, text: string): asserts ok {
 }
 
 function exact(cents: number) {
-  check(Number.isSafeInteger(cents), 'Importe fuera de rango.');
+  check(Number.isSafeInteger(cents), 'Amount out of range.');
   return cents;
 }
 
 export function signedCents(value: string) {
   const match = /^([+-]?)(\d{1,14})(?:[.,](\d{1,2}))?$/.exec(value.trim());
-  check(match, 'Usa importes sin separador de miles y con hasta dos decimales.');
+  check(match, 'Enter amounts with up to two decimal places and no thousands separators.');
   const units = BigInt(match[2]) * 100n + BigInt((match[3] || '').padEnd(2, '0'));
   return exact(Number(match[1] === '-' ? -units : units));
 }
@@ -53,7 +53,7 @@ export function signedCents(value: string) {
 export function csvFields(line: string, sep: string) {
   const fields: string[] = [];
   let field = '', quoted = false, closed = false;
-  const invalid = 'Hay comillas incorrectas en el archivo CSV.';
+  const invalid = 'The CSV contains invalid quotation marks.';
   for (let i = 0; i < line.length; i++) {
     const char = line[i];
     if (quoted) {
@@ -85,9 +85,9 @@ const headerNames = new Map([
 
 export function importStatement(text: string, period: Period): BankLine[] {
   check(text.length <= 2_000_000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(text),
-    'Revisa el tamaño y la codificación UTF-8 del extracto.');
+    'Check the file size and make sure the statement uses UTF-8 encoding.');
   const lines = text.replace(/^\ufeff/, '').trimEnd().split(/\r\n?|\n/);
-  check(lines.length <= 5001, 'Divide el extracto en períodos de hasta 5.000 movimientos.');
+  check(lines.length <= 5001, 'Split the statement into periods of up to 5,000 transactions each.');
   const separator = lines[0].includes(';') ? ';' : ',';
   const columns = csvFields(lines[0], separator).map(v =>
     headerNames.get(v.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
@@ -95,25 +95,25 @@ export function importStatement(text: string, period: Period): BankLine[] {
   const split = has('debit') && has('credit');
   check(columns.every(Boolean) && new Set(columns).size === columns.length && has('date') && has('reference') &&
     (split ? !has('amount') : has('amount') && !has('debit') && !has('credit')),
-    'Usa Fecha,Referencia,Importe o Fecha,Referencia,Débito,Crédito. Moneda es opcional.');
+    'Use Date,Reference,Amount or Date,Reference,Debit,Credit. Currency is optional.');
   return lines.slice(1).map((line, i) => {
-    const error = 'Revisa la fila ' + (i + 2) + ' del extracto.';
+    const error = 'Check row ' + (i + 2) + ' of the statement.';
     const fields = csvFields(line, separator);
     check(fields.length === columns.length, error);
     const at = (key: string) => fields[columns.indexOf(key)];
     const date = at('date'), reference = at('reference');
     check(/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
       new Date(date).toISOString().slice(0,10) === date && date >= period.from && date <= period.to,
-      error + ' La fecha debe pertenecer al período y tener formato AAAA-MM-DD.');
-    check(!has('currency') || at('currency').toUpperCase() === 'AWG', error + ' Solo se admiten florines AWG.');
-    check(reference.length <= 250, error + ' La referencia supera los 250 caracteres.');
+      error + ' Enter a date within the selected period in YYYY-MM-DD format.');
+    check(!has('currency') || at('currency').toUpperCase() === 'AWG', error + ' Only Aruban florins (AWG) are supported.');
+    check(reference.length <= 250, error + ' The reference exceeds 250 characters.');
     let amountCents: number;
     if (split) {
       const credit = signedCents(at('credit') || '0'), debit = signedCents(at('debit') || '0');
-      check(credit >= 0 && debit >= 0 && (!credit || !debit), error + ' Usa un débito o un crédito positivo.');
+      check(credit >= 0 && debit >= 0 && (!credit || !debit), error + ' Enter a positive debit or credit.');
       amountCents = credit - debit;
     } else amountCents = signedCents(at('amount'));
-    check(amountCents !== 0, error + ' El importe debe ser distinto de cero.');
+    check(amountCents !== 0, error + ' Enter a nonzero amount.');
     return { id: String(i + 2), date, reference, amountCents };
   });
 }
@@ -150,25 +150,25 @@ export function reconciliation(report: Statement, decisions: Decisions) {
   const {links, excluded} = decisions;
   const {bank, erp, bankOpening, booksOpening, bankClosing} = report;
   const candidates = new Map(erp.map(r => [r.id, r])), records = new Map(bank.map(r => [r.id, r]));
-  check(candidates.size === erp.length && records.size === bank.length, 'Movimiento repetido en el reporte.');
+  check(candidates.size === erp.length && records.size === bank.length, 'The report contains a duplicate transaction.');
   const matched = new Map<string, string>();
   const proposed = suggestions(report);
   for (const [rowId, pair] of links) {
     const row = records.get(rowId);
     check(row && pair.ids.length && (pair.reason.trim() || (
       pair.ids.length === 1 && proposed.get(rowId)?.id === pair.ids[0]
-    )), 'Indica la evidencia para el cruce manual.');
+    )), 'Provide supporting details for the manual match.');
     const group = pair.ids.map(id => {
       const item = candidates.get(id);
-      check(item && !matched.has(id) && !excluded.has(id), 'El movimiento ya se utilizó o no está disponible.');
-      check(Math.sign(item.amountCents) === Math.sign(row.amountCents), 'El signo del movimiento no coincide.');
+      check(item && !matched.has(id) && !excluded.has(id), 'This transaction is already in use or unavailable.');
+      check(Math.sign(item.amountCents) === Math.sign(row.amountCents), 'The transaction has the wrong sign.');
       matched.set(id, row.id);
       return item;
     });
-    check(sum(group) === row.amountCents, 'La suma elegida debe coincidir con el importe del banco.');
+    check(sum(group) === row.amountCents, 'The selected entries must add up to the bank amount.');
   }
   for (const [id, reason] of excluded) {
-    check(candidates.has(id) && reason.trim(), 'Indica por qué el movimiento no corresponde a esta cuenta.');
+    check(candidates.has(id) && reason.trim(), 'Explain why this transaction does not belong to this account.');
   }
   const pendingBank = bank.filter(row => !links.has(row.id));
   const pendingErp = erp.filter(item => !matched.has(item.id) && !excluded.has(item.id));

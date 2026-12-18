@@ -66,7 +66,7 @@ function Delivery({
   const [note, setNote] = useState('');
   const status = stock?.status;
   const credited = line.totalCents > 0 && availableCredit(document, line) === 0;
-  const units = line.inventoryUnit ? saleQuantity(line) : line.quantity + ' uds.';
+  const units = saleQuantity({ quantity: line.quantity, inventoryUnit: line.inventoryUnit || 'unit' });
   const source = locations.find((option) => option.id === location);
   const roll = source?.rolls.find((candidate) => rollChoice === 'roll/' + candidate.id);
   const loose = source && (!source.rolls.length || rollChoice === 'loose');
@@ -94,11 +94,11 @@ function Delivery({
               (o.looseAvailable >= line.quantity || o.rolls.some((r) => canCut(r, line.quantity))),
           );
           if (!eligible.length && options.some((o) => o.rolls.length && o.available >= line.quantity))
-            setError('Ningún rollo libre cubre esta cantidad por sí solo. Revisa las reservas y los cortes por línea.');
+            setError('No available roll can cover this quantity. Review reservations and cuts for each line.');
           setLocations(eligible);
         }
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'No se pudo consultar el stock por ubicación.');
+        setError(e instanceof Error ? e.message : 'Could not check stock by location.');
       } finally {
         setLoading(false);
       }
@@ -108,7 +108,7 @@ function Delivery({
     event.preventDefault();
     setError('');
     try {
-      if (operation === 'reserve' && !fits) throw Error('Elige una ubicación y un origen con cantidad suficiente.');
+      if (operation === 'reserve' && !fits) throw Error('Select a location and a source with enough stock.');
       await onSubmit('update_invoice_stock', {
         invoiceId: document.id,
         lineId: line.id,
@@ -122,7 +122,7 @@ function Delivery({
       });
       setOperation('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Actualiza la línea de inventario.');
+      setError(e instanceof Error ? e.message : 'Refresh the inventory line.');
     }
   }
   return (
@@ -132,22 +132,22 @@ function Delivery({
       </strong>
       <span>
         {status === 'reserved'
-          ? 'Reservado'
+          ? 'Reserved'
           : status === 'delivered'
-            ? 'Entregado'
+            ? 'Delivered'
             : status === 'released'
-              ? 'Reserva liberada'
-              : credited ? 'Línea acreditada por completo' : 'Por reservar'}
+              ? 'Reservation released'
+              : credited ? 'Line fully credited' : 'Awaiting reservation'}
         {stock?.locationId && ' · ' + stock.locationId}
-        {stock?.rollId && ' · Rollo ' + stock.rollId}
+        {stock?.rollId && ' · Roll ' + stock.rollId}
         {stock?.recipient && ' · ' + stock.recipient}
       </span>
       {status === 'delivered' && stock?.movementId && (
-        <small style={{ overflowWrap: 'anywhere' }}>ID de entrega para Inventario · {stock.movementId}</small>
+        <small style={{ overflowWrap: 'anywhere' }}>Inventory delivery ID · {stock.movementId}</small>
       )}
       {status === 'delivered' && stock?.rollId && stock.rollRemaining != null && (
         <span>
-          Saldo del rollo después de esta entrega · {saleQuantity({ quantity: stock.rollRemaining, inventoryUnit: 'm' })}
+          Remaining on roll after delivery · {saleQuantity({ quantity: stock.rollRemaining, inventoryUnit: 'm' })}
         </span>
       )}
       {editable && !credited && status !== 'delivered' && (
@@ -160,7 +160,7 @@ function Delivery({
                 disabled={locked || loading}
                 onClick={() => void start('deliver')}
               >
-                Entregar mercancía
+                Deliver Items
               </button>
               <button
                 type="button"
@@ -168,7 +168,7 @@ function Delivery({
                 disabled={locked || loading}
                 onClick={() => void start('release')}
               >
-                Liberar reserva
+                Release Reservation
               </button>
             </>
           ) : (
@@ -178,7 +178,7 @@ function Delivery({
               disabled={locked || loading}
               onClick={() => void start('reserve')}
             >
-              Reservar stock
+              Reserve Stock
             </button>
           )}
         </div>
@@ -194,9 +194,9 @@ function Delivery({
             {operation === 'reserve' ? (
               <>
                 <label>
-                  Ubicación con {units} disponibles
+                  Location with {units} available
                   <select
-                    aria-label={`Ubicación con ${units} disponibles`}
+                    aria-label={`Location with ${units} available`}
                     required
                     value={location}
                     onChange={(e) => {
@@ -206,10 +206,10 @@ function Delivery({
                   >
                     <option value="">
                       {loading
-                        ? 'Consultando inventario…'
+                        ? 'Checking inventory…'
                         : locations.length
-                          ? 'Seleccionar ubicación'
-                          : 'Sin ubicación disponible'}
+                          ? 'Select a location'
+                          : 'No location available'}
                     </option>
                     {locations.map((l) => (
                       <option key={l.id} value={l.id}>{l.name}</option>
@@ -218,25 +218,25 @@ function Delivery({
                 </label>
                 {source && source.rolls.length > 0 && (
                   <label>
-                    Rollo utilizado
+                    Roll used
                     <select
-                      aria-label="Rollo utilizado"
+                      aria-label="Roll used"
                       value={rollChoice}
                       required
                       onChange={(e) => setRollChoice(e.target.value)}
                     >
-                      <option value="">Seleccionar origen de los metros</option>
+                      <option value="">Select a source for this length</option>
                       {source.rolls.map((r) => (
                         <option key={r.id} value={'roll/' + r.id} disabled={!canCut(r, line.quantity)}>
                           {rollLabel(r)}
                           {r.reservationId || r.reservedQuantity
-                            ? ' · Reservado'
-                            : r.remaining < line.quantity ? ' · Insuficiente' : ''}
+                            ? ' · Reserved'
+                            : r.remaining < line.quantity ? ' · Insufficient stock' : ''}
                         </option>
                       ))}
                       {source.looseAvailable >= line.quantity && (
                         <option value="loose">
-                          Metros sueltos · {saleQuantity({ quantity: source.looseAvailable, inventoryUnit: 'm' })}
+                          Loose stock · {saleQuantity({ quantity: source.looseAvailable, inventoryUnit: 'm' })}
                         </option>
                       )}
                     </select>
@@ -244,16 +244,16 @@ function Delivery({
                 )}
                 {roll && fits && (
                   <p className={styles.notice} role="status">
-                    Al entregar {units} quedarán {saleQuantity({
+                    Delivering {units} will leave {saleQuantity({
                       quantity: (Math.round(roll.remaining * 1000) - Math.round(line.quantity * 1000)) / 1000,
                       inventoryUnit: 'm',
-                    })} en el rollo de {roll.capacity} m.
+                    })} on the {roll.capacity} m roll.
                   </p>
                 )}
               </>
             ) : (
               <label>
-                {operation === 'deliver' ? 'Recibido por' : 'Motivo de liberación'}
+                {operation === 'deliver' ? 'Received by' : 'Reason for release'}
                 <input
                   required
                   maxLength={operation === 'deliver' ? 180 : 500}
@@ -265,13 +265,13 @@ function Delivery({
             <div className={styles.actions}>
               <button type="submit" className="btn primary" disabled={operation === 'reserve' && !fits}>
                 {operation === 'deliver'
-                  ? 'Confirmar entrega'
+                  ? 'Confirm Delivery'
                   : operation === 'reserve'
-                    ? 'Confirmar reserva'
-                    : 'Confirmar liberación'}
+                    ? 'Confirm Reservation'
+                    : 'Confirm Release'}
               </button>
               <button type="button" className="btn" onClick={() => setOperation('')}>
-                Cancelar
+                Cancel
               </button>
             </div>
           </fieldset>
@@ -322,7 +322,7 @@ export function DocumentDetail({
       setExtra((old) => [...old, ...page.receipts]);
       setCursor(page.nextCursor || '');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo cargar el historial.');
+      setError(e instanceof Error ? e.message : 'Could not load the history.');
     } finally {
       setLoadingReceipts(false);
     }
@@ -346,7 +346,7 @@ export function DocumentDetail({
         });
       if (mode === 'payment') {
         if (!canCollect || !summary || !amountCents || amountCents > summary.balanceCents)
-          throw Error('Ingresa un importe positivo que no supere el saldo, con hasta dos decimales.');
+          throw Error('Enter a positive amount up to the outstanding balance, with no more than two decimal places.');
         await onSubmit(estimate ? 'record_estimate_payment' : 'record_invoice_payment', {
           ...(estimate ? { estimateId: doc.id } : { invoiceId: doc.id }),
           expectedVersion: doc.version,
@@ -360,7 +360,7 @@ export function DocumentDetail({
       setReference('');
       setAmount('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo completar la operación.');
+      setError(e instanceof Error ? e.message : 'Could not complete the operation.');
     }
   }
   function open(newMode: typeof mode) {
@@ -382,7 +382,7 @@ export function DocumentDetail({
         </div>
         <div className={styles.actions}>
           <button className="btn" type="button" disabled={locked} onClick={reload}>
-            Actualizar
+            Refresh
           </button>
           <button
             className="btn"
@@ -390,29 +390,29 @@ export function DocumentDetail({
             disabled={locked}
             onClick={() =>
               void printCommercialDocument(doc.id).catch((e) =>
-                setError(e instanceof Error ? e.message : 'No se pudo imprimir.'),
+                setError(e instanceof Error ? e.message : 'Could not print the document.'),
               )
             }
           >
-            Imprimir / guardar PDF
+            Print / Save PDF
           </button>
         </div>
       </header>
       <div className={styles.meta}>
         <span>
-          Cliente<strong>{doc.customerName}</strong>
+          Customer<strong>{doc.customerName}</strong>
         </span>
         {doc.propertyName && (
           <span>
-            Propiedad<strong>{doc.propertyName}</strong>
+            Property<strong>{doc.propertyName}</strong>
           </span>
         )}
         <span>
-          Emisión<strong>{doc.date}</strong>
+          Issue date<strong>{doc.date}</strong>
         </span>
         {doc.dueDate && (
           <span>
-            {doc.type === 'invoice' ? 'Vencimiento' : 'Válida hasta'}
+            {doc.type === 'invoice' ? 'Due date' : 'Valid until'}
             <strong>{doc.dueDate}</strong>
           </span>
         )}
@@ -421,12 +421,12 @@ export function DocumentDetail({
         <table>
           <thead>
             <tr>
-              <th>Concepto</th>
-              <th>Cuenta de ingresos</th>
-              <th>Cant.</th>
-              <th>Precio</th>
-              {discountCents > 0 && <th>Descuento</th>}
-              <th>Importe</th>
+              <th>Item</th>
+              <th>Income account</th>
+              <th>Qty.</th>
+              <th>Price</th>
+              {discountCents > 0 && <th>Discount</th>}
+              <th>Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -448,25 +448,25 @@ export function DocumentDetail({
       </div>
       <div className={styles.summary}>
         {discountCents > 0 && (
-          <span>Subtotal {money(doc.totalCents + discountCents)} · Descuentos −{money(discountCents)}</span>
+          <span>Subtotal {money(doc.totalCents + discountCents)} · Discounts −{money(discountCents)}</span>
         )}
         <strong>Total {money(doc.totalCents)}</strong>
         {!!doc.creditedCents && (
           <>
-            <span>Notas de crédito −{money(doc.creditedCents)}</span>
-            <strong>Venta neta {money(doc.totalCents - doc.creditedCents)}</strong>
+            <span>Credit notes −{money(doc.creditedCents)}</span>
+            <strong>Net sales {money(doc.totalCents - doc.creditedCents)}</strong>
           </>
         )}
         {summary && (
           <>
-            <span>{estimate ? 'Anticipos' : 'Recibido'} {money(summary.receivedCents)}</span>
-            {!!doc.refundedCents && <span>Reembolsado {money(doc.refundedCents)}</span>}
-            {!!doc.refundDueCents && <strong>Por devolver {money(doc.refundDueCents)}</strong>}
+            <span>{estimate ? 'Deposits' : 'Received'} {money(summary.receivedCents)}</span>
+            {!!doc.refundedCents && <span>Refunded {money(doc.refundedCents)}</span>}
+            {!!doc.refundDueCents && <strong>Refund due {money(doc.refundDueCents)}</strong>}
             {estimate && doc.status === 'converted' ? (
-              <p>Consulta el saldo actual en la factura vinculada.</p>
+              <p>See the linked invoice for the current balance.</p>
             ) : (
               <strong>
-                {summary.balanceCents < 0 ? 'Crédito' : 'Saldo'} {money(Math.abs(summary.balanceCents))}
+                {summary.balanceCents < 0 ? 'Credit' : 'Balance'} {money(Math.abs(summary.balanceCents))}
               </strong>
             )}
           </>
@@ -474,15 +474,15 @@ export function DocumentDetail({
         {result.paymentWarning && <p>{result.paymentWarning}</p>}
       </div>
       {doc.terms && <p>{doc.terms}</p>}
-      {doc.approvalReference && <p>Aprobación · {doc.approvalReference}</p>}
+      {doc.approvalReference && <p>Approval · {doc.approvalReference}</p>}
       {doc.sourceEstimateId && (
-        <a href={'/estimates/?id=' + encodeURIComponent(doc.sourceEstimateId)}>Ver cotización de origen</a>
+        <a href={'/estimates/?id=' + encodeURIComponent(doc.sourceEstimateId)}>View Original Estimate</a>
       )}
       {doc.invoiceId && (
-        <a href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>Ver factura vinculada</a>
+        <a href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>View Linked Invoice</a>
       )}
       {doc.sourceAppointmentId && (
-        <p>Cita vinculada · {doc.sourceAppointmentId}. Registra los pagos adicionales desde la cita.</p>
+        <p>Linked appointment · {doc.sourceAppointmentId}. Record additional payments from the appointment.</p>
       )}
       {error && (
         <p role="alert" className={styles.error}>
@@ -498,16 +498,16 @@ export function DocumentDetail({
               disabled={locked || (discountCents > 0 && !access.canDiscount)}
               onClick={edit}
             >
-              Editar cotización
+              Edit Estimate
             </button>
             {discountCents > 0 && !access.canDiscount && (
-              <small>Solo Finanzas o Dirección pueden editar una cotización con descuento.</small>
+              <small>Only Finance or Management can edit a discounted estimate.</small>
             )}
           </>
         )}
         {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
           <button type="button" disabled={locked} className="btn primary" onClick={() => open('approve')}>
-            Registrar aprobación
+            Record Approval
           </button>
         )}
         {access.canSell && doc.type === 'estimate' && doc.status === 'approved' && (
@@ -517,7 +517,7 @@ export function DocumentDetail({
             disabled={locked || !summary || !!result.paymentWarning}
             onClick={() => open('convert')}
           >
-            Convertir en factura
+            Convert to Invoice
           </button>
         )}
         {canCollect && (
@@ -527,7 +527,7 @@ export function DocumentDetail({
             disabled={locked}
             onClick={() => open('payment')}
           >
-            {estimate ? 'Registrar anticipo' : 'Registrar pago'}
+            {estimate ? 'Record Deposit' : 'Record Payment'}
           </button>
         )}
       </div>
@@ -536,7 +536,7 @@ export function DocumentDetail({
           <fieldset disabled={locked} className={styles.fields}>
             {mode === 'approve' && (
               <label>
-                Referencia de la aprobación del cliente
+                Customer approval reference
                 <input
                   required
                   maxLength={400}
@@ -547,14 +547,14 @@ export function DocumentDetail({
             )}
             {mode === 'convert' && summary && summary.receivedCents > 0 && (
               <p className={styles.notice}>
-                Se aplicarán {money(summary.receivedCents)} en anticipos sin registrar un nuevo cobro.
-                {' '}Saldo de la factura {money(summary.balanceCents)}.
+                The invoice will apply {money(summary.receivedCents)} in deposits without recording a new payment.
+                {' '}Invoice balance {money(summary.balanceCents)}.
               </p>
             )}
             {mode === 'convert' && (
               <div className={styles.grid}>
                 <label>
-                  Fecha de factura
+                  Invoice date
                   <input
                     type="date"
                     value={invoiceDate}
@@ -565,20 +565,20 @@ export function DocumentDetail({
                   />
                 </label>
                 <label>
-                  Vencimiento
+                  Due date
                   <input type="date" min={invoiceDate} value={due} onChange={(e) => setDue(e.target.value)} />
                 </label>
               </div>
             )}
             {mode === 'payment' && estimate && (
               <p className={styles.notice}>
-                El anticipo entra en Cash en la fecha de cobro. Queda pendiente de distribución hasta emitir la factura.
+                The deposit enters Cash on the payment date. It remains unallocated until you issue the invoice.
               </p>
             )}
             {mode === 'payment' && (
               <div className={styles.grid}>
                 <label>
-                  Importe en Afl
+                  Amount in Afl
                   <input
                     type="number"
                     inputMode="decimal"
@@ -591,7 +591,7 @@ export function DocumentDetail({
                   />
                 </label>
                 <label>
-                  Fecha de cobro
+                  Payment date
                   <input
                     type="date"
                     max={arubaDate()}
@@ -601,8 +601,8 @@ export function DocumentDetail({
                   />
                 </label>
                 <label>
-                  Método
-                  <select aria-label="Método" value={method} onChange={(e) => setMethod(e.target.value)}>
+                  Payment method
+                  <select aria-label="Payment method" value={method} onChange={(e) => setMethod(e.target.value)}>
                     {Object.entries(methodLabel).map(([id, label]) => (
                       <option key={id} value={id}>
                         {label}
@@ -611,7 +611,7 @@ export function DocumentDetail({
                   </select>
                 </label>
                 <label>
-                  Referencia
+                  Reference
                   <input
                     required={method !== 'cash'}
                     maxLength={180}
@@ -624,20 +624,20 @@ export function DocumentDetail({
             {mode === 'payment' && summary && amountCents !== null && amountCents > 0 && (
               <p aria-live="polite">
                 {amountCents > summary.balanceCents
-                  ? 'El importe supera el saldo pendiente.'
-                  : 'Saldo después del cobro ' + money(summary.balanceCents - amountCents)}
+                  ? 'The amount exceeds the outstanding balance.'
+                  : 'Balance after payment ' + money(summary.balanceCents - amountCents)}
               </p>
             )}
             <div className={styles.actions}>
               <button className="btn primary" type="submit">
                 {mode === 'convert'
-                  ? 'Emitir factura'
+                  ? 'Issue Invoice'
                   : mode === 'payment'
-                    ? (estimate ? 'Confirmar anticipo' : 'Confirmar pago')
-                    : 'Confirmar aprobación'}
+                    ? (estimate ? 'Confirm Deposit' : 'Confirm Payment')
+                    : 'Confirm Approval'}
               </button>
               <button className="btn" type="button" onClick={() => setMode('')}>
-                Cancelar
+                Cancel
               </button>
             </div>
           </fieldset>
@@ -645,12 +645,12 @@ export function DocumentDetail({
       )}
       {receipts.length > 0 && (
         <div>
-          <h3>{estimate ? 'Anticipos registrados' : 'Pagos registrados'}</h3>
+          <h3>{estimate ? 'Recorded Deposits' : 'Recorded Payments'}</h3>
           {receipts.map((r) => (
             <p key={r.id}>
-              {r.status === 'voided' && 'ANULADO · '}
+              {r.status === 'voided' && 'VOID · '}
               {r.number && r.number + ' · '}
-              {!estimate && r.estimateId && 'Anticipo · '}
+              {!estimate && r.estimateId && 'Deposit · '}
               {r.date} · {methodLabel[r.method] || r.method} · {money(r.amountCents)}
               {r.reference && ' · ' + r.reference}
             </p>
@@ -662,7 +662,7 @@ export function DocumentDetail({
               disabled={loadingReceipts}
               onClick={() => void nextReceipts()}
             >
-              Ver más pagos
+              Load More Payments
             </button>
           )}
         </div>
@@ -678,7 +678,7 @@ export function DocumentDetail({
       )}
       {doc.type === 'invoice' && !doc.sourceAppointmentId && doc.lines.some((l) => l.kind === 'product') && (
         <div>
-          <h3>Entrega de productos</h3>
+          <h3>Product Delivery</h3>
           {doc.lines
             .filter((l) => l.kind === 'product')
             .map((l) => (

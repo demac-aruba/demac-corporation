@@ -89,12 +89,12 @@ function ExpenseEditor({
     setError('');
     const lines = draft.lines.map((line) => ({ ...line, amountCents: parseAmount(line.amount) }));
     if (lines.some((line) => !line.amountCents || !line.accountId)) {
-      setError('Selecciona una cuenta y escribe un importe positivo con hasta dos decimales por línea.');
+      setError('Choose an account and enter a positive amount with up to two decimal places for each line.');
       return;
     }
     const total = lines.reduce((sum, line) => sum + Number(line.amountCents), 0);
     if (!Number.isSafeInteger(total)) {
-      setError('El importe total supera el límite.');
+      setError('The total exceeds the limit.');
       return;
     }
     save({
@@ -122,11 +122,11 @@ function ExpenseEditor({
   );
   return (
     <form className={styles.panel} onSubmit={submit}>
-      <h2>{source ? 'Corregir comprobante' : 'Nuevo comprobante'}</h2>
+      <h2>{source ? 'Correct Entry' : 'New Entry'}</h2>
       <fieldset disabled={locked}>
         <div className={styles.fields}>
           <label>
-            Fecha Aruba
+            Date (Aruba)
             <input
               type="date"
               required
@@ -135,7 +135,7 @@ function ExpenseEditor({
             />
           </label>
           <label>
-            Proveedor
+            Supplier
             <input
               maxLength={160}
               required
@@ -144,7 +144,7 @@ function ExpenseEditor({
             />
           </label>
           <label>
-            Factura o referencia del comprobante
+            Bill Number or Reference
             <input
               maxLength={160}
               required
@@ -156,16 +156,16 @@ function ExpenseEditor({
         {draft.lines.map((line, index) => (
           <div className={styles.line} key={line.key}>
             <label>
-              Cuenta · línea {index + 1}
+              Account · Line {index + 1}
               <select
                 required
                 value={line.accountId}
                 onChange={(e) => lineChange(line.key, { accountId: e.target.value })}
               >
-                <option value="">Seleccionar cuenta</option>
+                <option value="">Select an account</option>
                 {line.previous && !eligible.some((a) => a.id === line.previous?.id) && (
                   <option value={line.previous.id}>
-                    {line.previous.code} · {line.previous.name} (histórica)
+                    {line.previous.code} · {line.previous.name} (historical)
                   </option>
                 )}
                 {(['expense', 'inventory_asset'] as const).map((type) => (
@@ -182,7 +182,7 @@ function ExpenseEditor({
               </select>
             </label>
             <label>
-              Descripción
+              Description
               <input
                 maxLength={300}
                 required
@@ -191,7 +191,7 @@ function ExpenseEditor({
               />
             </label>
             <label>
-              Importe (Afl)
+              Amount (Afl)
               <input
                 inputMode="decimal"
                 required
@@ -203,9 +203,9 @@ function ExpenseEditor({
               type="button"
               disabled={draft.lines.length === 1}
               onClick={() => patch({ lines: draft.lines.filter((l) => l.key !== line.key) })}
-              aria-label={'Eliminar línea ' + (index + 1)}
+              aria-label={'Remove Line ' + (index + 1)}
             >
-              Quitar
+              Remove
             </button>
           </div>
         ))}
@@ -215,12 +215,12 @@ function ExpenseEditor({
             disabled={draft.lines.length >= 100}
             onClick={() => patch({ lines: [...draft.lines, emptyLine()] })}
           >
-            Añadir línea
+            Add Line
           </button>
         </div>
         {source && (
           <label>
-            Motivo de la corrección
+            Reason for Correction
             <input
               required
               maxLength={500}
@@ -232,23 +232,22 @@ function ExpenseEditor({
         {totals.complete && (
           <dl className={styles.totals}>
             <div>
-              <dt>Gasto</dt>
+              <dt>Expense</dt>
               <dd>{money(totals.expense)}</dd>
             </div>
             <div>
-              <dt>Compra de inventario</dt>
+              <dt>Inventory Purchase</dt>
               <dd>{money(totals.inventory)}</dd>
             </div>
             <div>
-              <dt>Total del comprobante</dt>
+              <dt>Entry Total</dt>
               <dd>{money(totals.expense + totals.inventory)}</dd>
             </div>
           </dl>
         )}
         {totals.inventory > 0 && (
           <p className={styles.hint}>
-            Registra una línea por artículo que recibirás. Después podrás confirmar sus unidades y ubicación
-            desde el comprobante.
+            Add one line for each item you expect to receive. You can confirm quantities and locations from this entry later.
           </p>
         )}
         {error && (
@@ -258,10 +257,10 @@ function ExpenseEditor({
         )}
         <div className={styles.actions}>
           <button type="button" onClick={cancel}>
-            Cancelar
+            Cancel
           </button>
           <button className={styles.primary}>
-            {source ? 'Guardar corrección' : 'Registrar comprobante'}
+            {source ? 'Save Correction' : 'Record Entry'}
           </button>
         </div>
       </fieldset>
@@ -371,15 +370,15 @@ function Expenses({
   return (
     <AccountingShell view="expenses">
       {mutation.status}
-      <nav aria-label="Tipo de comprobante" className={styles.actions}>
+      <nav aria-label="Entry Type" className={styles.actions}>
         <button className={supplierView === false ? styles.primary : ''} disabled={formOpen || mutation.locked}
-          aria-pressed={supplierView === false} onClick={() => selectView(false)}>Todos los comprobantes</button>
+          aria-pressed={supplierView === false} onClick={() => selectView(false)}>All Entries</button>
         <button className={supplierView ? styles.primary : ''} disabled={formOpen || mutation.locked}
-          aria-pressed={supplierView === true} onClick={() => selectView(true)}>Facturas de proveedor</button>
+          aria-pressed={supplierView === true} onClick={() => selectView(true)}>Supplier Bills</button>
       </nav>
       {(error || accountError) && (
         <div className={styles.error} role="alert">
-          {error || accountError} <button onClick={() => setRevision((r) => r + 1)}>Actualizar</button>
+          {error || accountError} <button onClick={() => setRevision((r) => r + 1)}>Refresh</button>
         </div>
       )}
       {supplierEditor && accounts && canRegisterSupplierBill && (
@@ -417,33 +416,33 @@ function Expenses({
             });
           }}
         >
-          <h2>Anular {voiding.reference}</h2>
+          <h2>Void {voiding.reference}</h2>
           <p>
             {voiding.supplier} · {money(voiding.totalCents)}
           </p>
-          {voiding.type === 'supplier_bill' && <p>Al anular se cancela la recepción pendiente. Puedes revisar los precios y reglas aprobados en el catálogo.</p>}
+          {voiding.type === 'supplier_bill' && <p>Voiding this bill cancels the pending receipt. You can review approved prices and rules in the catalog.</p>}
           <fieldset disabled={mutation.locked}>
             <label>
-              Motivo de anulación
+              Reason for Voiding
               <input required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
             </label>
             <div className={styles.actions}>
               <button type="button" onClick={() => setVoiding(null)}>
-                Cancelar
+                Cancel
               </button>
-              <button className={styles.danger}>Confirmar anulación</button>
+              <button className={styles.danger}>Confirm Void</button>
             </div>
           </fieldset>
         </form>
       )}
       <section className={styles.panel}>
         <header className={styles.head}>
-          <h2>{supplierView ? 'Facturas de proveedor' : 'Comprobantes registrados'}</h2>
+          <h2>{supplierView ? 'Supplier Bills' : 'Recorded Entries'}</h2>
           <div className={styles.actions}>
-            {canStock && <Link href="/inventory/">Inventario físico</Link>}
+            {canStock && <Link href="/inventory/">Physical Inventory</Link>}
             {supplierView && canRegisterSupplierBill && (
               <button className={styles.primary} disabled={!accounts || formOpen || mutation.locked}
-                onClick={() => setSupplierEditor(true)}>Nueva factura de proveedor</button>
+                onClick={() => setSupplierEditor(true)}>New Supplier Bill</button>
             )}
             {canCreate && supplierView === false && (
               <button
@@ -451,7 +450,7 @@ function Expenses({
                 disabled={!accounts || formOpen || mutation.locked}
                 onClick={() => setEditing('new')}
               >
-                Registrar gasto o compra
+                Record Expense or Purchase
               </button>
             )}
           </div>
@@ -461,11 +460,11 @@ function Expenses({
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>Fecha</th>
-                  <th>Proveedor y comprobante</th>
-                  <th>Estado</th>
+                  <th>Date</th>
+                  <th>Supplier and Reference</th>
+                  <th>Status</th>
                   <th className={styles.number}>Total</th>
-                  <th>Detalle</th>
+                  <th>Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -476,16 +475,16 @@ function Expenses({
                       {row.supplier}
                       <small>{row.reference}</small>
                     </td>
-                    <td>{row.status === 'void' ? 'Anulado' : row.receiptStatus ? {
-                      pending: 'Pendiente de recibir', partial: 'Recepción parcial', received: 'Recibido',
-                    }[row.receiptStatus] : 'Registrado'}</td>
+                    <td>{row.status === 'void' ? 'Voided' : row.receiptStatus ? {
+                      pending: 'Awaiting Receipt', partial: 'Partially Received', received: 'Received',
+                    }[row.receiptStatus] : 'Recorded'}</td>
                     <td className={styles.number}>{money(row.totalCents)}</td>
                     <td>
                       <button
                         aria-expanded={expanded === row.id}
                         onClick={() => setExpanded(expanded === row.id ? null : row.id)}
                       >
-                        {expanded === row.id ? 'Cerrar' : 'Ver líneas'}
+                        {expanded === row.id ? 'Close' : 'View Lines'}
                       </button>
                     </td>
                   </tr>
@@ -494,12 +493,12 @@ function Expenses({
             </table>
           </div>
         )}
-        {!loading && !error && !visibleRows.length && <p>{supplierView ? 'Aún no hay facturas de proveedor registradas.' : 'Aún no hay gastos ni compras registrados.'}</p>}
-        {loading && <p role="status">Cargando comprobantes…</p>}
+        {!loading && !error && !visibleRows.length && <p>{supplierView ? 'No supplier bills recorded yet.' : 'No expenses or purchases recorded yet.'}</p>}
+        {loading && <p role="status">Loading entries…</p>}
         {cursor && (
           <div>
             <button disabled={loading} onClick={() => void more()}>
-              Ver más comprobantes
+              Show More Entries
             </button>
           </div>
         )}
@@ -513,17 +512,17 @@ function Expenses({
                 {row.supplier} · {row.reference}
               </h2>
               <span>
-                {row.date} · Versión {row.version}
+                {row.date} · Version {row.version}
               </span>
             </header>
             <div className={styles.scroll}>
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>Cuenta registrada</th>
-                    <th>Concepto</th>
-                    <th className={styles.number}>Importe</th>
-                    <th>Recepción</th>
+                    <th>Account</th>
+                    <th>Description</th>
+                    <th className={styles.number}>Amount</th>
+                    <th>Receipt</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -536,11 +535,11 @@ function Expenses({
                         {line.purchase.rollLength
                           ? line.purchase.rollCount + ' × ' + line.purchase.rollLength + ' m = ' + line.purchase.quantity + ' m'
                           : line.purchase.packSize
-                            ? line.purchase.packCount + ' × ' + line.purchase.packSize + ' piezas = ' + line.purchase.quantity + ' piezas'
+                            ? line.purchase.packCount + ' × ' + line.purchase.packSize + ' pieces = ' + line.purchase.quantity + ' pieces'
                             : line.purchase.quantity + ' ' + line.purchase.unit}
-                        {line.purchase.packLandedCostCents != null && ' · ' + money(line.purchase.packLandedCostCents) + ' por empaque'}
-                        {line.purchase.presentationOf && ' · Otra presentación de la línea ' + line.purchase.presentationOf}
-                        {' · '}{money(line.purchase.unitLandedCostCents)} puesto en Aruba por {line.purchase.rollLength ? 'metro' : 'unidad'}
+                        {line.purchase.packLandedCostCents != null && ' · ' + money(line.purchase.packLandedCostCents) + ' per pack'}
+                        {line.purchase.presentationOf && ' · Alternate packaging for line ' + line.purchase.presentationOf}
+                        {' · '}{money(line.purchase.unitLandedCostCents)} landed cost per {line.purchase.rollLength ? 'meter' : 'unit'}
                       </small>}</td>
                       <td className={styles.number}>{money(line.amountCents)}</td>
                       <td>
@@ -550,9 +549,9 @@ function Expenses({
                             if (line.purchase) {
                               const pending = pendingUnits(row, line);
                               return <>
-                                <span>{receivedUnits(row, line.lineId)} {line.purchase.unit} recibidos · {pending} {line.purchase.unit} pendientes</span>
+                                <span>{receivedUnits(row, line.lineId)} {line.purchase.unit} received · {pending} {line.purchase.unit} pending</span>
                                 {pending > 0 && canManageStock && <button disabled={formOpen || mutation.locked}
-                                  onClick={() => setReceiving({ expense: row, line })}>Recibir en depósito</button>}
+                                  onClick={() => setReceiving({ expense: row, line })}>Receive at Warehouse</button>}
                               </>;
                             }
                             const receipt = row.stockReceipts?.find((item) => item.lineId === line.lineId);
@@ -567,10 +566,10 @@ function Expenses({
                                 disabled={formOpen || mutation.locked}
                                 onClick={() => setReceiving({ expense: row, line })}
                               >
-                                Recibir en stock
+                                Receive into Stock
                               </button>
                             ) : (
-                              'Por recibir'
+                              'Awaiting Receipt'
                             );
                           })()}
                       </td>
@@ -581,17 +580,17 @@ function Expenses({
             </div>
             {row.type === 'supplier_bill' ? (
               <dl className={styles.totals}>
-                <div><dt>Factura del proveedor</dt><dd>{row.supplierCurrency === 'USD' ? 'USD' : 'Afl'} {decimalCents(row.supplierTotalMinor ?? row.totalCents)}</dd></div>
-                <div><dt>Equivalente en florines</dt><dd>{money(row.totalCents)}</dd></div>
-                <div><dt>Mercancía puesta en Aruba</dt><dd>{money(row.landedTotalCents ?? row.totalCents)}</dd></div>
+                <div><dt>Supplier Bill</dt><dd>{row.supplierCurrency === 'USD' ? 'USD' : 'Afl'} {decimalCents(row.supplierTotalMinor ?? row.totalCents)}</dd></div>
+                <div><dt>Equivalent in Aruban Florins</dt><dd>{money(row.totalCents)}</dd></div>
+                <div><dt>Landed Cost in Aruba</dt><dd>{money(row.landedTotalCents ?? row.totalCents)}</dd></div>
               </dl>
             ) : <dl className={styles.totals}>
               <div>
-                <dt>Gasto</dt>
+                <dt>Expense</dt>
                 <dd>{money(row.expenseCents)}</dd>
               </div>
               <div>
-                <dt>Compra de inventario</dt>
+                <dt>Inventory Purchase</dt>
                 <dd>{money(row.inventoryCents)}</dd>
               </div>
             </dl>}
@@ -604,10 +603,10 @@ function Expenses({
                     setReason('');
                   }}
                 >
-                  Anular
+                  Void
                 </button>
                 {row.type !== 'supplier_bill' && <button disabled={formOpen || mutation.locked} onClick={() => setEditing(row)}>
-                  Corregir comprobante
+                  Correct Entry
                 </button>}
               </div>
             )}
@@ -620,7 +619,7 @@ function Expenses({
 export function CommercialExpenses() {
   const { principal } = useAuth();
   return (
-    <Suspense fallback={<p role="status">Cargando comprobantes…</p>}>
+    <Suspense fallback={<p role="status">Loading entries…</p>}>
     <Expenses
       key={principal.userId}
       userId={principal.userId}

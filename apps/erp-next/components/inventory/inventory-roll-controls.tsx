@@ -11,16 +11,16 @@ export function RollBalances({ item, locationId }: { item: InventoryItem; locati
   const balances = rolls.map(roll => {
     const available = rollAvailable(roll);
     return <div className={styles.rollBalance} key={roll.id}>
-      <span>Rollo · {roll.id}</span>
-      <b>{roll.remaining} de {roll.capacity} m</b>
-      <progress value={roll.remaining} max={roll.capacity} aria-label={'Saldo del rollo ' + roll.id} />
-      {available < roll.remaining && <span>{available} m disponibles · con reserva</span>}
+      <span>Roll · {roll.id}</span>
+      <b>{roll.remaining} of {roll.capacity} m</b>
+      <progress value={roll.remaining} max={roll.capacity} aria-label={'Roll balance ' + roll.id} />
+      {available < roll.remaining && <span>{available} m available · partially reserved</span>}
     </div>;
   });
   return <div className={styles.rollBalances}>
     {rolls.length <= 2 ? balances :
-      <details><summary>{rolls.length} rollos · ver saldos</summary>{balances}</details>}
-    {looseAvailable > 0 && <span>{looseAvailable} m sueltos disponibles</span>}
+      <details><summary>{rolls.length} rolls · view balances</summary>{balances}</details>}
+    {looseAvailable > 0 && <span>{looseAvailable} m available in loose lengths</span>}
   </div>;
 }
 
@@ -35,24 +35,24 @@ export function RollCountInput({ counts, change, currentCount }: {
   const valid = /^\d+$/.test(size) && +size > 0 && +size <= 100000 &&
     /^\d+$/.test(amount) && +amount > 0 && +amount <= room;
   return <div className={styles.countRolls}>
-    <b>Rollos nuevos en este conteo</b>
-    <span>Registra los rollos cerrados que aún no figuran en el saldo. Los metros se suman automáticamente.</span>
+    <b>New rolls in this count</b>
+    <span>Enter unopened rolls that are missing from the current balance. Their length is added automatically.</span>
     <div className={styles.countInputs}>
-      <label>Metros por rollo<input type="number" min="1" max="100000" step="1" value={size}
+      <label>Meters per roll<input type="number" min="1" max="100000" step="1" value={size}
         onChange={e => setSize(e.target.value)} /></label>
-      <label>N.º de rollos<input type="number" min="1" max={room} step="1" value={amount}
+      <label>Number of rolls<input type="number" min="1" max={room} step="1" value={amount}
         onChange={e => setAmount(e.target.value)} /></label>
       <button type="button" disabled={!valid} onClick={() => {
         if (valid) change([...counts, ...Array<number>(+amount).fill(+size)]);
-      }}>Agregar</button>
+      }}>Add</button>
     </div>
-    {room === 0 && <span>Se alcanzó el límite de rollos de este artículo.</span>}
+    {room === 0 && <span>This item has reached its roll limit.</span>}
     {[...new Set(counts)].map(length => {
       const count = counts.filter(n => n === length).length;
       return <div key={length} className={styles.countSummary}>
         <b>{count} × {length} m = {count * length} m</b>
-        <button type="button" aria-label={'Quitar un rollo de ' + length + ' m'}
-          onClick={() => change(counts.filter((_, index) => index !== counts.indexOf(length)))}>Quitar uno</button>
+        <button type="button" aria-label={'Remove one roll of ' + length + ' m'}
+          onClick={() => change(counts.filter((_, index) => index !== counts.indexOf(length)))}>Remove one</button>
       </div>;
     })}
   </div>;

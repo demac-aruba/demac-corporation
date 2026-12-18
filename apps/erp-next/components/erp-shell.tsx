@@ -37,9 +37,11 @@ const quickActions = [
   { label: 'Book appointment', detail: 'Scheduling & Dispatch', href: '/scheduling', short: 'AP' },
   { label: 'Open work orders', detail: 'Field operations', href: '/work-orders', short: 'WO' },
   { label: 'Capture expense', detail: 'Finance & evidence', href: '/expenses', short: 'EX' },
-  commercialWorkspaceEnabled
-    ? { label: 'Cobros y anticipos', detail: 'Facturas y cotizaciones', href: '/payments', short: 'PA' }
-    : { label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments', short: 'PA' },
+  ...(commercialWorkspaceEnabled ? [
+    { label: 'Estimates', detail: 'Prepare a customer estimate', href: '/estimates', short: 'ES' },
+    { label: 'Invoices', detail: 'Issue or review an invoice', href: '/invoices', short: 'IN' },
+    { label: 'Payments & Deposits', detail: 'Invoices and estimates', href: '/payments', short: 'PA' },
+  ] : [{ label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments', short: 'PA' }]),
   { label: 'Ask Executive AI', detail: 'Management intelligence', href: '/executive-ai', short: 'AI' },
 ];
 
@@ -119,6 +121,9 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
     router.replace('/login');
   };
 
+  const currentPath = pathname?.replace(/\/$/, '') || '/';
+  const liveCommercial = commercialWorkspaceEnabled &&
+    (/^\/(invoices|estimates|payments|finance|banking|catalog|inventory|expenses)$/.test(currentPath) || currentPath.startsWith('/expenses/'));
   const technicianFieldShell = principal.role === 'technician'
     && (pathname === '/field' || Boolean(pathname?.startsWith('/field/')));
 
@@ -145,7 +150,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <div className="nav-group" key={group.label}>
               <div className="nav-group-label">{group.label}</div>
               {group.items.map((item) => {
-                const active = pathname === item.href;
+                const active = currentPath === item.href;
                 return <Link className={`nav-item ${active ? 'active' : ''}`} href={item.href} key={item.href}><span className="nav-glyph">{item.short}</span><span>{item.label}</span></Link>;
               })}
             </div>
@@ -178,11 +183,11 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
                     <div><strong>Management Alerts</strong><span>Exception-first attention queue</span></div>
                     <button type="button" onClick={() => setNotificationsOpen(false)}>×</button>
                   </header>
-                  {monitor.available && monitor.health !== 'healthy' ? <button type="button" className="notification-row notification-critical" onClick={() => navigate(MONITOR_PATH)}><i /><div><strong>Mensajería · {monitor.health === 'unknown' ? 'Sin verificar' : 'Requiere atención'}</strong><span>Revisar confirmaciones de clientes y agendas de técnicos.</span></div></button> : null}
+                  {monitor.available && monitor.health !== 'healthy' ? <button type="button" className="notification-row notification-critical" onClick={() => navigate(MONITOR_PATH)}><i /><div><strong>Messaging · {monitor.health === 'unknown' ? 'Unverified' : 'Needs attention'}</strong><span>Review customer confirmations and technician schedules.</span></div></button> : null}
                   {visibleNotifications.map((item) => <button type="button" className={`notification-row notification-${item.tone}`} key={item.title} onClick={() => navigate(item.href)}><i /><div><strong>{item.title}</strong><span>{item.detail}</span></div></button>)}
                   {commercialWorkspaceEnabled ? (
                     (!monitor.available || monitor.health === 'healthy') &&
-                    <p className="notification-footer">Sin avisos disponibles.</p>
+                    <p className="notification-footer">No active alerts.</p>
                   ) : (
                     <button className="notification-footer" type="button" onClick={() => navigate('/kpis')}>Open full attention queue →</button>
                   )}
@@ -199,7 +204,11 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
           </div>
         </header>
 
-        <main className="erp-content">{pathname?.startsWith('/scheduling') ? <MessagingScheduleAlert /> : null}{children}</main>
+        <main className="erp-content">
+          {pathname?.startsWith('/scheduling') ? <MessagingScheduleAlert /> : null}
+          {liveCommercial && <div className="commercial-live-note" role="note"><strong>Live</strong> Saved transactions update DEMAC records.</div>}
+          {children}
+        </main>
       </div>
 
       {commandOpen ? <div className="command-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCommandOpen(false); }}>

@@ -11,6 +11,8 @@ export function defaultAuthenticatedRoute(role: UserRole) {
 
 export function isAuthenticatedRouteAllowed(pathname: string, role: UserRole) {
   const normalized = pathname || '/';
+  // The isolated exercise URL remains private and never appears in the ERP menu.
+  if (normalized === '/pruebas' || normalized === '/pruebas/') return role === 'super_admin';
   const reports = [
     '/expenses/accountant-report', '/expenses/cash-distribution', '/expenses/stock-replenishment',
     '/expenses/bank-reconciliation', '/expenses/opening-review',

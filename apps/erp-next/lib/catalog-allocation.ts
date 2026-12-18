@@ -36,22 +36,22 @@ export function draftFromPolicy(policy?: CatalogPolicy | null): RuleDraft {
 }
 function scaled(value: string, label: string, max: number) {
   const normalized = value.trim().replace(',', '.');
-  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) throw Error('Completa ' + label + ' con un valor de hasta dos decimales.');
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) throw Error('Enter a value for ' + label + ' with up to two decimal places.');
   const [whole, fraction = ''] = normalized.split('.');
   const n = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
-  if (!Number.isSafeInteger(n) || n > max) throw Error('El valor de ' + label + ' supera el máximo permitido.');
+  if (!Number.isSafeInteger(n) || n > max) throw Error('The value for ' + label + ' exceeds the maximum allowed.');
   return n;
 }
 export function policyValues(draft: RuleDraft): CatalogPolicyValues & { operationsBps: number | null } {
   const value = {
-    profitBps: scaled(draft.profit, 'ganancia', 10000),
+    profitBps: scaled(draft.profit, 'profit', 10000),
     marketingBps: scaled(draft.marketing, 'marketing', 10000),
-    operationsBps: draft.operationsMode === 'residual' ? null : scaled(draft.operations, 'operaciones', 10000),
-    unitEquipmentCostCents: scaled(draft.equipment, 'reposición de equipos o productos', 100000000),
-    unitMaterialsCostCents: scaled(draft.materials, 'reposición de materiales', 100000000),
-    unitConsumablesCostCents: scaled(draft.consumables, 'reposición de insumos', 100000000),
+    operationsBps: draft.operationsMode === 'residual' ? null : scaled(draft.operations, 'operations', 10000),
+    unitEquipmentCostCents: scaled(draft.equipment, 'equipment or product replacement', 100000000),
+    unitMaterialsCostCents: scaled(draft.materials, 'material replacement', 100000000),
+    unitConsumablesCostCents: scaled(draft.consumables, 'supply replacement', 100000000),
   };
-  if (totalRates(value, salesTaxBpsOn()) > 10000) throw Error('La suma de los porcentajes, incluido el impuesto global, supera el 100 %.');
+  if (totalRates(value, salesTaxBpsOn()) > 10000) throw Error('The combined percentages, including global sales tax, exceed 100%.');
   return value;
 }
 function totalRates(rule: CatalogPolicyValues, taxBps: number) {
@@ -69,7 +69,7 @@ export function catalogPricePreview(rule: CatalogPolicyValues, finalPrice: strin
   const rates = [taxBps, rule.profitBps, rule.marketingBps, rule.operationsBps ?? 0];
   const suggestedCents = cost > 0 && share > 0 ? Number(suggestedPriceCents(BigInt(cost), rates.map(BigInt))) : null;
   if (!finalPrice.trim()) return { suggestedCents, cost, breakdown: null };
-  const price = scaled(finalPrice, 'precio final', 100000000);
+  const price = scaled(finalPrice, 'final price', 100000000);
   const atRate = (bps: number) => roundedRate(price, bps);
   const tax = atRate(taxBps), marketing = atRate(rule.marketingBps), profit = atRate(rule.profitBps);
   const available = price - cost - tax - marketing - profit;
@@ -80,8 +80,8 @@ export function buildPolicyWrite(draft: RuleDraft, previous: CatalogPolicy | nul
   const value = policyValues(draft);
   if (previous && (Object.keys(value) as (keyof typeof value)[]).every(key => value[key] === (previous[key] ?? null))) return;
   if (physicalProduct && !value.unitEquipmentCostCents && !value.unitMaterialsCostCents && !value.unitConsumablesCostCents && !draft.confirmedZeroCost)
-    throw Error('Indica el costo de reposición del producto o confirma explícitamente que es cero.');
+    throw Error('Enter the product replacement cost or confirm that it is zero.');
   const reason = draft.reason.trim();
-  if (!reason || reason.length > 500) throw Error('Indica la fuente del costo o el motivo del cambio (hasta 500 caracteres).');
+  if (!reason || reason.length > 500) throw Error('Enter the cost source or reason for the change (up to 500 characters).');
   return { ...value, expectedVersion: previous?.version ?? 0, reason };
 }

@@ -5,10 +5,10 @@ import type { BillDraft, BillLine } from '../../../../functions/supplierBillCost
 import type { Expense } from './accounting-model';
 
 export const purchaseUses = {
-  equipment: 'Equipo o producto para venta',
-  material: 'Material para venta',
-  consumable: 'Insumo para venta',
-  internal: 'Insumo de uso interno',
+  equipment: 'Equipment or product for resale',
+  material: 'Material for resale',
+  consumable: 'Supply for resale',
+  internal: 'Supply for internal use',
 } as const;
 export type PurchaseUse = keyof typeof purchaseUses;
 export { isMeterUnit, isPieceUnit };
@@ -63,31 +63,31 @@ export function previewPurchaseLine(header: SupplierBillHeader, line: SupplierBi
 
 export function supplierBillCommand(header: SupplierBillHeader, lines: SupplierBillLine[], taxDate: string) {
   if (!header.supplier.trim() || !header.reference.trim() || !header.date)
-    throw Error('Indica el proveedor, su número de factura y la fecha.');
-  if (!lines.length || lines.length > 50) throw Error('La factura admite de 1 a 50 artículos.');
+    throw Error('Enter the supplier, bill number and date.');
+  if (!lines.length || lines.length > 50) throw Error('A bill must contain 1 to 50 items.');
   const seen = new Set<string>();
   const presentations = new Set<string>();
   const payloadLines = purchaseLinesWithSharedTerms(lines).map((line, index) => {
-    const fail = (message: string): never => { throw Error('Línea ' + (index + 1) + ' · ' + message); };
+    const fail = (message: string): never => { throw Error('Line ' + (index + 1) + ' · ' + message); };
     if (!line.itemId || !line.name.trim() || !line.unit.trim() || !line.accountId)
-      fail('Completa el artículo, la unidad y la cuenta de inventario.');
-    if (line.isNew && !line.sku.trim()) fail('Indica el SKU del nuevo artículo.');
+      fail('Enter the item, unit and inventory account.');
+    if (line.isNew && !line.sku.trim()) fail('Enter the SKU for the new item.');
     if (!line.isNew && line.use !== 'internal' && !line.expectedToken)
-      fail('Vuelve a seleccionar el artículo para cargar la versión del catálogo.');
+      fail('Select the item again to load the catalog version.');
     const identity = (line.use === 'internal' ? 'internal/' : 'sale/') + line.itemId;
     const baseIndex = lines.findIndex(row => row.key === line.baseKey && !row.baseKey);
-    if (line.baseKey && (baseIndex < 0 || baseIndex >= index)) fail('Selecciona la presentación base del artículo.');
-    if (seen.has(identity) && !line.baseKey) fail('El artículo ya está en la factura. Usa otra presentación o actualiza la cantidad.');
-    if (line.rollLength !== undefined && line.packSize !== undefined) fail('Elige solo una presentación de compra.');
+    if (line.baseKey && (baseIndex < 0 || baseIndex >= index)) fail('Select the base packaging for the item.');
+    if (seen.has(identity) && !line.baseKey) fail('This item is already on the bill. Add another packaging option or update the quantity.');
+    if (line.rollLength !== undefined && line.packSize !== undefined) fail('Choose a single packaging option.');
     const presentation = [identity, Number(line.rollLength || 0), Number(line.packSize || 0)].join('/');
-    if (presentations.has(presentation)) fail('Esta presentación ya está en la factura. Actualiza su cantidad.');
+    if (presentations.has(presentation)) fail('This packaging option is already on the bill. Update the quantity.');
     presentations.add(presentation);
     seen.add(identity);
     const preview = previewPurchaseLine(header, line, taxDate);
     if (preview.error || !preview.cost || preview.cost.supplierTotal <= 0n || preview.cost.landed <= 0n || preview.cost.landedTotal <= 0n)
-      fail(preview.error || 'Revisa la cantidad y el costo puesto en Aruba.');
+      fail(preview.error || 'Check the quantity and landed cost in Aruba.');
     if (isPieceUnit(line.unit.trim()) && !Number.isSafeInteger(Number(line.quantity.replace(',', '.'))))
-      fail('Los artículos por pieza se compran en unidades enteras.');
+      fail('Items sold by the piece must be purchased in whole units.');
     const { key: _key, otherReplacementCents: _otherCosts, rollLength, packSize, baseKey, ...data } = line;
     return { ...data, ...(baseKey && { presentationOf: baseIndex + 1 }),
       ...(preview.roll && { rollLength: Number(rollLength) }), ...(preview.pack && { packSize:Number(packSize) }),
@@ -116,13 +116,13 @@ export function supplierReceiptUnits(purchase: NonNullable<Expense['lines'][numb
   if (pack !== undefined && (roll !== undefined || !isPieceUnit(purchase.unit) ||
       !Number.isSafeInteger(pack) || pack < 2 || pack > 100000 ||
       !Number.isSafeInteger(count) || !Number.isSafeInteger(units) || pending % pack !== 0))
-    throw Error('Revisa el saldo y recibe empaques completos.');
+    throw Error('Check the remaining quantity and receive whole packs.');
   if (roll !== undefined && (!isMeterUnit(purchase.unit) || purchase.use !== 'material' ||
       !Number.isSafeInteger(roll) || roll < 1 || roll > 100000 ||
       !Number.isSafeInteger(count) || count > 1000 || pending % roll !== 0))
-    throw Error('Revisa el saldo y recibe hasta 1.000 rollos completos por registro.');
+    throw Error('Check the remaining quantity and receive up to 1,000 whole rolls per entry.');
   if (!/^\d+(?:\.\d{1,3})?$/.test(raw) || units <= 0 || units > pending ||
       ((purchase.use === 'equipment' || isPieceUnit(purchase.unit)) && !Number.isSafeInteger(units)))
-    throw Error('Indica una cantidad dentro del saldo pendiente. Los equipos y las piezas se reciben en unidades enteras.');
+    throw Error('Enter a quantity within the outstanding balance. Receive equipment and pieces in whole units.');
   return units;
 }

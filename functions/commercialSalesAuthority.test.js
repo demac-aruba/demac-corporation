@@ -111,15 +111,17 @@ function seed({
   };
 }
 
-function authority(db) {
+function authority(db, transaction) {
   return createCommercialSalesAuthority({
-    db,
+    db, transaction,
     clock: () => new Date("2026-08-17T12:30:00.000Z"),
     serverTimestamp: () => "SERVER_TS",
   });
 }
 
 const actor = { source: "demac-customer-agent", id: "agent", name: "DEMAC Customer Agent" };
+const invoiceActor = { source: "native-commercial-invoice", id: "office" };
+const invoiceWrite = (db, work) => db.runTransaction(tx => work(authority(db, tx)));
 const context = { conversationId: "conv-1", inboundMessageId: "msg-1" };
 
 function reservationArgs(overrides = {}) {
@@ -156,6 +158,66 @@ test("reservation requires policy and a real source location", async () => {
   const inactiveVan = new FakeDb(seed());
   await expectCode(authority(inactiveVan).createReservation(reservationArgs({ sourceLocationId: "VAN-OFF" })), COMMERCIAL_SALES_ERROR_CODES.INVALID_SOURCE_LOCATION);
   assert.equal(inactiveVan.map("commercialProductReservations").size, 0);
+});
+
+test("only the authenticated invoice transaction defaults to manual release when no policy exists", async () => {
+  const db = new FakeDb(seed({ policy: false }));
+  const args = reservationArgs({ actor: invoiceActor, idempotencyKey: "invoice-stock-1" });
+  const reserve = () => invoiceWrite(db, sales => sales.createReservation(args));
+  const { reservationId, reservation } = await reserve();
+  assert.equal(reservation.policyMode, "manual_release");
+  assert.equal(reservation.policyOrigin, "native-invoice-default");
+  assert.equal((await reserve()).replayed, true);
+  assert.equal(db.map("businessSettings").size, 0);
+  assert.equal(db.map("commercialProductReservations").size, 0);
+  assert.equal(db.map("commercialProductReservationIdempotency").size, 0);
+  assert.equal(db.map("inventoryMovements").size, 1);
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].reserved, 2);
+
+  const invalid = COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST;
+  await expectCode(authority(db).createReservation(args), invalid);
+  await expectCode(invoiceWrite(db, sales => sales.createReservation(reservationArgs())), invalid);
+  await expectCode(invoiceWrite(db, sales => sales.createReservation({ ...args, actor: { source: invoiceActor.source } })), invalid);
+  await expectCode(authority(db).createReservation(reservationArgs({ idempotencyKey: args.idempotencyKey })),
+    COMMERCIAL_SALES_ERROR_CODES.RESERVATION_POLICY_NOT_CONFIGURED);
+  const agent = authority(db);
+  const hidden = COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND;
+  await expectCode(agent.getReservation(reservationId), hidden);
+  await expectCode(agent.releaseReservation({ reservationId, actor }), hidden);
+  await expectCode(agent.commitReservation({ reservationId, actor, saleId: "other" }), hidden);
+  assert.equal(db.map("inventoryMovements").size, 1);
+  const release = await invoiceWrite(db, sales => sales.releaseReservation({ reservationId, actor: invoiceActor }));
+  assert.equal(release.reservation.status, "released");
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].reserved, 1);
+});
+
+test("invoice default never overrides an existing disabled, incomplete or unsupported policy", async () => {
+  for (const policy of [{ active: false, mode: "manual_release" }, {}, { active: true, mode: "auto_release" }]) {
+    const db = new FakeDb(seed());
+    db.map("businessSettings").set(RESERVATION_POLICY_ID, policy);
+    await expectCode(invoiceWrite(db, sales => sales.createReservation(reservationArgs({ actor: invoiceActor }))),
+      COMMERCIAL_SALES_ERROR_CODES.RESERVATION_POLICY_NOT_CONFIGURED);
+    assert.equal(db.map("inventoryMovements").size, 0);
+    assert.deepEqual(db.read("businessSettings", RESERVATION_POLICY_ID), policy);
+  }
+});
+
+test("enabling the agent policy later cannot expose or consume an invoice hold", async () => {
+  const db = new FakeDb(seed({ policy: false }));
+  const { reservationId } = await invoiceWrite(db, sales => sales.createReservation(
+    reservationArgs({ actor: invoiceActor, idempotencyKey: "invoice-stock-2" })));
+  db.map("businessSettings").set(RESERVATION_POLICY_ID, { active: true, mode: "manual_release", version: 5 });
+  const sales = authority(db);
+  const own = await sales.createReservation(reservationArgs());
+  assert.equal(own.reservation.policyVersion, 5);
+  await expectCode(sales.releaseReservation({ reservationId, actor }), COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND);
+  await expectCode(sales.commitReservation({ reservationId, actor, saleId: "other" }), COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND);
+  await expectCode(invoiceWrite(db, writer => writer.releaseReservation({ reservationId, actor })), COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST);
+  await sales.releaseReservation({ reservationId: own.reservationId, actor });
+  const delivery = await invoiceWrite(db, writer => writer.commitReservation({ reservationId, actor: invoiceActor, saleId: "INV-1" }));
+  assert.equal(delivery.reservation.status, "committed");
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].onHand, 4);
+  assert.equal(db.read("commercialProductStock", "p12").balances["WH-MAIN"].reserved, 1);
 });
 
 test("aggregate-only legacy stock fails closed until location balances exist", async () => {

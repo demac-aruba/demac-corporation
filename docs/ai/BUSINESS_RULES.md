@@ -553,6 +553,8 @@ Production activation remains separately owner-approved through the server-side 
 
 ## DEMAC native commerce (2026-12-07)
 
+- `COMM-NATIVE-001` — For the 2026-12-18 Aruba opening, each new DEMAC invoice and estimate series continues its own numeric suffix across years. Successful issuance, the annual and continuous counters, snapshots, audit and retry receipt commit together. The business year remains part of the identifier. A trusted invoice transaction can hold stock manually when the agent policy is absent. Preserve explicit restrictions and isolate invoice holds from customer-agent releases.
+
 - `COMM-NATIVE-001` — Only the gated commercial endpoint issues DEMAC estimates/invoices. Approval, conversion, physical delivery and collection are individually evidenced. A converted estimate cannot generate a second invoice. Preserve previous agreements and original customer/booking identities.
 - `COMM-CHART-001` — Classify revenue, operating expenses and stock purchases in editable account hierarchies. Source records preserve the account and its parents as they stood when issued. A service line can be sold, but it cannot consume stock.
 - `COMM-REPORT-001` — The accountant's report groups issued sales, collections and expenses by Aruba business date and historical classification. Estimates are excluded. Inventory acquisition is identified independently of an operating expense; an internal transfer is not a new supplier purchase.

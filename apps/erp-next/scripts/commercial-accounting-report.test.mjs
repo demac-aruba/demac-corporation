@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  money,
   parseAmount,
   decimalCents,
   reportGroups,
@@ -29,6 +30,15 @@ const row = {
   description: 'Reparación, "exterior"',
   itemKind: 'service',
 };
+
+test('English report display keeps exact Afl amounts and preserves CSV categories', async () => {
+  const { operatingStatementCsv } = await import('../components/commercial/accounting-model.ts');
+  assert.equal(money(-1), 'Afl -0.01');
+  assert.equal(money(123456), 'Afl 1,234.56');
+  assert.equal(money(Number.MAX_SAFE_INTEGER), 'Afl 90,071,992,547,409.91');
+  assert.equal(reportGroups([row]).statement.find(entry => entry.label === 'Operating Income').value, 12500);
+  assert.ok(operatingStatementCsv([row], period).includes('"Resultado operativo",125.00'));
+});
 
 test('report totals count each event once and retain former account hierarchies', () => {
   const restored = {
@@ -119,7 +129,7 @@ test('weekly comparison assigns cash by receipt date and accrued by invoice date
   assert.equal(totals.accruedByDestination.operations, 27900);
   assert.equal(totals.unclassifiedAccrual, 0);
   old.buckets.tax.accrualInPeriodCents = 700;
-  assert.throws(() => summarizeDistribution([old], []), /facturado/);
+  assert.throws(() => summarizeDistribution([old], []), /amount invoiced/);
 });
 
 test('default dates span the last closed Monday to Saturday in Aruba', async () => {

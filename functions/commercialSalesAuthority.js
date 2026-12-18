@@ -22,6 +22,7 @@ const COMMERCIAL_SALES_COLLECTIONS = Object.freeze({
 });
 const RESERVATION_POLICY_ID = "commercial-sales-reservation-policy";
 const RESERVATION_POLICY_MODE = "manual_release";
+const INVOICE_SOURCE = "native-commercial-invoice";
 
 const COMMERCIAL_SALES_ERROR_CODES = Object.freeze({
   INVALID_REQUEST: "invalid_request",
@@ -197,7 +198,12 @@ function productSnapshot(product = {}, id = "") {
   };
 }
 
-function assertPolicy(policySnapshot) {
+function assertPolicy(policySnapshot, nativeInvoice) {
+  // Only the invoice transaction can supply this default. Never create a global
+  // policy or override an existing owner's decision to disable reservations.
+  if (nativeInvoice && policySnapshot.exists === false) {
+    return { active: true, mode: RESERVATION_POLICY_MODE, version: 1 };
+  }
   if (!policySnapshot.exists) {
     throw new CommercialSalesAuthorityError(
       COMMERCIAL_SALES_ERROR_CODES.RESERVATION_POLICY_NOT_CONFIGURED,
@@ -268,8 +274,33 @@ function createCommercialSalesAuthority({
     throw new Error("A Firestore-compatible db with transactions is required.");
   }
 
-  // Compose with a caller that binds the physical movement to an invoice in the same commit.
+  // Only the invoice writer supplies the enclosing transaction. Older customer
+  // agents can release by ID without checking policy, so isolate invoice holds
+  // and retries while sharing the exact same stock and movement documents.
+  const nativeInvoice = Boolean(callerTransaction);
+  const reservations = nativeInvoice ? "commercialWorkspaces/DEMAC/invoiceStockReservations" : collections.reservations;
+  const idempotency = nativeInvoice ? "commercialWorkspaces/DEMAC/invoiceStockReservationIdempotency" : collections.idempotency;
   const transact = work => callerTransaction ? work(callerTransaction) : db.runTransaction(work);
+  function requireWriter(actor) {
+    const { source, actorId } = actorFields(actor);
+    if (nativeInvoice !== (source === INVOICE_SOURCE) || (nativeInvoice && !actorId)) {
+      throw new CommercialSalesAuthorityError(
+        COMMERCIAL_SALES_ERROR_CODES.INVALID_REQUEST,
+        "Invoice reservations require the authenticated invoice transaction.",
+      );
+    }
+  }
+  function readReservation(snapshot) {
+    const record = snapshot.exists && snapshot.data();
+    if (!record || nativeInvoice !== (record.source === INVOICE_SOURCE)) {
+      throw new CommercialSalesAuthorityError(
+        COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
+        "The commercial reservation does not exist.",
+        { reservationId: snapshot.id },
+      );
+    }
+    return { id: snapshot.id, ...record };
+  }
   async function getReservation(reservationId) {
     const id = cleanText(reservationId, 180);
     if (!id) {
@@ -279,16 +310,9 @@ function createCommercialSalesAuthority({
         { field: "reservationId" },
       );
     }
-    const ref = db.collection(collections.reservations).doc(id);
+    const ref = db.collection(reservations).doc(id);
     const snapshot = callerTransaction ? await callerTransaction.get(ref) : await ref.get();
-    if (!snapshot.exists) {
-      throw new CommercialSalesAuthorityError(
-        COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
-        "The commercial reservation does not exist.",
-        { reservationId: id },
-      );
-    }
-    return { id: snapshot.id, ...snapshot.data() };
+    return readReservation(snapshot);
   }
 
   async function createReservation({
@@ -301,12 +325,13 @@ function createCommercialSalesAuthority({
     actor = {},
     context = {},
   } = {}) {
+    requireWriter(actor);
     const request = normalizeCreateRequest({ productId, customerId, sourceLocationId, quantity, rollId });
     const identity = reservationIdentity(idempotencyKey);
     const fingerprint = requestFingerprint(request);
     const now = asDate(clock());
-    const reservationRef = db.collection(collections.reservations).doc(identity.reservationId);
-    const idempotencyRef = db.collection(collections.idempotency).doc(identity.idempotencyKeyHash);
+    const reservationRef = db.collection(reservations).doc(identity.reservationId);
+    const idempotencyRef = db.collection(idempotency).doc(identity.idempotencyKeyHash);
 
     const existingIdempotency = callerTransaction ? null : await idempotencyRef.get();
     if (existingIdempotency?.exists) {
@@ -365,7 +390,7 @@ function createCommercialSalesAuthority({
             { reservationId: identity.reservationId },
           );
         }
-        const replay = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+        const replay = readReservation(reservationSnapshot);
         return {
           success: true,
           replayed: true,
@@ -375,7 +400,7 @@ function createCommercialSalesAuthority({
       }
 
       if (reservationSnapshot.exists) {
-        const existing = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+        const existing = readReservation(reservationSnapshot);
         if (existing.idempotencyKeyHash !== identity.idempotencyKeyHash || existing.requestFingerprint !== fingerprint) {
           throw new CommercialSalesAuthorityError(
             COMMERCIAL_SALES_ERROR_CODES.IDEMPOTENCY_CONFLICT,
@@ -391,7 +416,7 @@ function createCommercialSalesAuthority({
         };
       }
 
-      const policy = assertPolicy(policySnapshot);
+      const policy = assertPolicy(policySnapshot, nativeInvoice);
       const { verifiedAt } = assertReservationInputs({
         productSnapshot: productSnap,
         customerSnapshot,
@@ -429,6 +454,7 @@ function createCommercialSalesAuthority({
         status: "active",
         policyMode: RESERVATION_POLICY_MODE,
         policyVersion: Number(policy.version || 1),
+        ...(!policySnapshot.exists ? { policyOrigin: "native-invoice-default" } : {}),
         customerId: request.customerId,
         productId: request.productId,
         sourceLocationId: request.sourceLocationId,
@@ -474,6 +500,7 @@ function createCommercialSalesAuthority({
     actor = {},
     reason = "",
   } = {}) {
+    requireWriter(actor);
     const id = cleanText(reservationId, 180);
     if (!id) {
       throw new CommercialSalesAuthorityError(
@@ -484,16 +511,9 @@ function createCommercialSalesAuthority({
     }
     const now = asDate(clock());
     return transact(async (transaction) => {
-      const reservationRef = db.collection(collections.reservations).doc(id);
+      const reservationRef = db.collection(reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
-      if (!reservationSnapshot.exists) {
-        throw new CommercialSalesAuthorityError(
-          COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
-          "The commercial reservation does not exist.",
-          { reservationId: id },
-        );
-      }
-      const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      const reservation = readReservation(reservationSnapshot);
       verifyRollReservation(reservation);
       if (reservation.status === "released") {
         return { success: true, replayed: true, reservationId: id, reservation };
@@ -584,6 +604,7 @@ function createCommercialSalesAuthority({
     actor = {},
     reason = "",
   } = {}) {
+    requireWriter(actor);
     const id = cleanText(reservationId, 180);
     const canonicalSaleId = cleanText(saleId, 180);
     if (!id) {
@@ -603,17 +624,9 @@ function createCommercialSalesAuthority({
 
     const now = asDate(clock());
     return transact(async (transaction) => {
-      const reservationRef = db.collection(collections.reservations).doc(id);
+      const reservationRef = db.collection(reservations).doc(id);
       const reservationSnapshot = await transaction.get(reservationRef);
-      if (!reservationSnapshot.exists) {
-        throw new CommercialSalesAuthorityError(
-          COMMERCIAL_SALES_ERROR_CODES.RESERVATION_NOT_FOUND,
-          "The commercial reservation does not exist.",
-          { reservationId: id },
-        );
-      }
-
-      const reservation = { id: reservationSnapshot.id, ...reservationSnapshot.data() };
+      const reservation = readReservation(reservationSnapshot);
       verifyRollReservation(reservation);
       if (reservation.status === "committed") {
         if (cleanText(reservation.committedSaleId, 180) !== canonicalSaleId) {

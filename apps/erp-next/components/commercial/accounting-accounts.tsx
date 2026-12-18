@@ -33,7 +33,7 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
       {mutation.status}
       {error && (
         <div className={styles.error} role="alert">
-          {error} <button onClick={() => setRevision((r) => r + 1)}>Actualizar</button>
+          {error} <button onClick={() => setRevision((r) => r + 1)}>Refresh</button>
         </div>
       )}
       {draft && (
@@ -52,11 +52,11 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
             });
           }}
         >
-          <h2>{draft.version ? 'Editar cuenta' : 'Nueva cuenta'}</h2>
+          <h2>{draft.version ? 'Edit Account' : 'New Account'}</h2>
           <fieldset disabled={mutation.locked || !accounts}>
             <div className={styles.fields}>
               <label>
-                Código
+                Code
                 <input
                   required
                   maxLength={32}
@@ -65,7 +65,7 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                 />
               </label>
               <label>
-                Nombre
+                Name
                 <input
                   required
                   maxLength={100}
@@ -74,7 +74,7 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                 />
               </label>
               <label>
-                Tipo
+                Type
                 <select
                   disabled={!!draft.version}
                   value={draft.type}
@@ -88,12 +88,12 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                 </select>
               </label>
               <label>
-                Cuenta superior
+                Parent Account
                 <select
                   value={draft.parentId ?? ''}
                   onChange={(e) => patch({ parentId: e.target.value || null })}
                 >
-                  <option value="">Sin cuenta superior</option>
+                  <option value="">No parent account</option>
                   {tree
                     .filter(
                       ({ account }) =>
@@ -111,13 +111,13 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
               </label>
               {draft.version > 0 && (
                 <label>
-                  Estado
+                  Status
                   <select
                     value={draft.active ? 'active' : 'archived'}
                     onChange={(e) => patch({ active: e.target.value === 'active' })}
                   >
-                    <option value="active">Activa</option>
-                    <option value="archived">Archivada</option>
+                    <option value="active">Active</option>
+                    <option value="archived">Archived</option>
                   </select>
                 </label>
               )}
@@ -130,35 +130,35 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                   setRevision((r) => r + 1);
                 }}
               >
-                Cancelar
+                Cancel
               </button>
-              <button className={styles.primary}>{draft.version ? 'Guardar cambios' : 'Crear cuenta'}</button>
+              <button className={styles.primary}>{draft.version ? 'Save Changes' : 'Create Account'}</button>
             </div>
           </fieldset>
         </form>
       )}
       <section className={styles.panel}>
         <header className={styles.head}>
-          <h2>Cuentas y subcuentas</h2>
+          <h2>Accounts and Subaccounts</h2>
           {canEdit && !draft && (
             <button
               className={styles.primary}
               disabled={!accounts || mutation.locked}
               onClick={() => setDraft(blank())}
             >
-              Nueva cuenta
+              New Account
             </button>
           )}
         </header>
         <div className={styles.fields}>
           <label>
-            Buscar por nombre o código
+            Search by name or code
             <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </label>
           <label>
-            Filtrar por tipo
+            Filter by type
             <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-              <option value="">Todos los tipos</option>
+              <option value="">All types</option>
               {Object.entries(accountTypes).map(([id, name]) => (
                 <option key={id} value={id}>
                   {name}
@@ -168,17 +168,17 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
           </label>
         </div>
         {!accounts ? (
-          !error && <p role="status">Cargando cuentas…</p>
+          !error && <p role="status">Loading accounts…</p>
         ) : (
           <div className={styles.scroll}>
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>Código</th>
-                  <th>Cuenta</th>
-                  <th>Tipo</th>
-                  <th>Estado</th>
-                  {canEdit && <th>Acción</th>}
+                  <th>Code</th>
+                  <th>Account</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  {canEdit && <th>Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -202,7 +202,7 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                       <td>{accountTypes[account.type]}</td>
                       <td>
                         <span className={styles.accountStatus} data-active={account.active}>
-                          {account.active ? 'Activa' : 'Archivada'}
+                          {account.active ? 'Active' : 'Archived'}
                         </span>
                       </td>
                       {canEdit && (
@@ -210,9 +210,9 @@ function Accounts({ userId, canEdit }: { userId: string; canEdit: boolean }) {
                           <button
                             disabled={!!draft || mutation.locked}
                             onClick={() => setDraft({ ...account })}
-                            aria-label={'Editar ' + account.name}
+                            aria-label={'Edit ' + account.name}
                           >
-                            Editar
+                            Edit
                           </button>
                         </td>
                       )}

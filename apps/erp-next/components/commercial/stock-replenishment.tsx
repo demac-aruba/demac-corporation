@@ -11,25 +11,25 @@ import styles from './accounting.module.css';
 
 type Page = {opening:Opening|null;configuredDate:string;entries:Entry[];warnings:Warning[];transfers:Transfer[];asOf:string;nextCursor:string|null};
 type Report = Page & {funds:Fund[]; from:string; to:string; dispatches:Dispatches};
-const labels: Record<string,string> = {movement_cost:'Verificar costo y fondo del movimiento',cash_policy:'Verificar la distribución de la factura',unlinked_sku:'Falta el artículo físico correspondiente'};
-const display = (value:number|null)=>value===null?'Por conciliar':money(value);
+const labels: Record<string,string> = {movement_cost:'Check the transaction cost and fund',cash_policy:'Check the invoice allocation',unlinked_sku:'No corresponding physical item found'};
+const display = (value:number|null)=>value===null?'To reconcile':money(value);
 
 function SupplyDispatches({dispatches}:{dispatches:Dispatches}) {
   const {rows,vanCents,directCents,returnCents,netCents}=dispatches;
   return <>
-    <h3>Insumos internos del período</h3>
+    <h3>Internal supplies for the period</h3>
     <dl className={styles.totals}>
-      <div><dt>Despachado a vans</dt><dd>{display(vanCents)}</dd></div>
-      <div><dt>Salidas directas del depósito</dt><dd>{display(directCents)}</dd></div>
-      <div><dt>Devuelto al depósito</dt><dd>{display(returnCents)}</dd></div>
-      <div><dt>Salida neta de insumos</dt><dd>{display(netCents)}</dd></div>
+      <div><dt>Dispatched to vans</dt><dd>{display(vanCents)}</dd></div>
+      <div><dt>Issued directly from warehouse</dt><dd>{display(directCents)}</dd></div>
+      <div><dt>Returned to warehouse</dt><dd>{display(returnCents)}</dd></div>
+      <div><dt>Net supplies issued</dt><dd>{display(netCents)}</dd></div>
     </dl>
-    <p className={styles.hint}>El ácido, el tape y otros insumos internos se recuperan al costo de salida. El consumo en la van no vuelve a sumarse. El fondo de Insumos ya incluye estas salidas.</p>
-    {netCents===null&&<p className={styles.notice}>Faltan costos por verificar. El detalle solo incluye movimientos con importe conocido.</p>}
-    {rows.length>0&&<details><summary>Detalle de insumos por despacho y devolución</summary>
+    <p className={styles.hint}>Acid, tape and other internal supplies are valued at the cost recorded when issued. The Supplies fund already includes these amounts. Using supplies in a van does not count them again.</p>
+    {netCents===null&&<p className={styles.notice}>Some costs need verification. The details include only transactions with known amounts.</p>}
+    {rows.length>0&&<details><summary>Supply dispatches and returns</summary>
       <div className={styles.scroll}><table className={styles.table}>
-        <thead><tr><th>Fecha</th><th>Artículo</th><th>Origen</th><th>Destino</th><th className={styles.number}>Importe · Afl</th></tr></thead>
-        <tbody>{rows.map(e=><tr key={e.key}><td>{e.date}</td><td>{e.itemId||'Por conciliar'}</td>
+        <thead><tr><th>Date</th><th>Item</th><th>Source</th><th>Destination</th><th className={styles.number}>Amount · Afl</th></tr></thead>
+        <tbody>{rows.map(e=><tr key={e.key}><td>{e.date}</td><td>{e.itemId||'To reconcile'}</td>
           <td>{e.sourceLocationId||'—'}</td><td>{e.destinationLocationId||e.workOrderId||'—'}</td>
           <td className={styles.number}>{money(e.amountCents)}</td></tr>)}</tbody>
       </table></div>
@@ -57,11 +57,11 @@ function Workspace({uid,canRead,canEdit}:{uid:string;canRead:boolean;canEdit:boo
       do {
         page=await commercialRequest<Page>('get_stock_replenishment',{...period,cursor,limit:20},undefined,uid);
         if (!active) return;
-        if (asOf && asOf!==page.asOf) throw Error('Cambió el corte de lectura. Actualiza el reporte.');
+        if (asOf && asOf!==page.asOf) throw Error('The cutoff changed. Refresh the report.');
         asOf=page.asOf;
         entries.push(...page.entries);warnings.push(...page.warnings);transfers.push(...page.transfers);
         cursor=page.nextCursor;
-        if (cursor && seen.has(cursor)) throw Error('No se pudo completar la lectura del cierre.');
+        if (cursor && seen.has(cursor)) throw Error('Could not load all closing data.');
         if(cursor) seen.add(cursor);
       }while(cursor);
       const funds=summarizeReplenishment(page.opening,entries,warnings);
@@ -71,53 +71,53 @@ function Workspace({uid,canRead,canEdit}:{uid:string;canRead:boolean;canEdit:boo
     void load().catch(e=>{if(active)setError(errorText(e));});
     return ()=>{active=false;};
   },[period,revision,canRead,uid]);
-  if (!canRead) return <p role="alert">Necesitas acceso a reportes financieros.</p>;
+  if (!canRead) return <p role="alert">You need access to financial reports.</p>;
   return <AccountingShell view="replenishment">
     <section className={styles.panel}><form className={styles.filters} onSubmit={event=>{
       event.preventDefault();setReport(null);setPeriod({...dates});
-    }}><label>Desde<input type="date" name="from" value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})} required/></label>
-      <label>Hasta<input type="date" name="to" value={dates.to} onChange={e=>setDates({...dates,to:e.target.value})} required/></label>
-      <button className={styles.primary}>Consultar cierre</button>
+    }}><label>From<input type="date" name="from" value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})} required/></label>
+      <label>To<input type="date" name="to" value={dates.to} onChange={e=>setDates({...dates,to:e.target.value})} required/></label>
+      <button className={styles.primary}>View Closing Report</button>
       <button type="button" onClick={()=>{
         const week=lastCompletedStockWeek();setDates(week);setReport(null);setPeriod(week);
-      }}>Semana anterior</button></form>
-      <p className={styles.hint}>El cierre del lunes cubre de lunes a domingo de la semana anterior, en horario de Aruba.</p>
+      }}>Previous Week</button></form>
+      <p className={styles.hint}>The Monday closing report covers the previous Monday through Sunday in Aruba time.</p>
     </section>
     {mutation.status}
     {error && <p className={styles.error} role="alert">{error}</p>}
-    {!report&&!error&&<p role="status">Consultando el cierre…</p>}
+    {!report&&!error&&<p role="status">Loading closing report…</p>}
     {report&&<>
-      <section className={styles.panel}><h2>Cierre del {report.from} al {report.to}</h2>
+      <section className={styles.panel}><h2>Closing report for {report.from} to {report.to}</h2>
         <SupplyDispatches dispatches={report.dispatches}/>
-        <h3>Movimientos de todos los fondos</h3>
-        <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Salidas netas del período</th><th>Cash para reposición</th><th>Transferido para el período</th></tr></thead>
+        <h3>Activity across all funds</h3>
+        <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fund</th><th>Net stock issued this period</th><th>Cash for replenishment</th><th>Transferred for this period</th></tr></thead>
           <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{money(f.periodPhysicalCents)}</td><td>{money(f.periodCashCents)}</td><td>{money(f.periodTransferredCents)}</td></tr>)}</tbody></table></div>
-        {report.warnings.length>0&&<p className={styles.notice}>Los importes del período incluyen las partidas valorizadas. Hay partidas que requieren conciliación.</p>}
+        {report.warnings.length>0&&<p className={styles.notice}>Period totals include items with known values. Some items require reconciliation.</p>}
       </section>
-      <section className={styles.panel}><h2>Transferencias pendientes al {report.to} · Acumulado</h2>
-        {!report.opening&&<p className={styles.notice}>{report.configuredDate?'El período empieza antes de la apertura del '+report.configuredDate+'.':'Confirma la apertura para conocer qué queda por transferir.'}</p>}
-        <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Ya transferido desde la apertura</th><th>Del Cash asignado</th><th>Adelanto de operaciones necesario</th><th>Total por transferir</th></tr></thead>
-          <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{report.opening?money(f.transferredCents):'Por confirmar'}</td><td>{display(f.dueFromCashCents)}</td><td>{display(f.advanceNeededCents)}</td><td><strong>{display(f.netDueCents)}</strong></td></tr>)}</tbody></table></div>
-        <p className={styles.hint}>El adelanto requiere saldo disponible en operaciones. Los apartados registrados descuentan el dinero ya transferido al fondo.</p>
-        {report.funds.filter(f=>f.excessTransferredCents!==null && f.excessTransferredCents>0).map(f=><p key={f.bucket}>{fundName[f.bucket]} tiene {money(f.excessTransferredCents!)} ya transferidos por encima del objetivo.</p>)}
-        <details><summary>Conciliación por artículo</summary>
-          <p>La salida a una van cuenta al costo del despacho. Las unidades del mismo artículo dentro de esa van comparten su costo histórico. La entrega vinculada a la línea de factura identifica la parte que ya cubre el Cash. Una devolución reduce la salida al costo documentado.</p>
-          <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Salidas acumuladas</th><th>Cash acumulado</th><th>Salidas cubiertas por Cash</th><th>Objetivo acumulado</th></tr></thead>
+      <section className={styles.panel}><h2>Transfers due as of {report.to} · Cumulative</h2>
+        {!report.opening&&<p className={styles.notice}>{report.configuredDate?'The period starts before the opening date of '+report.configuredDate+'.':'Confirm opening balances to see how much remains to transfer.'}</p>}
+        <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fund</th><th>Transferred since opening</th><th>From allocated cash</th><th>Advance needed from Operations</th><th>Total to transfer</th></tr></thead>
+          <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{report.opening?money(f.transferredCents):'Pending confirmation'}</td><td>{display(f.dueFromCashCents)}</td><td>{display(f.advanceNeededCents)}</td><td><strong>{display(f.netDueCents)}</strong></td></tr>)}</tbody></table></div>
+        <p className={styles.hint}>Operations must have sufficient funds for the advance. The amount due accounts for transfers already recorded.</p>
+        {report.funds.filter(f=>f.excessTransferredCents!==null && f.excessTransferredCents>0).map(f=><p key={f.bucket}>{fundName[f.bucket]} has {money(f.excessTransferredCents!)} in transfers above target.</p>)}
+        <details><summary>Reconciliation by item</summary>
+          <p>A van dispatch uses the cost at the time of dispatch. Units of the same item in that van share their historical cost. The delivery linked to the invoice line identifies the amount already covered by cash. Returns reduce stock issued at the documented cost.</p>
+          <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fund</th><th>Total stock issued</th><th>Cumulative cash</th><th>Stock covered by cash</th><th>Cumulative target</th></tr></thead>
             <tbody>{report.funds.map(f=><tr key={f.bucket}><th>{fundName[f.bucket]}</th><td>{money(f.physicalCents)}</td><td>{money(f.cashCents)}</td><td>{display(f.coveredByCashCents)}</td><td>{display(f.targetCents)}</td></tr>)}</tbody></table></div>
-          <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Artículo</th><th>Origen</th><th>Referencia</th><th>Acumulado · Afl</th></tr></thead>
-          <tbody>{report.entries.filter(e=>e.kind!=='bank').map(e=><tr key={e.key}><td>{e.itemId||'Artículo pendiente'}</td><td>{e.kind==='cash'?'Cobro':'Movimiento'}</td>
+          <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Item</th><th>Source</th><th>Reference</th><th>Cumulative · Afl</th></tr></thead>
+          <tbody>{report.entries.filter(e=>e.kind!=='bank').map(e=><tr key={e.key}><td>{e.itemId||'Pending item'}</td><td>{e.kind==='cash'?'Payment':'Transaction'}</td>
             <td>{[e.invoiceId,e.lineId,e.movementId,e.saleId,e.transferId,e.workOrderId,e.deliveryId].filter(Boolean).join(' / ')}</td><td>{money(e.amountCents)}</td></tr>)}</tbody></table></div>
         </details>
         {report.funds.map(f=>f.issues.map(msg=><p className={styles.notice} key={f.bucket+msg}>{fundName[f.bucket]} · {msg}</p>))}
-        {report.warnings.map(w=><p key={w.id+w.reason+w.bucket} className={styles.notice}>{labels[w.reason]||'Revisar partida'} · {w.id}</p>)}
+        {report.warnings.map(w=><p key={w.id+w.reason+w.bucket} className={styles.notice}>{labels[w.reason]||'Review entry'} · {w.id}</p>)}
       </section>
       {canEdit&&(report.opening || !report.configuredDate)&&<OpeningForm opening={report.opening} from={report.from} locked={mutation.locked} save={mutation.save}/>}
       {canEdit&&report.opening&&<TransferForm key={edit?.id || 'new'} transfer={edit} to={report.to} opening={report.opening} locked={mutation.locked} save={mutation.save} cancel={()=>setEdit(null)}/>}
-      <section className={styles.panel}><h2>Transferencias registradas para el período</h2>
-        {report.transfers.length===0?<p>Sin transferencias registradas para este cierre.</p>:<div className={styles.scroll}><table className={styles.table}>
-        <thead><tr><th>Fecha bancaria</th><th>Cierre</th><th>Fondo</th><th>Referencia</th><th>Importe</th><th>Estado</th>{canEdit&&<th>Revisión</th>}</tr></thead>
+      <section className={styles.panel}><h2>Transfers recorded for this period</h2>
+        {report.transfers.length===0?<p>No transfers recorded for this closing period.</p>:<div className={styles.scroll}><table className={styles.table}>
+        <thead><tr><th>Bank date</th><th>Closing date</th><th>Fund</th><th>Reference</th><th>Amount</th><th>Status</th>{canEdit&&<th>Review</th>}</tr></thead>
         <tbody>{report.transfers.map(t=><tr key={t.id}><td>{t.bankDate}</td><td>{t.coverageDate}</td><td>{fundName[t.bucket]}</td><td>{t.reference}</td><td>{money(t.amountCents)}</td>
-          <td>{t.status==='void'?'Anulada':'Confirmada'} · v{t.version}</td>{canEdit&&<td>{t.status==='confirmed'&&<button disabled={mutation.locked} onClick={()=>setEdit(t)}>Corregir</button>}</td>}</tr>)}</tbody></table></div>}
+          <td>{t.status==='void'?'Voided':'Confirmed'} · v{t.version}</td>{canEdit&&<td>{t.status==='confirmed'&&<button disabled={mutation.locked} onClick={()=>setEdit(t)}>Correct</button>}</td>}</tr>)}</tbody></table></div>}
       </section>
     </>}
   </AccountingShell>;

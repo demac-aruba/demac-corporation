@@ -184,6 +184,48 @@ function checkCutover(date, start) {
   if (typeof date !== 'string' || date < start)
     fail('failed-precondition', 'La fecha del documento precede al inicio de la numeración DEMAC.');
 }
+// Only the live function supplies documentStarts. Once live, a missing or
+// changed setting cannot silently start another series, even in a new year.
+async function documentSeries(tx, root, config, prefix) {
+  const counters = root.collection('counters');
+  const current = (await tx.get(counters.doc(prefix))).data();
+  const starts = config.documentStarts;
+  if (starts === undefined && !current) return null;
+  if (!record(starts) || starts.INV === starts.EST ||
+      ![starts.INV, starts.EST].every(value => typeof value === 'string' && /^[1-6][0-9]{5}$/.test(value)))
+    fail('failed-precondition', 'Configure two distinct six-digit starting numbers for Invoices and Estimates.');
+  const start = Number(starts[prefix]);
+  const startDate = config.startDate;
+  if (current) {
+    if (current.start !== start || current.startDate !== startDate)
+      fail('failed-precondition', 'The document numbering settings differ from the active series.');
+    if (typeof current.year !== 'string' || !/^\d{4}$/.test(current.year) ||
+        !Number.isSafeInteger(current.last) || current.last < 1 || current.last >= 999999)
+      fail('invalid_counter', 'Review the document numbering series before issuing.', 409);
+    return { start, startDate, year: current.year, last: current.last };
+  }
+
+  // Bootstrap once, in the issuance transaction. Respect existing annual
+  // counters, but do not reconstruct a lost continuous series automatically.
+  const history = await tx.get(counters.limit(501));
+  if (history.size > 500) fail('invalid_counter', 'Review the existing numbering history.', 409);
+  let last = 0;
+  for (const doc of history.docs) {
+    if (!doc.id.startsWith(prefix + '-')) continue;
+    const prior = doc.data();
+    if (!/^(INV|EST)-\d{4}$/.test(doc.id) || prior.continuous ||
+        !Number.isSafeInteger(prior.last) || prior.last < 1 || prior.last >= 999999)
+      fail('invalid_counter', 'Review the existing annual document counters.', 409);
+    last = Math.max(last, prior.last);
+  }
+  if (!last) {
+    const type = prefix === 'INV' ? 'invoice' : 'estimate';
+    const existing = await tx.get(root.collection('documents').where('type', '==', type).limit(1));
+    if (!existing.empty) fail('invalid_counter', 'Existing documents have no numbering history.', 409);
+  }
+  return { start, startDate, last: last || start - 1 };
+}
+
 function listPage(input) {
   const limit = input.limit ?? 25;
   if (!Number.isInteger(limit) || limit < 1 || limit > 50)
@@ -611,6 +653,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         const plan = await planCommercialDocument({
           action,
           canDiscount: FINANCE.includes(actor.role),
+          readSeries: (prefix) => documentSeries(tx, root, config, prefix),
           data: { ...data, ...(write ? { requestId } : {}) },
           actorId: uid,
           now: at,

@@ -96,21 +96,21 @@ export function catalogMigrationState(item: CatalogItem): CatalogMigrationState 
 
 export function normalizedCatalogPricing(input?: Partial<CatalogPricingDefinition>): CatalogPricingDefinition {
   if (!input) return { version: 1, mode: 'fixed', currency: 'AWG' };
-  if (input.version !== 1 || input.currency !== 'AWG' || !['fixed','per_unit','tiered_btu','quote'].includes(String(input.mode))) throw new Error('La configuración de tarifa requiere revisión; no se convertirá automáticamente.');
+  if (input.version !== 1 || input.currency !== 'AWG' || !['fixed','per_unit','tiered_btu','quote'].includes(String(input.mode))) throw new Error('Review the pricing settings. Automatic conversion is unavailable.');
   return structuredClone(input) as CatalogPricingDefinition;
 }
 
 export function catalogDraftPrice(value: string): number | null {
   if (!value.trim()) return null;
-  if (!/^\d+(?:[.,]\d{1,2})?$/.test(value.trim())) throw new Error('Escribe un precio con hasta dos decimales.');
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(value.trim())) throw new Error('Enter a price with up to two decimal places.');
   const price = Number(value.trim().replace(',', '.'));
-  if (!Number.isFinite(price) || price > 1000000) throw new Error('Precio fuera del rango permitido.');
+  if (!Number.isFinite(price) || price > 1000000) throw new Error('The price is outside the allowed range.');
   return price;
 }
 
 function normalizedServiceDefinition(input: ServiceDefinition | undefined, name: string): ServiceDefinition | undefined {
   if (!input) return undefined;
-  if (input.version !== 1) throw new Error('Esta versión de servicio requiere revisión; no se convertirá automáticamente.');
+  if (input.version !== 1) throw new Error('Review this service version. Automatic conversion is unavailable.');
   const duration = Math.max(30, Math.min(720, Math.round(Number(input.duration?.minutes || 60))));
   return {
     version: 1,
@@ -223,7 +223,7 @@ export async function listCanonicalCatalog() {
 
 async function saveCatalogItem(item: CatalogItem, expectedToken: string | null, patch: Partial<CatalogItem> = item) {
   const result = await callOfficeBookingAuthority<{ success: true; item: CatalogItem | null }>('save_catalog_item', { id: item.id, expectedToken, patch });
-  if (!result.item) throw new Error('El artículo fue eliminado después de guardarse. Actualiza el catálogo.');
+  if (!result.item) throw new Error('The item was deleted after it was saved. Refresh the catalog.');
   return result.item;
 }
 export type CatalogPolicyCommand = {
@@ -233,16 +233,16 @@ export async function saveCatalogItemWithPolicy(cmd: CatalogPolicyCommand, actor
   const response = await callOfficeBookingAuthority<{ success: true; item: CatalogItem | null }>(
     'save_catalog_item_with_policy', cmd, 15000, undefined, actorId,
   );
-  if (!response.success || !response.item || response.item.id !== cmd.id) throw Error('No se pudo confirmar el artículo guardado. Reintenta la misma operación.');
+  if (!response.success || !response.item || response.item.id !== cmd.id) throw Error('Could not confirm the saved item. Retry the same action.');
   return response.item;
 }
 export function createCatalogItem(item: CatalogItem) { return saveCatalogItem(item, null); }
 export function updateCatalogItem(item: CatalogItem) {
-  if (!item.catalogToken) throw new Error('Recarga el catálogo y vuelve a abrir el artículo.');
+  if (!item.catalogToken) throw new Error('Refresh the catalog and reopen the item.');
   return saveCatalogItem(item, item.catalogToken);
 }
 export function setCatalogItemActive(item: CatalogItem, active: boolean) {
-  if (!item.catalogToken) throw new Error('Recarga el catálogo y vuelve a abrir el artículo.');
+  if (!item.catalogToken) throw new Error('Refresh the catalog and reopen the item.');
   return saveCatalogItem(item, item.catalogToken, { active });
 }
 

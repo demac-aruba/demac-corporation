@@ -34,14 +34,14 @@ export function readPending(storage: Storage, uid: string): PendingCommand | nul
     Array.isArray(record.data)
   )
     throw Error(
-      'No se pudo verificar la operación pendiente. Contacta a Administración antes de emitir otro documento.',
+      'Could not verify the pending operation. Contact Administration before issuing another document.',
     );
   return record;
 }
 export function storePending(storage: Storage, record: PendingCommand) {
   const existing = readPending(storage, record.userId);
   if (existing && existing.requestId !== record.requestId)
-    throw Error('Primero recupera la operación pendiente.');
+    throw Error('Recover the pending operation first.');
   storage.setItem(key(record.userId), JSON.stringify(record));
 }
 export function clearPending(storage: Storage, record: PendingCommand) {

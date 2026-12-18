@@ -67,21 +67,21 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
       });
       start('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo confirmar el ajuste.');
+      setError(e instanceof Error ? e.message : 'Could not confirm the adjustment.');
     }
   }
   if (!editable && !doc.adjustments?.length) return null;
   return (
     <div className={styles.entry}>
-      <h3>Notas de crédito y reembolsos</h3>
+      <h3>Credit Notes and Refunds</h3>
       {doc.adjustments?.map(event => (
         <div key={event.id} className={styles.entry} style={{ overflowWrap: 'anywhere' }}>
           <div className={styles.actions}>
             <strong>{adjustmentLabel(event)} · {event.number} · {money(event.amountCents)}</strong>
             <button type="button" className={styles.link} disabled={locked}
               onClick={() => void printCommercialDocument(doc.id, event.id).catch(e =>
-                setError(e instanceof Error ? e.message : 'No se pudo imprimir.'))}>
-              Imprimir comprobante
+                setError(e instanceof Error ? e.message : 'Could not print the document.'))}>
+              Print Receipt
             </button>
           </div>
           <p>{event.date} · {event.createdBy} · {event.method && methodLabel[event.method] + ' · '}{event.reference}</p>
@@ -89,7 +89,7 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
           {event.lines?.map(item => (
             <small key={item.lineId}>
               {doc.lines.find(line => line.id === item.lineId)?.label} · {money(item.amountCents)}
-              {item.returnMovementId && item.returnedQuantity && <> · Devolución {item.returnMovementId} · {saleQuantity({
+              {item.returnMovementId && item.returnedQuantity && <> · Return {item.returnMovementId} · {saleQuantity({
                 quantity: item.returnedQuantity,
                 inventoryUnit: doc.lines.find(line => line.id === item.lineId)?.inventoryUnit,
               })}</>}
@@ -102,12 +102,12 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
         <div className={styles.actions}>
           {options.length > 0 && (
             <button className="btn" disabled={locked} type="button" onClick={() => start('credit')}>
-              Nueva nota de crédito
+              New Credit Note
             </button>
           )}
           {due > 0 && (
             <button className="btn" disabled={locked} type="button" onClick={() => start('refund')}>
-              Registrar reembolso
+              Record Refund
             </button>
           )}
         </div>
@@ -117,28 +117,28 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
           <fieldset className={styles.fields} disabled={locked}>
             {credit ? (
               <>
-                <p>La nota reduce la venta y conserva la factura original. Registra cualquier devolución física en Inventario y el reembolso por separado.</p>
+                <p>A credit note reduces the sale amount and preserves the original invoice. Record any physical return in Inventory and record the refund separately.</p>
                 <button className="btn" type="button" disabled={options.some(item => item.reserved)}
                   onClick={() => setValues(Object.fromEntries(options.map(({ line, max }) => [line.id, (max / 100).toFixed(2)])))}>
-                  Acreditar todo el importe restante
+                  Credit the full remaining amount
                 </button>
                 <div className={styles.grid}>
                   {options.map(({ line, max, reserved, delivered }) => (
                     <div key={line.id} className={styles.fields}>
                       <label>
                         {line.label} · {saleQuantity(line)}
-                        <small>{reserved ? 'Resuelve la reserva de stock antes de acreditar.' : 'Hasta ' + money(max)}</small>
+                        <small>{reserved ? 'Resolve the stock reservation before issuing credit.' : 'Up to ' + money(max)}</small>
                         <input type="number" inputMode="decimal" min="0" max={max / 100} step=".01"
-                          aria-label={'Acreditar ' + line.label + ' en Afl'} placeholder="0.00"
+                          aria-label={'Credit ' + line.label + ' in Afl'} placeholder="0.00"
                           value={values[line.id] ?? ''} disabled={reserved}
                           onChange={e => setValues({ ...values, [line.id]: e.target.value })} />
                       </label>
                       {delivered && (
                         <label>
-                          ID de devolución física (opcional)
+                          Inventory return ID (optional)
                           <input maxLength={180} value={returns[line.id] ?? ''} placeholder="IM-…"
                             onChange={e => setReturns({ ...returns, [line.id]: e.target.value })} />
-                          <small>Usa el movimiento de devolución registrado en Inventario. Deja en blanco si solo corriges el precio.</small>
+                          <small>Use the return movement ID from Inventory. Leave blank for a price adjustment.</small>
                         </label>
                       )}
                     </div>
@@ -147,15 +147,15 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
               </>
             ) : (
               <>
-                <p>Este registro documenta un reembolso ya realizado. El ERP no transfiere dinero.</p>
+                <p>Record only refunds already paid to the customer. The ERP does not transfer money.</p>
                 <div className={styles.grid}>
                   <label>
-                    Reembolso en Afl
+                    Refund in Afl
                     <input type="number" inputMode="decimal" min=".01" step=".01" max={due / 100} required
                       value={refund} onChange={e => setRefund(e.target.value)} />
                   </label>
                   <label>
-                    Método de reembolso
+                    Refund method
                     <select value={method} onChange={e => setMethod(e.target.value)}>
                       {Object.entries(methodLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
                     </select>
@@ -165,32 +165,32 @@ export function InvoiceAdjustments({ document: doc, stock, editable, locked, onS
             )}
             <div className={styles.grid}>
               <label>
-                Referencia del comprobante
+                Receipt reference
                 <input required maxLength={180} value={reference} onChange={e => setReference(e.target.value)} />
               </label>
               <label>
-                Motivo del ajuste
+                Reason for adjustment
                 <input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} />
               </label>
             </div>
             {!!valid && amount != null && (
               <div className={styles.notice} aria-live="polite">
-                <strong>{credit ? 'Crédito ' : 'Reembolso '}{money(amount)}</strong>
-                {' · '}{signedBalance < 0 ? 'Por devolver ' : 'Saldo pendiente '}{money(Math.abs(signedBalance))}
+                <strong>{credit ? 'Credit ' : 'Refund '}{money(amount)}</strong>
+                {' · '}{signedBalance < 0 ? 'Refund due ' : 'Outstanding balance '}{money(Math.abs(signedBalance))}
               </div>
             )}
             {!credit && (
               <label style={{ display: 'flex', alignItems: 'center', gap: '.6rem' }}>
                 <input style={{ width: '1.15rem', minHeight: '1.15rem' }} type="checkbox" required
                   checked={executed} onChange={e => setExecuted(e.target.checked)} />
-                Confirmo que ya se devolvió el dinero al cliente.
+                I confirm that the customer has received the refund.
               </label>
             )}
             <div className={styles.actions}>
               <button type="submit" className="btn primary" disabled={!ready}>
-                {credit ? 'Emitir nota de crédito' : 'Confirmar reembolso'}
+                {credit ? 'Issue Credit Note' : 'Confirm Refund'}
               </button>
-              <button type="button" className="btn" onClick={() => start('')}>Cancelar</button>
+              <button type="button" className="btn" onClick={() => start('')}>Cancel</button>
             </div>
           </fieldset>
         </form>

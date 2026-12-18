@@ -129,3 +129,11 @@ with Finance. Deploy compatible readers and writers as one coordinated release.
 Suspend the affected commands on discrepancy. Preserve evidence, compare by immutable
 identities, replay uncertain requests only with their original keys and repair forward.
 An older writer cannot safely continue across new adjustments and multi-roll transfers.
+
+## Approved live opening · 18 December 2026
+
+The owner authorized immediate operation in Aruba, including issuing documents, receiving payments and recording stock movements. Production uses DEMAC-INV-YYYY-693594 and DEMAC-EST-YYYY-485446 as independent first numbers for empty series. Each confirmed issue increments only its own suffix. The year describes the document date. A transaction updates both the continuous counter and the annual record, rejecting inconsistencies, lost cursors, changed configuration, exhausted sequences and occupied numbers. Failed requests and successful replays consume no additional number. There is no January reset.
+
+Invoice holds and their request identities live under the private commercial workspace. Only the authenticated commercial stock transaction can open these holds using manual release when the optional agent policy is absent. Explicit disabled or incompatible policy still prevents a new hold. Older agents see only their own reservation collection. All stock balances, physical movements and valuations remain canonical. Before activating customer-agent reservations separately, align deployed agent writers with roll tracking.
+
+The live menu uses English names. Historical records, external account numbers and user-entered labels remain unchanged. Administrator exercises are isolated and never promoted. Opening stock, prior receivables, bank files and allocation inputs must reflect verified business evidence. Finance retains responsibility for reconciliation before relying on period balances. Suspend new commands on divergence and preserve counters, audit events, stock and receipts for forward recovery.

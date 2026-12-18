@@ -16,9 +16,9 @@ export class CommercialRequestError extends Error {
 }
 
 export async function commercialRequest<T>(action: string, data: object = {}, requestId?: string, expectedUid?: string): Promise<T> {
-  if (!commercialWorkspaceEnabled) throw new CommercialRequestError('disabled', 'El módulo comercial todavía no está habilitado.');
+  if (!commercialWorkspaceEnabled) throw new CommercialRequestError('disabled', 'Commercial features are disabled.');
   const session = await requireFirebaseWebSession();
-  if (expectedUid && session.uid !== expectedUid) throw new CommercialRequestError('session-changed', 'La sesión cambió. Abre la pantalla con el usuario correspondiente.');
+  if (expectedUid && session.uid !== expectedUid) throw new CommercialRequestError('session-changed', 'Your session changed. Reopen this page with the correct account.');
   const url = firebaseTransportUrl(`https://us-central1-${firebaseClientConfig.projectId}.cloudfunctions.net/commercialWorkspace`);
   let response: Response;
   try {
@@ -29,17 +29,17 @@ export async function commercialRequest<T>(action: string, data: object = {}, re
       signal: AbortSignal.timeout(45_000),
     });
   } catch {
-    throw new CommercialRequestError('unavailable', 'No se pudo confirmar el resultado de la solicitud.', Boolean(requestId));
+    throw new CommercialRequestError('unavailable', 'The request could not be confirmed.', Boolean(requestId));
   }
   if (loadFirebaseWebSession()?.uid !== session.uid) {
-    throw new CommercialRequestError('session-changed', 'La sesión cambió. Vuelve a abrir esta pantalla.', Boolean(requestId));
+    throw new CommercialRequestError('session-changed', 'Your session changed. Reopen this page.', Boolean(requestId));
   }
   const result = await response.json().catch(() => null);
   if (!response.ok || !result || result.ok !== true || !result.data || typeof result.data !== 'object') {
     const code = typeof result?.error?.code === 'string' ? result.error.code : 'unavailable';
-    const message = typeof result?.error?.message === 'string' ? result.error.message : 'No se pudo verificar la respuesta del ERP.';
+    const message = typeof result?.error?.message === 'string' ? result.error.message : 'Could not verify the ERP response.';
     throw new CommercialRequestError(code, message, Boolean(requestId && (response.status >= 500 || response.status === 408 || response.ok)));
   }
-  if (loadFirebaseWebSession()?.uid !== session.uid) throw new CommercialRequestError('session-changed', 'La sesión cambió. Vuelve a abrir esta pantalla.', Boolean(requestId));
+  if (loadFirebaseWebSession()?.uid !== session.uid) throw new CommercialRequestError('session-changed', 'Your session changed. Reopen this page.', Boolean(requestId));
   return result.data as T;
 }

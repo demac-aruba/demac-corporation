@@ -43,8 +43,8 @@ test('residual, explicit zero and unknown cost retain separate meanings', () => 
   assert.equal(buildPolicyWrite({ ...residual, reason: 'Cambiar a saldo' }, { ...legacy, operationsBps: 0 }).operationsBps, null);
   const service = { ...material, materials: '0' };
   assert.equal(catalogPricePreview(policyValues(service), '125').suggestedCents, null);
-  assert.throws(() => buildPolicyWrite(service,null,true), /costo de reposición/);
+  assert.throws(() => buildPolicyWrite(service,null,true), /replacement cost/);
   assert.equal(buildPolicyWrite({ ...service, confirmedZeroCost: true },null,true).unitEquipmentCostCents, 0);
   assert.equal(buildPolicyWrite(service,null,false).profitBps, 3000);
-  assert.throws(() => policyValues({ ...material, marketing:'100' }), /100 %/);
+  assert.throws(() => policyValues({ ...material, marketing:'100' }), /100%/);
 });

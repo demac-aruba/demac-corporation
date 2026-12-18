@@ -6,14 +6,14 @@ import { decimalCents, parseAmount } from './accounting-model';
 import { stockFunds, type Bucket, type Opening, type Transfer, type Balance, type Position } from '../../../../functions/commercialReplenishmentSummary.js';
 import styles from './accounting.module.css';
 
-export const fundName = {equipment:'Equipos',materials:'Materiales',consumables:'Insumos'};
+export const fundName = {equipment:'Equipment',materials:'Materials',consumables:'Supplies'};
 type Action = {save:(action:string,data:object)=>void; locked:boolean};
 const readText = (data:FormData, key:string) => String(data.get(key) ?? '').trim();
 function amount(data:FormData, key:string) {
   const str = readText(data,key);
   if (/^0+(?:[.,]0{1,2})?$/.test(str)) return 0;
   const value = parseAmount(str);
-  if (value == null) throw Error('Indica el importe en florines con hasta dos decimales.');
+  if (value == null) throw Error('Enter the amount in florins with up to two decimal places.');
   return value;
 }
 function AmountInput({name,value=0,label}:{name:string;value?:number;label:string}) {
@@ -40,32 +40,32 @@ export function OpeningForm({opening,from,save,locked}:{opening:Opening|null;fro
     } catch(e) { setError((e as Error).message); }
   }
   return <details className={styles.panel} open={opening ? undefined : true}>
-    <summary><strong>{opening?'Revisar la apertura de fondos':'Configurar la apertura de fondos'}</strong></summary>
-    <p>Indica los acumulados al día anterior al inicio del control. Incluye los apartados ya efectuados para cubrir esas salidas y esos cobros. Si comienzas desde cero, confirma los ceros.</p>
+    <summary><strong>{opening?'Review Opening Fund Balances':'Set Opening Fund Balances'}</strong></summary>
+    <p>Enter cumulative balances through the day before tracking begins. Include previous transfers to cover stock issued and payments collected. If all balances start at zero, confirm the zero amounts.</p>
     <form onSubmit={submit}><fieldset disabled={locked}>
-      <label>Primer día del control<input type="date" name="date" required max={arubaDateKey()} readOnly={!!opening} defaultValue={opening?.date || from}/></label>
-      <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fondo</th><th>Salidas anteriores · Afl</th><th>Cash asignado · Afl</th><th>Transferido · Afl</th><th>De ese total, desde Cash · Afl</th></tr></thead>
-      <tbody>{stockFunds.map(k=><tr key={k}><th>{fundName[k]}</th><td><AmountInput name={k+'-physical'} label={'Salidas de '+fundName[k]} value={opening?.buckets[k].physicalCents}/></td>
-        <td><AmountInput name={k+'-cash'} label={'Cash de '+fundName[k]} value={opening?.buckets[k].cashCents}/></td>
-        <td><AmountInput name={k+'-transferred'} label={'Transferido a '+fundName[k]} value={opening?.buckets[k].transferredCents}/></td><td><input name={k+'-source'} aria-label={'De cobros para '+fundName[k]} inputMode="decimal"
-          defaultValue={opening?.buckets[k].transferredFromCashCents!=null?decimalCents(opening.buckets[k].transferredFromCashCents):''} placeholder="Pendiente"/></td></tr>)}</tbody></table></div>
-      <h3>Detalle del saldo por artículo</h3>
-      <p className={styles.hint}>Los importes iniciales de salidas y Cash requieren su identidad de inventario para conciliar el fondo. Si el artículo ya se entregó, identifica también la factura, su línea y el movimiento anterior a la apertura.</p>
+      <label>First day of tracking<input type="date" name="date" required max={arubaDateKey()} readOnly={!!opening} defaultValue={opening?.date || from}/></label>
+      <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Fund</th><th>Previous stock issued · Afl</th><th>Allocated cash · Afl</th><th>Transferred · Afl</th><th>From allocated cash · Afl</th></tr></thead>
+      <tbody>{stockFunds.map(k=><tr key={k}><th>{fundName[k]}</th><td><AmountInput name={k+'-physical'} label={'Stock issued for '+fundName[k]} value={opening?.buckets[k].physicalCents}/></td>
+        <td><AmountInput name={k+'-cash'} label={'Cash for '+fundName[k]} value={opening?.buckets[k].cashCents}/></td>
+        <td><AmountInput name={k+'-transferred'} label={'Transferred to '+fundName[k]} value={opening?.buckets[k].transferredCents}/></td><td><input name={k+'-source'} aria-label={'From payments for '+fundName[k]} inputMode="decimal"
+          defaultValue={opening?.buckets[k].transferredFromCashCents!=null?decimalCents(opening.buckets[k].transferredFromCashCents):''} placeholder="Pending"/></td></tr>)}</tbody></table></div>
+      <h3>Balances by item</h3>
+      <p className={styles.hint}>Specify the inventory item for each opening stock and cash amount so the fund can be reconciled. For items already delivered, include the invoice, invoice line and delivery transaction from before the opening date.</p>
       {positions.map(p=><div key={p.key} className={styles.fields}>
-        <label>Fondo<select defaultValue={p.bucket} name={p.key+'-bucket'}>{stockFunds.map(k=><option key={k} value={k}>{fundName[k]}</option>)}</select></label>
-        <label>Registro<select defaultValue={p.itemKind} name={p.key+'-kind'}><option value="product">Catálogo de venta</option><option value="material">Material interno</option></select></label>
-        <label>ID de inventario<input required name={p.key+'-id'} defaultValue={p.itemId}/></label>
-        <label>Salidas · Afl<AmountInput name={p.key+'-physical'} label="Salidas del artículo" value={p.physicalCents}/></label>
-        <label>Cash · Afl<AmountInput name={p.key+'-cash'} label="Cash del artículo" value={p.cashCents}/></label>
-        <label>Factura de la entrega inicial<input name={p.key+'-invoice'} defaultValue={p.invoiceId}/></label>
-        <label>Línea facturada<input name={p.key+'-line'} defaultValue={p.lineId}/></label>
-        <label>Movimiento de entrega<input name={p.key+'-delivery'} defaultValue={p.deliveryId}/></label>
-        <button type="button" onClick={()=>setPositions(prev=>prev.filter(x=>x.key!==p.key))}>Quitar</button>
+        <label>Fund<select defaultValue={p.bucket} name={p.key+'-bucket'}>{stockFunds.map(k=><option key={k} value={k}>{fundName[k]}</option>)}</select></label>
+        <label>Source<select defaultValue={p.itemKind} name={p.key+'-kind'}><option value="product">Sales catalog</option><option value="material">Internal material</option></select></label>
+        <label>Inventory ID<input required name={p.key+'-id'} defaultValue={p.itemId}/></label>
+        <label>Stock issued · Afl<AmountInput name={p.key+'-physical'} label="Stock issued for item" value={p.physicalCents}/></label>
+        <label>Cash · Afl<AmountInput name={p.key+'-cash'} label="Cash for item" value={p.cashCents}/></label>
+        <label>Invoice for initial delivery<input name={p.key+'-invoice'} defaultValue={p.invoiceId}/></label>
+        <label>Invoice line<input name={p.key+'-line'} defaultValue={p.lineId}/></label>
+        <label>Delivery transaction<input name={p.key+'-delivery'} defaultValue={p.deliveryId}/></label>
+        <button type="button" onClick={()=>setPositions(prev=>prev.filter(x=>x.key!==p.key))}>Remove</button>
       </div>)}
-      <button type="button" onClick={()=>setPositions(prev=>[...prev,{key:crypto.randomUUID(),bucket:'equipment',itemKind:'product',itemId:'',physicalCents:0,cashCents:0}])}>Añadir artículo inicial</button>
-      <label>Motivo y respaldo de los saldos<input name="reason" required maxLength={500}/></label>
+      <button type="button" onClick={()=>setPositions(prev=>[...prev,{key:crypto.randomUUID(),bucket:'equipment',itemKind:'product',itemId:'',physicalCents:0,cashCents:0}])}>Add Opening Item</button>
+      <label>Reason and supporting details for balances<input name="reason" required maxLength={500}/></label>
       {error && <p role="alert" className={styles.error}>{error}</p>}
-      <button className={styles.primary}>Guardar apertura</button>
+      <button className={styles.primary}>Save Opening Balances</button>
     </fieldset></form>
   </details>;
 }
@@ -84,24 +84,24 @@ export function TransferForm({transfer,to,opening,locked,save,cancel}:{transfer:
     }
     try {
       const value=amount(data,'amount');
-      if (!value) throw Error('El importe debe ser mayor que cero.');
+      if (!value) throw Error('The amount must be greater than zero.');
       setError('');
       save('save_replenishment_transfer',{...payload,bankDate:readText(data,'bankDate'),coverageDate:readText(data,'coverageDate'),amountCents:value,fromCashCents:readText(data,'source')?amount(data,'source'):null});
     } catch(e) {setError((e as Error).message);}
   }
-  return <section className={styles.panel}><h2>{transfer?'Corregir transferencia':'Registrar transferencia efectuada'}</h2>
-    <p className={styles.hint}>Copia la referencia del banco. El cierre indica a qué período corresponde el apartado, aunque el banco lo procese el lunes siguiente. Indica cuánto salió de cobros asignados. El resto corresponde a un adelanto de operaciones.</p>
+  return <section className={styles.panel}><h2>{transfer?'Correct Transfer':'Record Completed Transfer'}</h2>
+    <p className={styles.hint}>Copy the bank reference. Select the closing date for the period covered, even if the bank processes the transfer the following Monday. Enter the amount funded by allocated payments. The rest is an advance from Operations.</p>
     <form onSubmit={submit}><fieldset disabled={locked}><div className={styles.fields}>
-      <label>Fondo<select name="bucket" defaultValue={transfer?.bucket || 'equipment'} disabled={!!transfer}>{stockFunds.map(k=><option key={k} value={k}>{fundName[k]}</option>)}</select></label>
-      <label>Fecha bancaria<input type="date" name="bankDate" required min={opening.date} max={today} defaultValue={transfer?.bankDate || today}/></label>
-      <label>Cierre que cubre<input type="date" name="coverageDate" required min={opening.date} max={today} defaultValue={transfer?.coverageDate || (to<today?to:today)}/></label>
-      <label>Importe · Afl<input name="amount" required inputMode="decimal" defaultValue={transfer?decimalCents(transfer.amountCents):''}/></label>
-      <label>De ese importe, desde cobros · Afl<input name="source" inputMode="decimal" defaultValue={transfer?.fromCashCents!=null?decimalCents(transfer.fromCashCents):''} placeholder="Pendiente"/></label>
-      <label>Referencia bancaria<input name="reference" required maxLength={140} readOnly={!!transfer} defaultValue={transfer?.reference}/></label>
-      <label>{transfer?'Motivo de la corrección':'Concepto o respaldo'}<input name="reason" required maxLength={500}/></label>
+      <label>Fund<select name="bucket" defaultValue={transfer?.bucket || 'equipment'} disabled={!!transfer}>{stockFunds.map(k=><option key={k} value={k}>{fundName[k]}</option>)}</select></label>
+      <label>Bank date<input type="date" name="bankDate" required min={opening.date} max={today} defaultValue={transfer?.bankDate || today}/></label>
+      <label>Closing date covered<input type="date" name="coverageDate" required min={opening.date} max={today} defaultValue={transfer?.coverageDate || (to<today?to:today)}/></label>
+      <label>Amount · Afl<input name="amount" required inputMode="decimal" defaultValue={transfer?decimalCents(transfer.amountCents):''}/></label>
+      <label>From payments · Afl<input name="source" inputMode="decimal" defaultValue={transfer?.fromCashCents!=null?decimalCents(transfer.fromCashCents):''} placeholder="Pending"/></label>
+      <label>Bank reference<input name="reference" required maxLength={140} readOnly={!!transfer} defaultValue={transfer?.reference}/></label>
+      <label>{transfer?'Reason for correction':'Description or supporting details'}<input name="reason" required maxLength={500}/></label>
     </div>{error&&<p role="alert" className={styles.error}>{error}</p>}
-    <div className={styles.actions}><button className={styles.primary}>{transfer?'Guardar corrección':'Registrar transferencia'}</button>
-    {transfer&&<><button className={styles.danger} type="submit" value="void">Anular con este motivo</button><button type="button" onClick={cancel}>Cancelar</button></>}</div>
+    <div className={styles.actions}><button className={styles.primary}>{transfer?'Save Correction':'Record Transfer'}</button>
+    {transfer&&<><button className={styles.danger} type="submit" value="void">Void with This Reason</button><button type="button" onClick={cancel}>Cancel</button></>}</div>
     </fieldset></form>
   </section>;
 }
