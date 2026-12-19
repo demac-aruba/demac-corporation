@@ -801,13 +801,12 @@
    schedulingMode?: SchedulingMode;
 --- a/firestore.rules
 +++ b/firestore.rules
-@@ -290,7 +290,8 @@
- 
+@@ -414,6 +414,7 @@
      match /businessSettings/{settingId} {
        allow read: if activeStaff();
--      allow create, update: if operationsRole();
+       // The BTU pricing matrix also sets sales prices on invoices and appointments.
+-      allow create, update: if operationsRole()
 +      // APPOINTMENT_SETTINGS_V11: only administrators manage customer-facing appointment presets.
-+      allow create, update: if settingId == 'appointment-work-presets' ? adminRole() : operationsRole();
-       allow delete: if adminOrSupervisor();
-     }
- 
++      allow create, update: if (settingId == 'appointment-work-presets' ? adminRole() : operationsRole())
+         && (settingId != 'company-service-pricing-rules' || adminRole());
+       allow delete: if adminOrSupervisor()
