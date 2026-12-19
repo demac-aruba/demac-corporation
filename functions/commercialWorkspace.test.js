@@ -10,7 +10,7 @@ const base = 'commercialWorkspaces/DEMAC';
 const sale = {
   customerId: 'walkin',
   date: '2026-12-07',
-  lines: [{ catalogItemId: 'service', quantity: 1, accountId: 'labor-split' }],
+  lines: [{ catalogItemId: 'service', quantity: 1 }],
 };
 const expenseInput = {
   date: '2026-12-07',
@@ -22,13 +22,14 @@ const expenseInput = {
 };
 const rejectCode = (p, code) => assert.rejects(p, (e) => e.code === code);
 
-function fixture() {
+function fixture(mapped = true) {
   const db = new TransactionalFirestore({
     'users/office': { role: 'office', active: true },
     'users/finance': { role: 'finance', active: true },
     'users/auditor': { role: 'auditor', active: true },
     'users/driver': { role: 'technician', active: true },
     'users/former': { role: 'admin', active: false },
+    ...(mapped ? { [base + '/itemAccounts/service']: {catalogItemId:'service', accountId:'labor-split', version:1} } : {}),
     'clients/walkin': { name: 'Cliente sintético' },
     'services/service': { name: 'Servicio', active: true, itemType: 'Servicio', basePrice: 125 },
   });
@@ -276,7 +277,7 @@ test('supplier evidence claims, correction version and historical expense snapsh
 });
 
 test('default catalog account is validated, changed with CAS and tracked independently from invoices', async () => {
-  const { db, cmd } = fixture();
+  const { db, cmd } = fixture(false);
   const saving = { catalogItemId: 'service', accountId: 'labor-split', expectedVersion: 0 };
   await rejectCode(cmd('save_item_account', saving, 'mapping-deny-001'), 'permission-denied');
   await rejectCode(
@@ -412,4 +413,22 @@ test('appointment invoice displays later receipts by Aruba date without reauthor
   assert.equal(mismatch.document.number, id);
   assert.equal(mismatch.paymentSummary, null);
   assert.ok(mismatch.paymentWarning);
+});
+
+test('Finance classifies preset and catalog IDs independently and rejects stale or ambiguous edits', async () => {
+  const {db,cmd} = fixture();
+  db.write('services/standard_service',{name:'Catalog item',active:true});
+  const first = {presetId:'standard_service', accountId:'labor-split', expectedVersion:0};
+  const save = (fields,id,uid='finance') => cmd('save_item_account',fields,id,uid);
+  for (const uid of ['office','driver','auditor']) await rejectCode(save(first,'denied-preset-entry',uid),'permission-denied');
+  for (const data of [{...first,presetId:'arbitrary'},{...first,catalogItemId:'service'}])
+    await rejectCode(save(data,'ambiguous-account-id'),'invalid-argument');
+  const saved = await save(first,'preset-assign-0001');
+  assert.deepEqual(await save(first,'preset-assign-0001'),saved);
+  await rejectCode(save(first,'preset-assign-0002'),'aborted');
+  await save({catalogItemId:'standard_service', accountId:'residential-split',expectedVersion:0},'same-catalog-id-1');
+  const preset = await cmd('get_item_accounts',{presetIds:['standard_service']});
+  assert.deepEqual(preset.items,[{presetId:'standard_service',accountId:'labor-split',version:1}]);
+  assert.equal(db.read(base+'/itemAccounts/standard_service').accountId,'residential-split');
+  assert.equal(db.read(base+'/presetAccounts/standard_service/revisions/1').item.updatedBy,'finance');
 });

@@ -26,7 +26,8 @@ test('separate credit and refund periods, permission denials, retries and compet
   await run('save_allocation_policy', { catalogItemId:'ac', expectedVersion:0, reason:'Demo',
     unitEquipmentCostCents:60000, unitMaterialsCostCents:0, unitConsumablesCostCents:0,
     profitBps:2000, marketingBps:500, operationsBps:800 });
-  const input = { customerId:'demo', date, lines:[{ catalogItemId:'ac', quantity:1, accountId:'residential-split' }] };
+  await run('save_item_account', { catalogItemId: 'ac', accountId: 'residential-split', expectedVersion: 0 });
+  const input = { customerId:'demo', date, lines:[{ catalogItemId:'ac', quantity:1 }] };
   const { quote } = await run('quote_document', input);
   const { document: estimate } = await run('create_estimate', { ...input, quoteToken: quote.quoteToken });
   const estimateId = estimate.id;

@@ -541,3 +541,17 @@ test('concurrent corrections cannot double apply delta; same exact concurrent re
   const results = await Promise.all([call('correct_appointment_payment', same), call('correct_appointment_payment', same)]);
   assert.equal(results.filter(r => r.replayed).length, 1); assert.equal(db.read('appointments/apt').jobCharges.receivedCents, 10000); assert.equal(db.read('appointments/apt').jobCharges.paymentCount, 1);
 });
+
+test('a commercial transfer cannot be recorded again on a booking, and a matched booking receipt is protected', async () => {
+  const {db, call} = fixture({'payments/direct':{status:'recorded',source:'demac-commercial',
+    customerId:'customer',method:'transfer',reference:'Bank  123',invoiceId:'billing'}});
+  const payment = cash('30',{method:'transfer',reference:' BANK 123 '});
+  await rejectsCode(call('record_appointment_payment',{payment}),'payment_duplicate');
+  await rejectsCode(db.runTransaction(transaction => prepareInitialCharges({db,transaction,input:{lines:[priced()],payment},
+    actor:office,appointmentId:'apt',appointment:db.read('appointments/apt'),now:NOW})),'payment_duplicate');
+  const {paymentId}=await call('record_appointment_payment',{payment:cash('30')});
+  await rejectsCode(call('correct_appointment_payment',{paymentId,payment,reason:'New details'}),'payment_duplicate');
+  db.write('payment_allocations/linked',{paymentId});
+  await rejectsCode(call('void_appointment_payment',{paymentId,reason:'Already matched'}),'payment_reconciled');
+  assert.equal(db.read('payments/'+paymentId).status,'recorded');
+});

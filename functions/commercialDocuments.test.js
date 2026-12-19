@@ -8,12 +8,15 @@ const { defaultAccounts } = require('./commercialAccounting');
 const root = 'commercialWorkspaces/DEMAC';
 const customerId = 'customer-a';
 const basic = { customerId, propertyId: 'site', date: '2026-12-07', dueDate: '2026-12-31', terms: 'Instalación incluida',
-  lines: [{ catalogItemId: 'split', quantity: 1, accountId: 'residential-split' }, { catalogItemId: 'install', quantity: '1.5', accountId: 'labor-installation' }] };
+  lines: [{ catalogItemId: 'split', quantity: 1 }, { catalogItemId: 'install', quantity: '1.5' }] };
 
 function workspace() {
   const records = new Map(Object.entries({
     'clients/customer-a': { name: 'Cliente de ensayo' },
     'properties/site': { clientId: customerId, address: 'Ubicación de ensayo' },
+    [root + '/itemAccounts/split']: { catalogItemId: 'split', accountId: 'residential-split', version: 1 },
+    [root + '/itemAccounts/install']: { catalogItemId: 'install', accountId: 'labor-installation', version: 1 },
+    [root + '/presetAccounts/standard_service']: { presetId: 'standard_service', accountId: 'labor-split', version: 1 },
     'services/split': { name: 'Split unit', itemType: 'Producto', basePrice: 1000, active: true },
     'services/install': { name: 'Instalación', itemType: 'Servicio', active: true, bookingCode: '12k_standard_installation', basePrice: 999 },
     'businessSettings/company-service-pricing-rules': { version: 5, standardInstallationAdinaDemac: [{ btu: 12000, price: 225 }] },
@@ -185,7 +188,7 @@ function appointmentFixture() {
     { id: 'original-preset', catalogItemId: '', kind: 'service', presetId: 'standard_service', label: 'Servicio estándar', quantity: 1, unitCents: 12500, totalCents: 12500 },
   ], totalCents: 26000, receipts: [{ id: 'old-receipt', amountCents: 5000, date: basic.date, method: 'cash', reference: '' }], receivedCents: 5000 };
   const data = { appointmentId: 'appointment-1', expectedChargeVersion: 5, date: basic.date, lineAccounts: [
-    { lineId: 'actual-labor', accountId: 'labor-repair' }, { lineId: 'original-preset', accountId: 'labor-split' },
+    { lineId: 'actual-labor', accountId: 'labor-installation' }, { lineId: 'original-preset', accountId: 'labor-split' },
   ] };
   return { closure, data, options: { readAppointmentForInvoice: async () => closure } };
 }
@@ -193,7 +196,17 @@ function appointmentFixture() {
 test('appointment invoicing snapshots its historical lines and receipts once without applying or creating new payments', async () => {
   const { run, records } = workspace();
   const { closure, data, options } = appointmentFixture();
-  const { document } = await run('create_appointment_invoice', data, options);
+  const forged = structuredClone(data);
+  forged.lineAccounts[0].accountId = 'residential-split';
+  await rejects(run('create_appointment_invoice', forged, options), 'item_account_conflict');
+  delete data.lineAccounts;
+  records.delete(root + '/presetAccounts/standard_service');
+  await rejects(run('create_appointment_invoice', data, options), 'item_account_required');
+  assert.equal(records.has(root + '/counters/INV-2026'), false);
+  records.set(root + '/presetAccounts/standard_service', { presetId: 'standard_service', accountId: 'labor-split', version: 1 });
+  const { document } = await run('create_appointment_invoice', {...data, terms:'Net 7'}, options);
+  assert.equal(document.dueDate, '2026-12-14');
+  assert.deepEqual(document.lines.map(row => row.account.code), ['4160','4110']);
   assert.equal(document.totalCents, 26000);
   assert.equal(document.receivedCentsAtIssue, 5000);
   assert.deepEqual(document.receiptsAtIssue, closure.receipts);
@@ -398,4 +411,116 @@ test('physical returns are optional, bound to the delivery, quantity checked, co
   records.get(root + '/stockReplenishmentEvents/' + secondId).quantity = 1;
   const last = await issue({ ...next, lines: [secondLine] });
   assert.deepEqual(last.document.adjustments.map(item => item.lines[0].returnedQuantity), [1, 1]);
+});
+
+test('service vs equipment use explicit income assignments without an operator selection or override', async () => {
+  const { records, run, create } = workspace();
+  records.set('services/service', { name: '12K BTU Split Unit Standard Service', itemType: 'Servicio', basePrice: 125 });
+  const path = root + '/itemAccounts/service';
+  const data = { ...basic, lines: [{ catalogItemId: 'service', quantity: 1 }, basic.lines[0]] };
+  const override = { ...data, lines: [{ ...data.lines[0], accountId: 'residential-split' }, basic.lines[0]] };
+  await assert.rejects(run('quote_document', override), e =>
+    e.code === 'item_account_required' && e.message.includes('12K BTU Split Unit Standard Service'));
+  for (const row of [
+    { catalogItemId: 'split', accountId: 'labor-split', version: 1 },
+    { catalogItemId: 'service', accountId: 'labor-split', version: 0 },
+    ...['fuel', 'inventory-materials', 'labor', 'absent'].map(accountId => ({ catalogItemId: 'service', accountId, version: 1 })),
+  ]) {
+    records.set(path, row);
+    await rejects(run('quote_document', data), 'item_account_required');
+  }
+  records.set(path, { catalogItemId: 'service', accountId: 'labor-split', version: 4 });
+  const { quote } = await run('quote_document', data);
+  assert.deepEqual(quote.lines.map(line => line.account.code), ['4110', '4211']);
+  await rejects(run('quote_document', override), 'item_account_conflict');
+  for (const action of ['create_invoice', 'create_estimate']) {
+    await rejects(run(action, { ...override, quoteToken: quote.quoteToken }), 'item_account_conflict');
+  }
+  records.get(path).version++;
+  await rejects(run('create_invoice', { ...data, quoteToken: quote.quoteToken }), 'quote_changed');
+  assert.ok(![...records.keys()].some(k => k.includes('/counters/')));
+  const invoice = await create('create_invoice', data);
+  records.get(path).accountId = 'labor-commercial';
+  records.get(path).version++;
+  assert.equal((await create('create_estimate', data)).lines[0].account.code, '4120');
+  assert.equal(records.get(root + '/documents/' + invoice.id).lines[0].account.code, '4110');
+});
+
+test('conversion checks the current customer and property while preserving the approved billing name and agreement', async () => {
+  const { records, run, create } = workspace();
+  const customer = records.get('clients/customer-a');
+  Object.assign(customer, { billingName:'Billing entity', legalName:'Legal entity', company:'Company', name:'Receptionist' });
+  const est = await create();
+  assert.equal(est.customerName, 'Billing entity');
+  await run('approve_estimate', { estimateId: est.id, expectedVersion: 1, approvalReference: 'Accepted' });
+  const convert = () => run('convert_estimate', { estimateId: est.id, expectedVersion: 2, date: basic.date });
+  customer.active = false;
+  await rejects(convert(), 'invalid_customer');
+  customer.active = true;
+  records.get('properties/site').clientId = 'other';
+  await rejects(convert(), 'invalid_property');
+  assert.equal(records.get(root + '/documents/' + est.id).status, 'approved');
+  assert.equal(records.has(root + '/counters/INV-2026'), false);
+  records.get('properties/site').clientId = customerId;
+  customer.billingName = ' ';
+  assert.equal((await run('quote_document', basic)).quote.customerName, 'Legal entity');
+  customer.legalName = '';
+  assert.equal((await run('quote_document', basic)).quote.customerName, 'Company');
+  const { document } = await convert();
+  assert.equal(document.customerName, est.customerName);
+  assert.deepEqual(document.lines, est.lines);
+});
+
+test('a damaged approved account snapshot is not treated as a manually classified legacy estimate', async () => {
+  const { records, run, create } = workspace();
+  const est = await create();
+  await run('approve_estimate', { estimateId: est.id, expectedVersion: 1, approvalReference: 'Accepted' });
+  const approved = records.get(root + '/documents/' + est.id);
+  const line = approved.lines[0];
+  for (const bad of [{ incomeMappingVersion: 0 }, { incomeMappingVersion: null }, { accountId: 'labor-split' }, { account: null }]) {
+    approved.lines[0] = { ...line, ...bad };
+    await rejects(run('convert_estimate', { estimateId: est.id, expectedVersion: 2, date: basic.date }), 'invalid_lines');
+    assert.equal(approved.status, 'approved');
+    assert.equal(records.has(root + '/counters/INV-2026'), false);
+  }
+});
+
+test('legacy accepted estimates need a Finance mapping before conversion without changing the original or repricing', async () => {
+  const { records, run, create } = workspace();
+  const est = await create();
+  await run('approve_estimate', { estimateId: est.id, expectedVersion: 1, approvalReference: 'Accepted' });
+  const legacy = records.get(root + '/documents/' + est.id);
+  delete legacy.lines[0].incomeMappingVersion;
+  const mapping = root + '/itemAccounts/split';
+  records.delete(mapping);
+  const convert = () => run('convert_estimate', { estimateId: est.id, expectedVersion: 2, date: basic.date });
+  await rejects(convert(), 'item_account_required');
+  records.set(mapping, { catalogItemId: 'split', accountId: 'residential-other', version: 5 });
+  records.get('services/split').basePrice = 2900;
+  const { document } = await convert();
+  assert.equal(document.lines[0].account.code, '4219');
+  assert.equal(document.lines[0].incomeMappingVersion, 5);
+  assert.equal(document.totalCents, est.totalCents);
+  assert.equal(records.get(root + '/documents/' + est.id).lines[0].account.code, '4211');
+});
+
+test('calendar-day terms set invoice due dates, keep manual overrides and never set an estimate expiration', async () => {
+  const { invoiceDueDate } = require('./commercialTerms');
+  assert.equal(invoiceDueDate('2028-02-28',' NET 1 day '), '2028-02-29');
+  assert.equal(invoiceDueDate('2026-12-31','Net30'), '2027-01-30');
+  assert.equal(invoiceDueDate('2026-12-31','Due on receipt'), '2026-12-31');
+  assert.equal(invoiceDueDate('2026-02-29','Net 30'), '');
+  for (const terms of ['Net 30 or later','2% 10 Net 30', 'Net -1','Net 1.5','Net 3000', undefined]) {
+    assert.equal(invoiceDueDate('2026-12-01',terms), '');
+  }
+  const { run, create } = workspace();
+  const sale = {...basic, terms:'Net 30 days', dueDate:''};
+  assert.equal((await create('create_invoice',sale)).dueDate, '2027-01-06');
+  assert.equal((await create('create_invoice',{...sale,dueDate:'2026-12-09'})).dueDate, '2026-12-09');
+  const est = await create('create_estimate',sale);
+  assert.equal(est.dueDate, '');
+  await run('approve_estimate',{estimateId:est.id,expectedVersion:1,approvalReference:'Approved'});
+  const { document } = await run('convert_estimate', {estimateId:est.id,expectedVersion:2,date:'2026-12-15',terms:'Due on receipt'},
+    {now:'2026-12-15T18:00:00Z'});
+  assert.equal(document.dueDate,'2027-01-14');
 });

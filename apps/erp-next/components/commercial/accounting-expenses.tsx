@@ -10,7 +10,8 @@ import { commercialRequest } from '@/lib/commercial-workspace';
 import { Account, Expense, accountTypes, decimalCents, money, parseAmount } from './accounting-model';
 import { SupplierBillEditor } from './supplier-bill-editor';
 import { receivedUnits, pendingUnits } from './supplier-bill-model';
-import { StockReceiptForm, SupplierStockReceiptForm } from './accounting-stock-receipt';
+import { OrderFields, orderCommand, stockDraft, StockReceiptForm, StockReviewForm, SupplierStockReceiptForm,
+  useOrderDirectory, type StockDraft } from './accounting-stock-receipt';
 import { AccountingShell, errorText, useAccountList, useAccountingMutation } from './accounting-shell';
 import styles from './accounting.module.css';
 
@@ -21,6 +22,7 @@ type DraftLine = {
   description: string;
   amount: string;
   previous?: Expense['lines'][number]['account'];
+  order?: StockDraft;
 };
 type Draft = {
   id?: string;
@@ -62,6 +64,7 @@ function ExpenseEditor({
             description: line.description,
             amount: decimalCents(line.amountCents),
             previous: line.account,
+            order: line.account.type === 'inventory_asset' ? stockDraft(line) : undefined,
           })),
         }
       : {
@@ -78,6 +81,8 @@ function ExpenseEditor({
     .filter((a) => a.active && a.type !== 'income' && !branchIds.has(a.id))
     .sort((a, b) => a.code.localeCompare(b.code));
   const [error, setError] = useState('');
+  const hasInventory = draft.lines.some(line => !!line.order);
+  const directory = useOrderDirectory(hasInventory);
   const patch = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const lineChange = (key: string, change: Partial<DraftLine>) =>
     setDraft((d) => ({
@@ -97,16 +102,16 @@ function ExpenseEditor({
       setError('The total exceeds the limit.');
       return;
     }
-    save({
-      ...draft,
-      currency: 'AWG',
-      lines: lines.map((line) => ({
+    try {
+      const entries = lines.map((line) => ({
         ...(line.lineId ? { lineId: line.lineId } : {}),
         accountId: line.accountId,
         description: line.description.trim(),
         amountCents: line.amountCents,
-      })),
-    });
+        ...(line.order && { stockOrder: orderCommand(directory.values, line.order) }),
+      }));
+      save({ ...draft, currency:'AWG', lines: entries });
+    } catch (e) { setError(errorText(e)); }
   };
   const totals = draft.lines.reduce(
     (out, line) => {
@@ -154,13 +159,19 @@ function ExpenseEditor({
           </label>
         </div>
         {draft.lines.map((line, index) => (
-          <div className={styles.line} key={line.key}>
+          <div key={line.key}>
+          <div className={styles.line}>
             <label>
               Account · Line {index + 1}
               <select
                 required
                 value={line.accountId}
-                onChange={(e) => lineChange(line.key, { accountId: e.target.value })}
+                onChange={(e) => {
+                  const accountId = e.target.value;
+                  const inventory = (eligible.find(a => a.id === accountId) ||
+                    (line.previous?.id === accountId ? line.previous : undefined))?.type === 'inventory_asset';
+                  lineChange(line.key, { accountId, order: inventory ? stockDraft() : undefined });
+                }}
               >
                 <option value="">Select an account</option>
                 {line.previous && !eligible.some((a) => a.id === line.previous?.id) && (
@@ -182,7 +193,7 @@ function ExpenseEditor({
               </select>
             </label>
             <label>
-              Description
+              {line.order ? 'Purchase Memo' : 'Description'}
               <input
                 maxLength={300}
                 required
@@ -207,6 +218,9 @@ function ExpenseEditor({
             >
               Remove
             </button>
+          </div>
+          {line.order && <OrderFields draft={line.order} directory={directory}
+            update={order => lineChange(line.key, {order})} />}
           </div>
         ))}
         <div>
@@ -245,9 +259,9 @@ function ExpenseEditor({
             </div>
           </dl>
         )}
-        {totals.inventory > 0 && (
+        {hasInventory && (
           <p className={styles.hint}>
-            Add one line for each item you expect to receive. You can confirm quantities and locations from this entry later.
+            Each inventory line is received in full at its recorded destination. Use Supplier Bills for partial deliveries, packaging, rolls or landed costs.
           </p>
         )}
         {error && (
@@ -259,7 +273,7 @@ function ExpenseEditor({
           <button type="button" onClick={cancel}>
             Cancel
           </button>
-          <button className={styles.primary}>
+          <button className={styles.primary} disabled={hasInventory && !directory.values}>
             {source ? 'Save Correction' : 'Record Entry'}
           </button>
         </div>
@@ -291,6 +305,8 @@ function Expenses({
   const [editing, setEditing] = useState<Expense | 'new' | null>(null);
   const [voiding, setVoiding] = useState<Expense | null>(null);
   const [reason, setReason] = useState('');
+  const [catalogReviewed, setCatalogReviewed] = useState(false);
+  const [matching, setMatching] = useState<{ expense: Expense; line: Expense['lines'][number] } | null>(null);
   const [receiving, setReceiving] = useState<{ expense: Expense; line: Expense['lines'][number] } | null>(
     null,
   );
@@ -306,6 +322,7 @@ function Expenses({
     }
     setEditing(null);
     setVoiding(null);
+    setMatching(null);
     setReceiving(null);
     setRevision((r) => r + 1);
   });
@@ -357,7 +374,7 @@ function Expenses({
   // A just-registered bill may fall beyond the current page, which is ordered by ID.
   const visibleRows = lastRegistered && !rows.some(row => row.id === lastRegistered.id)
     ? [lastRegistered, ...rows] : rows;
-  const formOpen = !!editing || !!voiding || !!receiving || supplierEditor;
+  const formOpen = !!editing || !!voiding || !!receiving || !!matching || supplierEditor;
   const ReceiptForm = receiving?.line.purchase ? SupplierStockReceiptForm : StockReceiptForm;
   function selectView(supplier: boolean) {
     const url = new URL(window.location.href);
@@ -404,6 +421,9 @@ function Expenses({
           submit={(data) => mutation.save('receive_expense_stock', data)}
         />
       )}
+      {matching && canCorrect && <StockReviewForm
+        expense={matching.expense} line={matching.line} disabled={mutation.locked}
+        submit={data => mutation.save('save_expense', data)} cancel={() => setMatching(null)} />}
       {voiding && (
         <form
           className={styles.panel}
@@ -413,6 +433,7 @@ function Expenses({
               id: voiding.id,
               expectedVersion: voiding.version,
               reason: reason.trim(),
+              ...(voiding.type === 'supplier_bill' && {catalogReviewed}),
             });
           }}
         >
@@ -420,8 +441,17 @@ function Expenses({
           <p>
             {voiding.supplier} · {money(voiding.totalCents)}
           </p>
-          {voiding.type === 'supplier_bill' && <p>Voiding this bill cancels the pending receipt. You can review approved prices and rules in the catalog.</p>}
           <fieldset disabled={mutation.locked}>
+            {voiding.type === 'supplier_bill' && <>
+              <p>Voiding cancels the pending receipt. Existing items, prices and allocation rules stay in the catalog, including changes from this bill.</p>
+              <ul>{voiding.lines.map(line => <li key={line.lineId}>{line.purchase?.sku || line.purchase?.itemId} · {line.description}</li>)}</ul>
+              <a href="/catalog/" target="_blank" rel="noopener noreferrer">Review Services &amp; Products</a>
+              <label style={{ display:'flex', alignItems:'center', gap:8 }}>
+                <input style={{ width:'auto' }} type="checkbox" required checked={catalogReviewed}
+                  onChange={event => setCatalogReviewed(event.target.checked)} />
+                I reviewed these items and confirm the current catalog settings should be retained.
+              </label>
+            </>}
             <label>
               Reason for Voiding
               <input required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -430,7 +460,7 @@ function Expenses({
               <button type="button" onClick={() => setVoiding(null)}>
                 Cancel
               </button>
-              <button className={styles.danger}>Confirm Void</button>
+              <button className={styles.danger} disabled={voiding.type === 'supplier_bill' && !catalogReviewed}>Confirm Void</button>
             </div>
           </fieldset>
         </form>
@@ -531,7 +561,9 @@ function Expenses({
                       <td>
                         {line.account.code} · {line.account.name}
                       </td>
-                      <td>{line.description}{line.purchase && <small>
+                      <td>{line.stockOrder && <strong>{line.stockOrder.sku || line.stockOrder.itemId} · {line.stockOrder.itemName}</strong>}
+                        {line.stockOrder ? <small>{line.description} · {line.stockOrder.quantity} {line.stockOrder.unit} · {line.stockOrder.locationId}</small> : line.description}
+                        {line.purchase && <small>
                         {line.purchase.rollLength
                           ? line.purchase.rollCount + ' × ' + line.purchase.rollLength + ' m = ' + line.purchase.quantity + ' m'
                           : line.purchase.packSize
@@ -561,16 +593,16 @@ function Expenses({
                                   {receipt.quantity} · {receipt.locationId}
                                 </span>
                               );
-                            return canManageStock ? (
-                              <button
-                                disabled={formOpen || mutation.locked}
-                                onClick={() => setReceiving({ expense: row, line })}
-                              >
-                                Receive into Stock
-                              </button>
-                            ) : (
-                              'Awaiting Receipt'
-                            );
+                            return <div className={styles.actions}>
+                              {!line.stockOrder ? <span>Finance review required</span>
+                                : canManageStock ? <button disabled={formOpen || mutation.locked}
+                                  onClick={() => setReceiving({ expense:row, line })}>Receive into Stock</button>
+                                : <span>Awaiting Receipt</span>}
+                              {canCorrect && row.type !== 'supplier_bill' && <button disabled={formOpen || mutation.locked}
+                                onClick={() => setMatching({ expense:row, line })}>
+                                {line.stockOrder ? 'Review Item' : 'Match Item'}
+                              </button>}
+                            </div>;
                           })()}
                       </td>
                     </tr>
@@ -600,6 +632,7 @@ function Expenses({
                   disabled={formOpen || mutation.locked}
                   onClick={() => {
                     setVoiding(row);
+                    setCatalogReviewed(false);
                     setReason('');
                   }}
                 >

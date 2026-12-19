@@ -37,7 +37,8 @@ test('discounted estimate, two advances, single conversion and settlement reconc
     unitEquipmentCostCents:60000, unitMaterialsCostCents:0, unitConsumablesCostCents:0,
     profitBps:2000, marketingBps:500, operationsBps:800 };
   await call('save_allocation_policy', policy, 'finance');
-  const line = { catalogItemId:'ac', quantity:1, accountId:'residential-split', discountCents:10000 };
+  await call('save_item_account', { catalogItemId: 'ac', accountId: 'residential-split', expectedVersion: 0 }, 'finance');
+  const line = { catalogItemId:'ac', quantity:1, discountCents:10000 };
   const input = { customerId:'customer', date, lines:[line] };
   await assert.rejects(call('quote_document', input), { code:'permission-denied' });
   const { quote } = await call('quote_document', input, 'finance');

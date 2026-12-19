@@ -102,6 +102,9 @@ function practiceSeed(day) {
     };
   }
 
+  for (const [presetId, accountId] of [['standard_service', 'labor-split'], ['deep_cleaning', 'labor-split'], ['standard_installation', 'labor-installation']]) {
+    rows[root + 'presetAccounts/' + presetId] = { presetId, accountId, version: 1, updatedAt: at, updatedBy: actor };
+  }
   item('service', 'Instalación', 250, 'labor-installation');
   item('split', 'Split 12.000 BTU', 1000, 'residential-split', {
     use: 'equipment', unit: 'unidad', costCents: 50000, balances: { 'WH-MAIN': balance(5) },

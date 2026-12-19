@@ -8,10 +8,12 @@ const { captureOnIssue, validateDiscounts, captureDiscountApproval } = require('
 const { arubaDate } = require('./commercialSalesTax');
 const { adjustmentBalance, planInvoiceAdjustment, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { isPieceUnit } = require('./inventoryUnits');
+const { invoiceDueDate, billingName } = require('./commercialTerms');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 const MAX_LINE_CENTS = 100_000_000;
 const NATIVE_SERVICE_PRESETS = new Set(['standard_service', 'deep_cleaning', 'standard_installation']);
+const isServicePreset = id => NATIVE_SERVICE_PRESETS.has(id);
 const documentPath = id => ROOT + '/documents/' + id;
 
 function fail(code, message, status = 400) {
@@ -61,7 +63,7 @@ async function partySnapshot(read, customer, property) {
   if (propertyId && (!site || site.active === false || site.clientId !== customerId)) {
     fail('invalid_property', 'La propiedad no está activa para ese cliente.');
   }
-  const customerName = text(client.name || client.legalName || client.company || client.displayName || client.companyName, 400);
+  const customerName = text(billingName(client), 400);
   if (!customerName) fail('invalid_customer', 'El cliente requiere un nombre de facturación.');
   return { customerId, customerName, propertyId, propertyName: text(site?.name || site?.address || '', 600) };
 }
@@ -88,6 +90,36 @@ function lineMoney(unitCents, quantityMillis) {
   return Math.round(unitCents * quantityMillis / 1000);
 }
 
+// Resolve each distinct item once, in the sale transaction. Older clients
+// can echo the saved ID but cannot override Finance's assignment.
+function saleAccounts(read, accounts) {
+  const mappings = new Map();
+  return async ({ catalogItemId, presetId, label, supplied }) => {
+    const preset = !catalogItemId;
+    const id = preset ? presetId : catalogItemId;
+    if (preset && !isServicePreset(id)) fail('invalid_closure', 'Review the appointment service.', 409);
+    const path = ROOT + (preset ? '/presetAccounts/' : '/itemAccounts/') + identity(id);
+    if (!mappings.has(path)) mappings.set(path, read(path));
+    const saved = await mappings.get(path);
+    const invalid = () => fail('item_account_required',
+      'Ask Finance to set an active income account for “' + (label || id).slice(0, 120) +
+      '” in Services & Products before continuing.', 409);
+    if (!saved || saved[preset ? 'presetId' : 'catalogItemId'] !== id ||
+        !Number.isSafeInteger(saved.version) || saved.version < 1 || !saved.accountId) invalid();
+    let account;
+    try {
+      account = snapshotAccount(accounts, saved.accountId, 'income');
+    } catch (error) {
+      if (['failed-precondition', 'invalid-argument'].includes(error.code)) invalid();
+      throw error;
+    }
+    if (supplied !== undefined && supplied !== account.id) {
+      fail('item_account_conflict', 'The income account is managed in Services & Products. Refresh and review the sale.', 409);
+    }
+    return { accountId: account.id, account, incomeMappingVersion: saved.version };
+  };
+}
+
 async function catalogLines(read, data, accounts, now) {
   const inputs = data.lines;
   if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 60 || inputs.some(row => !row || typeof row !== 'object')) {
@@ -100,7 +132,8 @@ async function catalogLines(read, data, accounts, now) {
   const [pricingSettings, ...items] = await Promise.all([
     read('businessSettings/company-service-pricing-rules'), ...normal.map(line => read('services/' + line.serviceId)),
   ]);
-  return normal.map((line, index) => {
+  const classify = saleAccounts(read, accounts);
+  return Promise.all(normal.map(async (line, index) => {
     const item = items[index];
     if (!item || item.active === false) fail('invalid_catalog_item', 'Selecciona un artículo activo del catálogo.');
     const kind = catalogKind(item);
@@ -117,15 +150,16 @@ async function catalogLines(read, data, accounts, now) {
     if (!Number.isSafeInteger(discountCents) || discountCents < 0 || discountCents > listCents) {
       fail('invalid_discount', 'El descuento debe estar entre cero y el importe del renglón.');
     }
-    const account = snapshotAccount(accounts, identity(inputs[index].accountId), 'income');
+    const label = text(item.name || item.label, 400) || line.serviceId;
+    const classification = await classify({ catalogItemId: line.serviceId, label, supplied: inputs[index].accountId });
     return {
-      id: line.id, catalogItemId: line.serviceId, sku: text(item.sku, 220), kind, ...(kind === 'product' && item.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), btu, label: text(item.name || item.label, 400) || line.serviceId,
+      id: line.id, catalogItemId: line.serviceId, sku: text(item.sku, 220), kind, ...(kind === 'product' && item.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), btu, label,
       ...(kind === 'product' && item.inventoryUnit ? { inventoryUnit:text(item.inventoryUnit,80) } : {}),
       description: line.description ?? (typeof item.description === 'string' ? item.description.trim().slice(0, 1000) : ''), quantity: line.quantityMillis / 1000,
-      accountId: account.id, account, unitCents, ...(discountCents ? { discountCents } : {}),
+      ...classification, unitCents, ...(discountCents ? { discountCents } : {}),
       totalCents: listCents - discountCents, pricingVersion: price.pricingVersion,
     };
-  });
+  }));
 }
 
 function sumLines(lines) {
@@ -168,7 +202,10 @@ async function nextNumber(read, prefix, date, series) {
   return { number, counter: { path: counterPath, value } };
 }
 
-async function issue({ read, readSeries, type, fields, actorId, now }) {
+async function issue({ read, readSeries, type, fields, actorId, now, sourceEstimate }) {
+  if (type === 'invoice' && !fields.dueDate) {
+    fields = { ...fields, dueDate: invoiceDueDate(fields.date, fields.terms) };
+  }
   const prefix = type === 'invoice' ? 'INV' : 'EST';
   const series = await readSeries?.(prefix);
   const { number, counter } = await nextNumber(read, prefix, fields.date, series);
@@ -183,7 +220,7 @@ async function issue({ read, readSeries, type, fields, actorId, now }) {
     path: ROOT + '/counters/' + prefix,
     value: { ...series, year: fields.date.slice(0, 4), last: counter.value.last },
   });
-  if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now }));
+  if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now, sourceEstimate }));
   return { writes, result: { document } };
 }
 
@@ -237,11 +274,31 @@ async function estimateTransition({ action, data, actorId, now, today, read, rea
   if (estimate.status !== 'approved' || estimate.invoiceId || !estimate.approvalReference) fail('invalid_transition', 'Solo se puede convertir una vez un estimate aprobado.', 409);
   const dates = documentDates(data, today);
   if (dates.date < estimate.date) fail('invalid_date', 'La factura debe tener fecha igual o posterior al estimate.');
-  const { customerId, customerName, propertyId, propertyName, currency, terms, lines, totalCents } = estimate;
+  const { customerId, customerName, propertyId, propertyName, currency, terms, totalCents } = estimate;
+  // Recheck active parties, retaining the agreed names, prices and quantities.
+  await partySnapshot(read, customerId, propertyId);
+  // Earlier proposals allowed manual classification. Only the new invoice
+  // receives Finance's current classification for those unversioned lines.
+  let lines = estimate.lines;
+  if (!Array.isArray(lines) || !lines.length || lines.length > 60) fail('invalid_lines', 'Review the approved estimate.', 409);
+  const legacy = line => line.incomeMappingVersion === undefined;
+  for (const line of lines) {
+    if (!line || typeof line !== 'object' || (!legacy(line) && (
+        !Number.isSafeInteger(line.incomeMappingVersion) || line.incomeMappingVersion < 1 ||
+        line.account?.type !== 'income' || !line.accountId || line.account.id !== line.accountId))) {
+      fail('invalid_lines', 'Review the saved income account on the approved estimate.', 409);
+    }
+  }
+  if (lines.some(legacy)) {
+    const classify = saleAccounts(read, await readAccounts(read));
+    lines = await Promise.all(lines.map(async line => !legacy(line) ? line : {
+      ...line, ...await classify({ catalogItemId: identity(line.catalogItemId), label: text(line.label, 1000) }),
+    }));
+  }
   // One bidirectional link applies all earlier advances. The original receipts keep
   // their business dates, numbers, estimate IDs and methods, including on retries.
   const { receivedCents } = commercialBalance(estimate);
-  const planned = await issue({ read, readSeries, type: 'invoice', actorId, now, fields: {
+  const planned = await issue({ read, readSeries, type: 'invoice', actorId, now, sourceEstimate: estimate, fields: {
     ...dates, customerId, customerName, propertyId, propertyName, currency, terms, lines, totalCents,
     receivedCentsAtIssue: receivedCents,
     sourceEstimateId: estimate.id, sourceEstimateVersion: estimate.version, approvalReference: estimate.approvalReference,
@@ -258,28 +315,34 @@ async function issueAppointment({ data, actorId, now, today, read, readSeries, r
   const [closure, accounts] = await Promise.all([readAppointmentForInvoice(appointmentId, data.expectedChargeVersion), readAccounts(read)]);
   if (closure.appointmentId !== appointmentId || closure.chargeVersion !== data.expectedChargeVersion || !Array.isArray(closure.lines) ||
       !closure.lines.length || closure.lines.length > 60) fail('invalid_closure', 'El cierre de la cita requiere revisión.', 409);
+  const classify = saleAccounts(read, accounts);
   const classifications = data.lineAccounts;
-  if (!Array.isArray(classifications) || classifications.length !== closure.lines.length) fail('invalid_lines', 'Selecciona una cuenta para cada línea del cierre.');
-  const byLine = new Map(classifications.map(row => [identity(row?.lineId), identity(row?.accountId)]));
-  if (byLine.size !== classifications.length) fail('invalid_lines', 'Cada línea del cierre requiere una sola cuenta.');
+  const byLine = new Map();
+  if (classifications !== undefined) {
+    if (!Array.isArray(classifications) || classifications.length !== closure.lines.length)
+      fail('invalid_lines', 'Review the appointment lines.');
+    for (const row of classifications) byLine.set(identity(row?.lineId), identity(row?.accountId));
+    if (byLine.size !== classifications.length) fail('invalid_lines', 'Duplicate appointment line.');
+  }
   const party = await partySnapshot(read, closure.customerId, closure.propertyId);
   const lines = await Promise.all(closure.lines.map(async source => {
     const catalogItemId = source.catalogItemId ? identity(source.catalogItemId) : '';
     const lineId = identity(source.id);
     const item = catalogItemId ? await read('services/' + catalogItemId) : null;
-    const nativeService = !catalogItemId && source.kind === 'service' && NATIVE_SERVICE_PRESETS.has(source.presetId);
-    if ((!item && !nativeService) || !byLine.has(lineId)) fail('invalid_closure', 'La línea de la cita necesita revisión de catálogo y cuenta.', 409);
+    const nativeService = !catalogItemId && source.kind === 'service' && isServicePreset(source.presetId);
+    if ((!item && !nativeService) || (byLine.size && !byLine.has(lineId))) fail('invalid_closure', 'Review the appointment line and its catalog item.', 409);
     const [line] = inputLines([{ id: lineId, quantity: source.quantity }]);
     const kind = nativeService ? 'service' : catalogKind(item);
     if ((kind === 'product' && line.quantityMillis % 1000 && (isPieceUnit(item?.inventoryUnit) ||
         !['material','consumable'].includes(item?.inventoryUse))) || source.totalCents !== lineMoney(source.unitCents, line.quantityMillis)) {
       fail('invalid_closure', 'Las cantidades o importes de la cita requieren revisión.', 409);
     }
-    const account = snapshotAccount(accounts, byLine.get(lineId), 'income');
+    const label = text(source.label || item?.name || source.presetId, 1000);
+    const classification = await classify({ catalogItemId, presetId: source.presetId, label, supplied: byLine.get(lineId) });
     return {
-      id: lineId, catalogItemId, sku: text(item?.sku, 220), kind, ...(kind === 'product' && item?.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), presetId: nativeService ? source.presetId : '', label: text(source.label || item?.name || source.presetId, 1000),
+      id: lineId, catalogItemId, sku: text(item?.sku, 220), kind, ...(kind === 'product' && item?.inventoryUse ? {inventoryUse:item.inventoryUse} : {}), presetId: nativeService ? source.presetId : '', label,
       ...(kind === 'product' && item?.inventoryUnit ? {inventoryUnit:text(item.inventoryUnit,80)} : {}),
-      description: text(source.description, 1000), quantity: line.quantityMillis / 1000, accountId: account.id, account,
+      description: text(source.description, 1000), quantity: line.quantityMillis / 1000, ...classification,
       unitCents: source.unitCents, totalCents: source.totalCents, pricingVersion: source.pricingVersion || 'appointment-closing',
     };
   }));
@@ -355,4 +418,4 @@ async function planCommercialDocument({ action, data, actorId, now, read, readSe
   return issue({ read, readSeries, type: action === 'create_estimate' ? 'estimate' : 'invoice', actorId, now: captured, fields: quote });
 }
 
-module.exports = { planCommercialDocument };
+module.exports = { planCommercialDocument, isServicePreset };

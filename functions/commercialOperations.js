@@ -235,6 +235,51 @@ function stockQuantityKind(record) {
     ? 'product' : 'material';
 }
 
+function stockIdentity(record) {
+  const { catalog, kind } = record;
+  if (catalog.id !== record.itemId || catalog.active === false || record.stock.active === false ||
+      (kind === 'product' && record.stock.productId && record.stock.productId !== record.itemId))
+    conflict('inactive_inventory_item', 'Review the inventory item before continuing.');
+  const unit = kind === 'product' ? catalog.inventoryUnit || 'unit' : catalog.unit;
+  if (typeof unit !== 'string' || !unit.trim() || (catalog.sku != null && typeof catalog.sku !== 'string'))
+    conflict('purchase_identity', 'Check the SKU and inventory unit on this item.');
+  return { sku: catalog.sku || '', unit, use: kind === 'product' ? catalog.inventoryUse || 'equipment' : 'internal' };
+}
+
+// Resolve identities before the expense, supplier reference and revision commit.
+// Mixed expenses keep one full receipt per inventory line. Supplier bills retain
+// their own pricing, packaging, valuation and partial-receipt procedure.
+async function bindExpenseStock({ db, tx, expense, data }) {
+  const { stockRecordAccess } = require('./inventoryAuthority');
+  const { resolveInventorySourceLocation } = require('./inventoryProductStockAuthority');
+  const inventory = stockRecordAccess(db);
+  const records = new Map(), locations = new Map();
+  await Promise.all(expense.lines.map(async (line, index) => {
+    if (data.stockReview && line.lineId !== data.stockReview.lineId) return;
+    const order = (data.stockReview || data.lines[index]).stockOrder;
+    if (line.account.type !== 'inventory_asset') {
+      if (order != null) conflict('inventory_asset_required', 'Only an inventory purchase can be linked to stock.');
+      return;
+    }
+    if (!order || !['product','material'].includes(order.itemKind))
+      conflict('stock_order_required', 'Select the billed item, quantity and destination for each inventory line.');
+    const itemId = identifier(order.itemId, 'item'), itemKind = order.itemKind;
+    const locationId = identifier(order.locationId, 'location');
+    const key = itemKind + '/' + itemId;
+    if (!locations.has(locationId)) locations.set(locationId,
+      resolveInventorySourceLocation({ db, reader: tx, sourceLocationId: locationId }));
+    if (!records.has(key)) records.set(key, inventory.readStockRecords(tx, [{ itemId, itemKind }]));
+    const [[record], location] = await Promise.all([records.get(key), locations.get(locationId)]);
+    const identity = stockIdentity(record);
+    if (location.id !== locationId || (order.unit !== undefined && order.unit !== identity.unit) ||
+        (order.sku !== undefined && order.sku !== identity.sku))
+      conflict('purchase_identity', 'The selected item or destination changed. Reload the list.');
+    const quantity = verifiedQuantity(order.quantity, stockQuantityKind(record));
+    line.stockOrder = { itemId, itemKind, ...identity, itemName: record.catalog.name || itemId,
+      locationId, locationName: location.name, quantity };
+  }));
+}
+
 // A bill can arrive in several shipments. Keep cumulative units per bill line and
 // retain the individual quantities, timestamps and actors in immutable movements.
 
@@ -255,18 +300,26 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   if (!Array.isArray(receipts) || (!purchase && receipts.some(item => item.lineId === lineId))) {
     conflict('expense_already_received', 'Esta línea ya tiene una recepción registrada.');
   }
+  const order = purchase || line.stockOrder;
+  if (!order) conflict('stock_order_required', 'Finance must match this entry to the original bill before receipt.');
   const itemId = identifier(input.itemId, 'artículo');
   const itemKind = input.itemKind;
   if (itemKind !== 'product' && itemKind !== 'material') conflict('stock_item_required', 'Elige un producto físico o un insumo.');
   const locationId = identifier(input.locationId, 'ubicación');
-  if (purchase && (purchase.itemId !== itemId || purchase.itemKind !== itemKind || locationId !== 'WH-MAIN'))
-    conflict('purchase_identity', 'Recibe el artículo que figura en la factura en el depósito principal.');
+  if (order.itemId !== itemId || order.itemKind !== itemKind || locationId !== (purchase ? 'WH-MAIN' : order.locationId))
+    conflict('purchase_identity', 'Receive only the billed item at its recorded destination.');
   const location = await resolveInventorySourceLocation({ db, reader: tx, sourceLocationId: locationId });
   const inventory = stockRecordAccess(db);
   const [record] = await inventory.readStockRecords(tx, [{ itemId, itemKind }]);
+  const current = stockIdentity(record);
+  if (location.id !== locationId || current.sku !== order.sku || current.unit !== order.unit || current.use !== order.use ||
+      receipts.some(row => row.lineId === lineId && (row.itemId !== itemId || row.itemKind !== itemKind || row.locationId !== locationId)))
+    conflict('purchase_identity', 'The SKU, unit, destination or earlier receipt needs review.');
   validatePurchaseBalances(record);
   const kind = stockQuantityKind(record);
   const quantity = verifiedQuantity(input.quantity, kind);
+  if (!purchase && quantity !== order.quantity)
+    conflict('purchase_quantity', 'Confirm the full quantity recorded on this expense line.');
   const previousMillis = receipts.filter(receipt => receipt.lineId === lineId)
     .reduce((sum, receipt) => sum + Math.round(verifiedQuantity(receipt.quantity, kind) * 1000), 0);
   const totalReceived = (previousMillis + Math.round(quantity * 1000)) / 1000;
@@ -340,4 +393,4 @@ async function receiveExpenseStock({ db, tx, expense, input, actor, now }) {
   return { expense: next, stockReceipt };
 }
 
-module.exports = { readAppointmentForInvoice, readInvoiceStock, processInvoiceStock, receiveExpenseStock };
+module.exports = { readAppointmentForInvoice, readInvoiceStock, processInvoiceStock, bindExpenseStock, receiveExpenseStock };

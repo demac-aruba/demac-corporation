@@ -293,3 +293,35 @@ test('physical pack valuation rounds the cumulative supplier ratio, including pa
   assert.equal(events[0].costEvidence.packSize,10000);
   assert.equal(events[0].costEvidence.packLandedCostCents,5000);
 });
+
+test('unreceived bill void requires an audited catalog decision and preserves later price changes', async () => {
+  const {db, save, call} = fixture();
+  const {expense} = await save('S-void',[product('a')]);
+  const original = db.read('services/a');
+  const command = {id:expense.id, expectedVersion:1, reason:'Supplier cancelled before shipping'};
+  await assert.rejects(call('void_expense',command), {code:'failed-precondition'});
+  const {expense:later} = await save('S-next',[product('a', {isNew:false, expectedToken:catalogToken(original),
+    expectedPolicyVersion:1, unitCost:'450'})]);
+  const current = db.read('services/a');
+  assert.notEqual(current.basePrice,original.basePrice);
+  const result = await call('void_expense',{...command, catalogReviewed:true});
+  assert.equal(result.expense.status,'void');
+  assert.equal(result.expense.catalogDisposition,'keep_current');
+  assert.equal(db.read(ROOT+'/expenses/'+expense.id+'/revisions/2').catalogReviewed,true);
+  assert.deepEqual(db.read('services/a'),current);
+  assert.equal(db.read(ROOT+'/allocationPolicies/item-a').supplierExpenseId,later.id);
+  await assert.rejects(call('receive_expense_stock',{expenseId:expense.id,lineId:expense.lines[0].lineId,
+    itemId:'a',itemKind:'product',locationId:'WH-MAIN',quantity:1,expectedExpenseVersion:2}), {code:'expense_required'});
+});
+
+test('a changed SKU or inventory unit cannot be silently received against a pending bill', async () => {
+  const {db,save,call}=fixture();
+  const {expense}=await save('S-drift',[product('a')]);
+  const original = db.read('services/a');
+  for (const patch of [{sku:'different'}, {inventoryUnit:'m'}]) {
+    db.write('services/a',{...original,...patch});
+    await assert.rejects(call('receive_expense_stock',{expenseId:expense.id,lineId:expense.lines[0].lineId,
+      itemId:'a',itemKind:'product',locationId:'WH-MAIN',quantity:1,expectedExpenseVersion:1}),{code:'purchase_identity'});
+    assert.equal(db.read('commercialProductStock/a'),undefined);
+  }
+});

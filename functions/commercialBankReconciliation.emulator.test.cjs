@@ -26,7 +26,8 @@ test('principal bank candidates use a single paged snapshot, fresh permissions a
       status:'recorded',receivedAt:'2026-12-03T03:59:59.000Z'},
   };
   await Promise.all(Object.entries(seed).map(([path,value]) => db.doc(path).set(value)));
-  const sale = {date,customerId:'demo',lines:[{catalogItemId:'demo',accountId:'labor-split',quantity:1}]};
+  await write('save_item_account', { catalogItemId: 'demo', accountId: 'labor-split', expectedVersion: 0 });
+  const sale = {date,customerId:'demo',lines:[{catalogItemId:'demo',quantity:1}]};
   const {quote} = await write('quote_document',sale);
   const {document} = await write('create_invoice',{...sale,quoteToken:quote.quoteToken});
   const invoiceId = document.id;

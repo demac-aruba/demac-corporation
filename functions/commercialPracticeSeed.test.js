@@ -56,8 +56,7 @@ test('appointment invoice keeps its one existing receipt and cannot be billed tw
   const { call, report } = fixture();
   const { source } = await call('get_appointment_source', { appointmentId: 'visit' });
   assert.deepEqual([source.totalCents, source.receivedCents], [25000, 5000]);
-  const data = { appointmentId: 'visit', date, expectedChargeVersion: source.chargeVersion,
-    lineAccounts: [{ lineId: source.lines[0].id, accountId: 'labor-installation' }] };
+  const data = { appointmentId: 'visit', date, expectedChargeVersion: source.chargeVersion };
   const { document } = await call('create_appointment_invoice', data);
   await assert.rejects(call('create_appointment_invoice', data), { code: 'appointment_already_invoiced' });
   const { receipts, paymentSummary } = await call('get_document', { id: document.id });
@@ -71,7 +70,8 @@ test('appointment invoice keeps its one existing receipt and cannot be billed tw
 test('sale, partial payment, physical delivery, accounting, bank and stock coverage reconcile', async () => {
   const { call, stock, invoice, report } = fixture();
   const { items } = await call('get_item_accounts', { catalogItemIds: ['split', 'service'] });
-  const sale = await invoice(items.map(({ catalogItemId, accountId }) => ({ catalogItemId, quantity: 1, accountId })));
+  const sale = await invoice(items.map(({ catalogItemId }) => ({ catalogItemId, quantity: 1 })));
+  assert.deepEqual(sale.lines.map(line => line.accountId), items.map(item => item.accountId));
   assert.equal(sale.totalCents, 125000);
   const line = { invoiceId: sale.id, lineId: sale.lines[0].id };
   await call('update_invoice_stock', { ...line, operation: 'reserve', locationId: 'WH-MAIN', expectedStockVersion: 0 });
@@ -100,7 +100,7 @@ test('the two rolls count once, and a cut consumes only its identified roll', as
   const { call, stock, invoice, report } = fixture();
   const opening = (await report('get_opening_review', { scope: 'stock' })).flatMap(p => p.rows);
   assert.equal(opening.filter(r => r.id === 'wire').reduce((sum, row) => sum + row.amount, 0), 150000);
-  const sale = await invoice([{ catalogItemId: 'wire', quantity: 10, accountId: 'parts-sales' }]);
+  const sale = await invoice([{ catalogItemId: 'wire', quantity: 10 }]);
   const line = { invoiceId: sale.id, lineId: sale.lines[0].id };
   await call('update_invoice_stock', { ...line, operation: 'reserve', expectedStockVersion: 0,
     locationId: 'VAN-1', rollId: 'R-050' });
@@ -138,8 +138,8 @@ test('buying the existing model changes on-hand quantity only upon physical rece
 test('the introductory estimate can take a deposit and convert once, with the same remaining balance', async () => {
   const { call } = fixture();
   const data = { ...party, lines: [
-    { catalogItemId: 'split', accountId: 'residential-split', quantity: 1 },
-    { catalogItemId: 'service', accountId: 'labor-installation', quantity: 1 },
+    { catalogItemId: 'split', quantity: 1 },
+    { catalogItemId: 'service', quantity: 1 },
   ] };
   const { quote } = await call('quote_document', data);
   const { document: estimate } = await call('create_estimate', { ...data, quoteToken: quote.quoteToken });

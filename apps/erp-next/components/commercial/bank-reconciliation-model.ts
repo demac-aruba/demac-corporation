@@ -2,6 +2,7 @@ export type Period = { from: string; to: string };
 export type BankLine = { id: string; date: string; amountCents: number; reference: string };
 export type Candidate = BankLine & {
   kind: 'receipt' | 'refund' | 'transfer' | 'expense';
+  group?: { id: string; index: number; totalCents: number; size: number };
   number: string;
   method: string;
 };
@@ -12,6 +13,33 @@ export function verifyBankPage(page: BankPage, asOf: string, seen: Set<string>) 
     (!asOf || page.asOf === asOf) &&
     (cursor === null || (typeof cursor === 'string' && cursor.trim() && !seen.has(cursor))),
     'Unable to get consistent data for this period. Run the query again.');
+}
+
+// Group only linked allocations. Equal reference strings on unrelated
+// deposits must never merge or make a partial payment look settled.
+export function combineCustomerPayments(entries: Candidate[]) {
+  const rows: Candidate[] = [], groups = new Map<string, Candidate[]>();
+  for (const item of entries) {
+    if (!item.group) { rows.push(item); continue; }
+    const members = groups.get(item.group.id) || [];
+    members.push(item);
+    groups.set(item.group.id, members);
+  }
+  for (const [id, members] of groups) {
+    members.sort((a, b) => a.group!.index - b.group!.index);
+    const { group, ...first } = members[0];
+    check(group && /^[a-f0-9]{64}$/.test(id) && group.size >= 2 && group.size <= 20 &&
+      members.length === group.size && new Set(members.map(row => row.id)).size === group.size &&
+      members.every((row, i) => row.group?.index === i && row.group.totalCents === group.totalCents &&
+        row.group.size === group.size && row.date === first.date && row.kind === 'receipt' &&
+        row.method === first.method && row.reference === first.reference &&
+        row.amountCents > 0 && Number.isSafeInteger(row.amountCents)) &&
+      exact(members.reduce((sum, row) => sum + row.amountCents, 0)) === group.totalCents,
+      'The customer payment is incomplete. Review its receipts before matching this statement.');
+    rows.push({ ...first, id: 'payment-group/' + id, amountCents: group.totalCents,
+      number: members.map(row => row.number).join(' · ') });
+  }
+  return rows;
 }
 
 export type Statement = Period & {

@@ -1,4 +1,5 @@
 'use strict';
+const {assertUniquePaymentReference, assertUnreconciled} = require('./commercialPaymentReferences');
 
 // Operational charge/receipt evidence owned by an Appointment. This never issues
 // invoices, reconciles bank transactions, or changes Field, capacity or payroll.
@@ -209,6 +210,7 @@ async function prepareInitialCharges({ db, transaction, input, actor, appointmen
   assertQuote(estimate, normalized.quoteToken);
   const payment = normalized.payment ? paymentInput(normalized.payment, now) : null;
   if (payment && appointment.status === 'temporary_hold') fail('payment_hold', 'Confirma la cita antes de registrar un pago.');
+  if (payment) await assertUniquePaymentReference(db,transaction,appointment.customerId,payment);
   const value = { ...emptyState(), version: 1, originalEstimate: estimate, estimate, receivedCents: payment?.amountCents || 0,
     paymentCount: payment ? 1 : 0, updatedAt: now.toISOString(), updatedBy: authorized.id };
   const receiptId = `APT-PAY-${hash(`${appointmentId}|initial`).slice(0,32)}`;
@@ -394,6 +396,7 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
         if (appointment.status === 'temporary_hold') fail('payment_hold', 'Confirma la cita antes de registrar un pago.');
         if (payments.length >= 300) fail('payment_limit', 'Esta cita alcanzó el límite de recibos.', 409);
         const payment = paymentInput(data.payment, now);
+        await assertUniquePaymentReference(db,transaction,appointment.customerId,payment);
         if (payment.reference && payments.some(p => p.status === 'recorded' && p.method === payment.method && clean(p.reference).toLowerCase() === payment.reference.toLowerCase())) fail('payment_duplicate', 'Ya existe un pago con este método y referencia. Revisa el historial.', 409);
         const paymentId = `APT-PAY-${hash(`${appointmentId}|${uid}|${requestId}`).slice(0,32)}`;
         receiptRef = db.collection('payments').doc(paymentId);
@@ -412,12 +415,11 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
         const paymentId = id(data.paymentId, 'Pago');
         const previous = payments.find(item => item.id === paymentId && item.appointmentId === appointmentId);
         if (!previous || previous.source !== SOURCE || previous.status !== 'recorded') fail('payment_unavailable', 'El pago no está disponible para corrección.', 409);
-        const linked = ['invoiceId', 'qboInvoiceId', 'qboPaymentId', 'externalId', 'externalAccountingId', 'bankTransactionId', 'reconciledAt', 'reconciliationId', 'allocationId'].some(key => Boolean(previous[key]));
-        const allocations = await get(db.collection('payment_allocations').where('paymentId', '==', paymentId).limit(1));
-        if (previous.verificationStatus !== 'office_recorded' || previous.customerId !== appointment.customerId || previous.propertyId !== appointment.propertyId
-          || previous.currency !== 'AWG' || previous.amount?.currency !== 'AWG' || Math.round(Number(previous.amount?.amount) * 100) !== previous.amountCents
-          || ['invoiceIds', 'allocationIds'].some(key => previous[key] != null && previous[key] !== '' && (!Array.isArray(previous[key]) || previous[key].length > 0))
-          || linked || !allocations.empty) fail('payment_reconciled', 'Este pago requiere revisión de contabilidad antes de corregirse.', 409);
+        await assertUnreconciled(db,transaction,previous);
+        if (previous.verificationStatus !== 'office_recorded' || previous.customerId !== appointment.customerId ||
+          previous.propertyId !== appointment.propertyId || previous.currency !== 'AWG' || previous.amount?.currency !== 'AWG' ||
+          Math.round(Number(previous.amount?.amount) * 100) !== previous.amountCents)
+          fail('payment_reconciled', 'Este pago requiere revisión de contabilidad antes de corregirse.', 409);
         const payment = paymentInput(data.payment, now);
         const previousDate = previous.receivedDate || new Date(Date.parse(previous.receivedAt) - 4 * 3600000).toISOString().slice(0, 10);
         if (payment.receivedDate === previousDate) {
@@ -425,6 +427,7 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
           if (!previous.receivedDate) delete payment.receivedDate;
         }
         if (previous.receivedDate && !payment.receivedDate) fail('payment_date', 'Selecciona la fecha del pago.');
+        await assertUniquePaymentReference(db,transaction,appointment.customerId,payment,paymentId);
         if (payment.reference && payments.some(p => p.id !== paymentId && p.status === 'recorded' && p.method === payment.method && clean(p.reference).toLowerCase() === payment.reference.toLowerCase())) fail('payment_duplicate', 'Ya existe un pago con este método y referencia. Revisa el historial.', 409);
         const before = paymentSnapshot(previous), after = paymentSnapshot(payment);
         if (stable(before) === stable(after)) fail('payment_unchanged', 'No hay cambios en el pago.');
@@ -444,6 +447,11 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
         const paymentId = id(data.paymentId, 'Pago');
         const payment = payments.find(item => item.id === paymentId && item.appointmentId === appointmentId);
         if (!payment || payment.source !== SOURCE || payment.status !== 'recorded') fail('payment_unavailable', 'El pago no está disponible para anulación.', 409);
+        await assertUnreconciled(db,transaction,payment);
+        if (payment.verificationStatus !== 'office_recorded' || payment.customerId !== appointment.customerId ||
+            payment.propertyId !== appointment.propertyId || payment.currency !== 'AWG' || payment.amount?.currency !== 'AWG' ||
+            Math.round(Number(payment.amount?.amount) * 100) !== payment.amountCents)
+          fail('payment_reconciled', 'Review the payment with Finance before voiding it.', 409);
         voidRef = db.collection('payments').doc(paymentId);
         voidPatch = { status: 'voided', voidReason: reason, voidedAt: now.toISOString(), voidedBy: actor.id, voidedByName: actor.name };
         next.receivedCents -= payment.amountCents;

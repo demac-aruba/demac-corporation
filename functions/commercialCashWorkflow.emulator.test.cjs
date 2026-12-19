@@ -51,9 +51,9 @@ test('periods, receipts, private policies and stable pagination agree on the sam
   }
   const write = (uid, action, data) => request(uid, action, data, randomUUID());
   const baseInvoice = { customerId: 'demo', date: invoiceDate, lines: [
-    { catalogItemId: 'split', accountId: 'residential-split', quantity: 1 },
-    { catalogItemId: 'copper', accountId: 'parts-sales', quantity: 1 },
-    { catalogItemId: 'install', accountId: 'labor-installation', quantity: 1 },
+    { catalogItemId: 'split', quantity: 1 },
+    { catalogItemId: 'copper', quantity: 1 },
+    { catalogItemId: 'install', quantity: 1 },
   ] };
   async function issue(input = baseInvoice) {
     const { quote } = await request('office', 'quote_document', input);
@@ -93,6 +93,9 @@ test('periods, receipts, private policies and stable pagination agree on the sam
   };
   try {
     await Promise.all(Object.entries(seed).map(([path, value]) => db.doc(path).set(value)));
+    for (const [catalogItemId, accountId] of [['split','residential-split'],['copper','parts-sales'],['install','labor-installation']]) {
+      await write(finance, 'save_item_account', { catalogItemId, accountId, expectedVersion: 0 });
+    }
     const policies = [defaultPolicy('split', false, 400000), defaultPolicy('copper', false, 0, 100000), defaultPolicy('install', true)];
     for (const policy of policies) {
       await assert.rejects(write('audit', 'save_allocation_policy', policy), { code: 'permission-denied' });

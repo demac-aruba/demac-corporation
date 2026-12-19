@@ -413,8 +413,11 @@ service cloud.firestore {
 
     match /businessSettings/{settingId} {
       allow read: if activeStaff();
-      allow create, update: if operationsRole();
-      allow delete: if adminOrSupervisor();
+      // The BTU pricing matrix also sets sales prices on invoices and appointments.
+      allow create, update: if operationsRole()
+        && (settingId != 'company-service-pricing-rules' || adminRole());
+      allow delete: if adminOrSupervisor()
+        && (settingId != 'company-service-pricing-rules' || adminRole());
     }
 
     match /marketingUploadSessions/{sessionId} {

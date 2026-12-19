@@ -3,6 +3,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { normalizedSku, skuClaim, planSku } = require('./inventoryCatalogSku');
 const { normalizeCatalogService } = require('./serviceCatalog');
+const { matrixPricingKind } = require('./servicePricingAuthority');
 const SAVE_WITH_POLICY = 'save_catalog_item_with_policy';
 const ACTIONS = new Set(['list_managed_catalog', 'save_catalog_item', SAVE_WITH_POLICY, 'delete_catalog_item']);
 const WRITERS = new Set(['admin', 'office', 'supervisor']); // Same existing Firestore operationsRole.
@@ -28,6 +29,22 @@ function catalogPage(db, cursor) {
   return cursor ? query.startAfter(identity(cursor)) : query;
 }
 const validMoney = price => typeof price === 'number' && Number.isFinite(price) && price >= 0 && price <= 1000000 && Math.abs(price * 100 - Math.round(price * 100)) <= 0.00001;
+// Only admin has both the existing catalog and finance permissions. Compare the
+// final merged tariff so office can still maintain details and create unpriced
+// records. A booking code can switch price matrices or the exact BTU row.
+function pricingBasis(item) {
+  return stable({
+    basePrice: item?.basePrice ?? null,
+    pricingDefinition: item?.pricingDefinition ?? { version: 1, mode: 'fixed', currency: 'AWG' },
+    serviceRule: item?.serviceDefinition?.pricingRuleKind ?? null,
+    matrixCode: item && matrixPricingKind(item)
+      ? item.serviceDefinition?.bookingCode || item.bookingCode || '' : null,
+  });
+}
+function checkCatalogPricing(actor, before, after) {
+  if (actor.role !== 'admin' && pricingBasis(before) !== pricingBasis(after))
+    fail('permission_denied', 'Only an administrator can set a selling price or change a pricing rule.', 403);
+}
 async function actorFor(get, db, uid, write) {
   const snapshot = await get(db.collection('users').doc(identity(uid)));
   const actor = snapshot.exists ? snapshot.data() : null;
@@ -155,6 +172,7 @@ function createServiceCatalogEditing({ db, clock = () => new Date(), commercialE
       const before = snapshot.exists ? snapshot.data() : null;
       if (replay.exists) {
         if (replay.data().fingerprint !== fingerprint) fail('catalog_replay', 'Esta versión ya se guardó con otros cambios. Conserva tu borrador y recarga.', 409);
+        if (saving) checkCatalogPricing(actor, replay.data().before, replay.data().after);
         return { success: true, replayed: true, item: before ? project(id, before) : null };
       }
       if ((expected === null && before) || (expected !== null && (!before || hash(before) !== expected))) fail('catalog_conflict', 'Otro operador cambió este artículo. Tu borrador se conserva; recarga y revisa antes de guardar.', 409);
@@ -163,7 +181,10 @@ function createServiceCatalogEditing({ db, clock = () => new Date(), commercialE
       const now = clock().toISOString();
       const next = { ...before, ...patch, updatedAt: now, updatedById: uid, updatedByName: actor.name, catalogRevision: randomUUID() };
       if (!before) Object.assign(next, { createdAt: now, createdById: uid, createdByName: actor.name });
-      if (saving) validate(next, before, patch);
+      if (saving) {
+        validate(next, before, patch);
+        checkCatalogPricing(actor, before, next);
+      }
       // Legacy products with a stock history were counted in whole units. Never reinterpret those balances.
       if (before && ((!before.inventoryUse && patch.inventoryUse && patch.inventoryUse !== 'equipment')
         || (!before.inventoryUnit && patch.inventoryUnit && !['unidad', 'unit'].includes(patch.inventoryUnit)))) {

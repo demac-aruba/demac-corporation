@@ -138,8 +138,9 @@ test('commercial stock follows two rolls of one SKU to the van, then charges onl
     assert.equal((await stock(bracket)).balances[van].onHand, 2);
     await checkCableFunds(0);
 
+    for (const catalogItemId of [cable, bracket]) await call('save_item_account', { catalogItemId, accountId: 'parts-sales', expectedVersion: 0 });
     function cart(id, quantity) {
-      return { date:day, customerId:'home', lines:[{ catalogItemId:id, accountId:'parts-sales', quantity }] };
+      return { date:day, customerId:'home', lines:[{ catalogItemId:id, quantity }] };
     }
     async function issue(id, quantity) {
       const order = cart(id, quantity);

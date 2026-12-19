@@ -76,10 +76,10 @@ async function run() {
     await label('Customer').selectOption('demo-client');
     await label('Property').selectOption('site');
     await label('Item 1').selectOption('split');
-    await label('Income account').first().selectOption('residential-split');
+    assert.equal(await label('Income account').count(), 0);
     await button('Add Line').click();
     await label('Item 2').selectOption('service');
-    await label('Income account').nth(1).selectOption('labor-installation');
+    assert.equal(await label('Income account').count(), 0);
     await button('Review Amounts').click();
     await button('Issue Estimate').click();
     await button('Record Approval').click();

@@ -10,7 +10,8 @@ import {
   arubaDate,
   discountTotal,
   documentLabel,
-  incomeChoices,
+  billingName,
+  invoiceDueDate,
   money,
   parseAfl,
   saleQuantity,
@@ -19,7 +20,6 @@ import {
   type AppointmentSource,
   type DocumentType,
   type CommercialDocument,
-  type IncomeAccount,
   type QuotedSale,
 } from './documents-types';
 import styles from './documents.module.css';
@@ -30,7 +30,6 @@ type Row = {
   catalogItemId: string;
   quantity: string;
   discount: string;
-  accountId: string;
   btu: string;
   description: string;
 };
@@ -40,7 +39,6 @@ function blankRow(): Row {
     catalogItemId: '',
     quantity: '1',
     discount: '',
-    accountId: '',
     btu: '',
     description: '',
   };
@@ -49,15 +47,17 @@ type Directories = {
   customers: LiveCrmClient[];
   properties: LiveCrmProperty[];
   catalog: CatalogItem[];
-  accounts: IncomeAccount[];
 };
 const byName = (a: { name?: string }, b: { name?: string }) => (a.name || '').localeCompare(b.name || '');
-const customerName = (c: LiveCrmClient) => c.name || c.legalName || c.company || c.id;
+function customerName(c: LiveCrmClient) {
+  const name = billingName(c) || c.id;
+  const contact = c.name?.trim();
+  return [name, contact && contact !== name ? contact : '', c.phone].filter(Boolean).join(' · ');
+}
 
 export function DocumentEditor({
   type,
   initial,
-  canClassify,
   canDiscount,
   appointmentId,
   locked,
@@ -65,7 +65,6 @@ export function DocumentEditor({
   onCancel,
 }: {
   type: DocumentType;
-  canClassify: boolean;
   canDiscount: boolean;
   initial: CommercialDocument | null;
   appointmentId: string;
@@ -73,8 +72,6 @@ export function DocumentEditor({
   onSubmit: SubmitCommand;
   onCancel: () => void;
 }) {
-  const [defaults, setDefaults] = useState<Record<string, { accountId: string; version: number }>>({});
-  const [defaultRefresh, setDefaultRefresh] = useState(0);
   const [dirs, setDirs] = useState<Directories | null>(null),
     [source, setSource] = useState<AppointmentSource | null>(null);
   const [loading, setLoading] = useState(false),
@@ -85,7 +82,7 @@ export function DocumentEditor({
   const [customerQuery, setCustomerQuery] = useState(''),
     [itemQuery, setItemQuery] = useState('');
   const [date, setDate] = useState(initial?.date || arubaDate()),
-    [dueDate, setDue] = useState(initial?.dueDate || ''),
+    [manualDueDate, setDue] = useState(initial?.dueDate || ''),
     [terms, setTerms] = useState(initial?.terms || '');
   const [rows, setRows] = useState<Row[]>(
       () =>
@@ -94,13 +91,14 @@ export function DocumentEditor({
           catalogItemId: line.catalogItemId,
           quantity: String(line.quantity),
           discount: line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
-          accountId: line.accountId,
           btu: line.btu ? String(line.btu) : '',
           description: line.description || '',
         })) || [],
     ),
     [quote, setQuote] = useState<QuotedSale | null>(null);
-  const [classifications, setClassifications] = useState<Record<string, string>>({});
+  const suggestedDueDate = type === 'invoice' ? invoiceDueDate(date, terms) : '';
+  const dueDate = manualDueDate || suggestedDueDate;
+  const overlongDescription = rows.some(row => row.description.length > 1000);
   const discountCents = quote ? discountTotal(quote.lines) : 0;
   const discountLocked = !canDiscount && (!!initial?.lines.some((line) => line.discountCents)
     || rows.some((row) => row.discount !== ''));
@@ -130,20 +128,17 @@ export function DocumentEditor({
       appointmentId
         ? Promise.resolve([] as CatalogItem[])
         : listFirestoreCollection<CatalogItem>('services', 1000),
-      commercialRequest<{ accounts: IncomeAccount[] }>('list_accounts'),
       sourceRead,
     ])
-      .then(([customers, properties, catalog, { accounts }, response]) => {
+      .then(([customers, properties, catalog, response]) => {
         if (!current) return;
         setDirs({
           customers: customers.filter((c) => c.active !== false).sort(byName),
           properties: properties.filter((p) => p.active !== false).sort(byName),
           catalog: catalog.filter((i) => i.active !== false).sort(byName),
-          accounts,
         });
         if (response) {
           setSource(response.source);
-          setClassifications({});
         } else setRows((prev) => (prev.length ? prev : [blankRow()]));
       })
       .catch((e) => {
@@ -156,80 +151,11 @@ export function DocumentEditor({
       current = false;
     };
   }, [appointmentId, refresh]);
-  const ids = JSON.stringify(
-    [...new Set([...(source?.lines || []), ...rows].map((l) => l.catalogItemId).filter(Boolean))].sort(),
-  );
-  useEffect(() => {
-    let current = true;
-    const selected: string[] = JSON.parse(ids);
-    if (selected.length) {
-      void commercialRequest<{ items: { catalogItemId: string; accountId: string; version: number }[] }>(
-        'get_item_accounts',
-        { catalogItemIds: selected },
-      )
-        .then(({ items }) => {
-          if (!current) return;
-          const found = Object.fromEntries(items.map((i) => [i.catalogItemId, i]));
-          setDefaults(found);
-          const active = new Set(incomeChoices(dirs?.accounts || []).map((account) => account.id));
-          const preferred = (id: string) => (active.has(found[id]?.accountId) ? found[id].accountId : '');
-          setRows((old) =>
-            old.map((row) =>
-              row.accountId || !preferred(row.catalogItemId)
-                ? row
-                : { ...row, accountId: preferred(row.catalogItemId) },
-            ),
-          );
-          if (source)
-            setClassifications((old) =>
-              Object.fromEntries(
-                source.lines.map((line) => [line.id, old[line.id] || preferred(line.catalogItemId)]),
-              ),
-            );
-        })
-        .catch((e) => {
-          if (current)
-            setError(
-              e instanceof Error ? e.message : 'Could not load default accounts.',
-            );
-        });
-    }
-    return () => {
-      current = false;
-    };
-  }, [ids, defaultRefresh, dirs, source]);
-  async function saveDefault(row: Row) {
-    try {
-      await onSubmit('save_item_account', {
-        catalogItemId: row.catalogItemId,
-        accountId: row.accountId,
-        expectedVersion: defaults[row.catalogItemId]?.version || 0,
-      });
-      setDefaultRefresh((n) => n + 1);
-      setQuote(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the account.');
-    }
-  }
   const updateRow = (index: number, fields: Partial<Row>) =>
     setRows((all) => all.map((v, i) => (i === index ? { ...v, ...fields } : v)));
-  const options = incomeChoices(dirs?.accounts || []);
-  const accountSelect = (value: string, change: (value: string) => void) => (
-    <label>
-      Income account
-      <select aria-label="Income account" required value={value} onChange={(e) => change(e.target.value)}>
-        <option value="">Select an account</option>
-        {options.map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!dirs || locked || loading || discountLocked) return;
+    if (!dirs || locked || loading || discountLocked || overlongDescription) return;
     setError('');
     try {
       if (appointmentId) {
@@ -240,10 +166,6 @@ export function DocumentEditor({
           date,
           dueDate,
           terms,
-          lineAccounts: source.lines.map((line) => ({
-            lineId: line.id,
-            accountId: classifications[line.id],
-          })),
         });
         return;
       }
@@ -253,14 +175,13 @@ export function DocumentEditor({
         date,
         dueDate,
         terms,
-        lines: rows.map(({ catalogItemId, quantity, accountId, btu, description, discount }, index) => {
+        lines: rows.map(({ catalogItemId, quantity, btu, description, discount }, index) => {
           const cents = discount === '' ? 0 : parseAfl(discount);
           if (cents === null)
             throw Error(`Check the discount on line ${index + 1}. Use up to two decimal places.`);
           return {
             catalogItemId,
             quantity: Number(quantity),
-            accountId,
             ...(cents ? { discountCents: cents } : {}),
             ...(btu ? { btu: Number(btu) } : {}),
             description,
@@ -288,14 +209,12 @@ export function DocumentEditor({
       setLoading(false);
     }
   }
-  const clients =
-    dirs?.customers.filter(
-      (c) =>
-        c.id === customerId ||
-        (customerName(c) + ' ' + (c.phone || ''))
-          .toLocaleLowerCase()
-          .includes(customerQuery.toLocaleLowerCase()),
-    ) || [];
+  const query = customerQuery.trim().toLocaleLowerCase();
+  const digits = /^[+() .0-9-]+$/.test(query) ? query.replace(/\D/g, '') : '';
+  const clients = dirs?.customers.filter(c =>
+    c.id === customerId || customerName(c).toLocaleLowerCase().includes(query) ||
+    (digits && [c.phone, c.whatsapp].some(phone => String(phone || '').replace(/\D/g, '').includes(digits)))
+  ) || [];
   const catalog =
     dirs?.catalog.filter((i) =>
       (i.name + ' ' + (i.sku || '')).toLocaleLowerCase().includes(itemQuery.toLocaleLowerCase()),
@@ -431,9 +350,6 @@ export function DocumentEditor({
                     <span>
                       {saleQuantity(line)} × {saleRate(line)} · {money(line.totalCents)}
                     </span>
-                    {accountSelect(classifications[line.id] || '', (accountId) =>
-                      setClassifications((prev) => ({ ...prev, [line.id]: accountId })),
-                    )}
                   </div>
                 ))
               : rows.map((row, index) => {
@@ -456,8 +372,7 @@ export function DocumentEditor({
                                 catalogItemId: e.target.value,
                                 discount: '',
                                 btu: '',
-                                accountId:
-                                  options.find((a) => a.id === defaults[e.target.value]?.accountId)?.id || '',
+                                description: dirs.catalog.find((item) => item.id === e.target.value)?.description || '',
                               })
                             }
                           >
@@ -473,7 +388,6 @@ export function DocumentEditor({
                             ))}
                           </select>
                         </label>
-                        {accountSelect(row.accountId, (accountId) => updateRow(index, { accountId }))}
                         <label>
                           {metered ? (type === 'invoice' ? 'Meters used' : 'Estimated meters')
                             : 'Quantity' + (selected?.inventoryUnit ? ' (' + saleUnit(selected.inventoryUnit) + ')' : '')}
@@ -523,18 +437,12 @@ export function DocumentEditor({
                         Customer-facing description
                         <input
                           value={row.description}
-                          maxLength={500}
+                          maxLength={1000}
                           onChange={(e) => updateRow(index, { description: e.target.value })}
                         />
                       </label>
-                      {canClassify &&
-                        row.catalogItemId &&
-                        row.accountId &&
-                        defaults[row.catalogItemId]?.accountId !== row.accountId && (
-                          <button type="button" className="btn" onClick={() => void saveDefault(row)}>
-                            Use this account for future sales of this item
-                          </button>
-                        )}
+                      {row.description.length > 1000 &&
+                        <p role="alert" className={styles.error}>Shorten this description to 1,000 characters or fewer.</p>}
                       <button
                         className="btn"
                         type="button"
@@ -564,8 +472,13 @@ export function DocumentEditor({
             )}
             <label>
               Terms
-              <textarea value={terms} rows={2} maxLength={1500} onChange={(e) => setTerms(e.target.value)} />
+              <textarea aria-label="Terms" value={terms} rows={2} maxLength={1500} onChange={(e) => setTerms(e.target.value)} />
             </label>
+            {type === 'invoice' && <small aria-live="polite">
+              {suggestedDueDate && !manualDueDate ? 'Due date calculated from terms · ' + suggestedDueDate
+                : manualDueDate ? 'Using the date you entered. Clear it to calculate from terms.'
+                : 'Enter Net 30, another net term in days or Due on receipt to calculate the due date.'}
+            </small>}
             {quote && (
               <div className={styles.summary} aria-live="polite">
                 <h3>Reviewed Amounts</h3>
@@ -588,7 +501,7 @@ export function DocumentEditor({
                 <span>Received at appointment {money(source.receivedCents)}</span>
               </div>
             )}
-            <button type="submit" className="btn primary" disabled={!!appointmentId && !source}>
+            <button type="submit" className="btn primary" disabled={overlongDescription || (!!appointmentId && !source)}>
               {loading
                 ? 'Checking…'
                 : source || quote

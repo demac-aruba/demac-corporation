@@ -246,6 +246,12 @@ async function unappliedReceipts({ tx, root, docs, period }) {
     const linked = receipt.source === 'appointment-operational';
     if (!linked && Object.hasOwn(receipt, 'estimateId')) {
       const sale = await resolveAdvance(receipt);
+      if (receipt.kind === 'deposit_refund') {
+        validate(receipt.id === doc.id, 'Reconcile this deposit refund.');
+        if (!sale || sale.date > period.to) return { ...info, amountCents: -info.amountCents,
+          reason: 'Devolución de anticipo de ' + receipt.estimateId + '.' };
+        return null;
+      }
       if (!sale || sale.date > period.to) return {
         ...info, reason: 'Anticipo de ' + receipt.estimateId + ' pendiente de facturar al cierre.',
       };

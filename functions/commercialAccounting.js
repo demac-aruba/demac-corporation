@@ -199,6 +199,22 @@ function buildExpense(accounts, input, context) {
   if (previous && previous.id !== id) fail('failed-precondition', 'El gasto que se intenta modificar no coincide.');
   validateVersion(input.expectedVersion, previous?.version || 0);
   if (previous && previous.status !== 'active') fail('failed-precondition', 'El gasto anulado ya está cerrado.');
+  // A historic mixed expense may already have a receipt for a different line.
+  // Finance can identify an outstanding item without touching any posting or receipt.
+  if (Object.hasOwn(input, 'stockReview')) {
+    const lineId = identifier(input.stockReview?.lineId, 'Line');
+    const rows = previous?.lines?.filter(row => row.lineId === lineId);
+    if (!previous || previous.type === 'supplier_bill' || previous.currency !== 'AWG' ||
+        !input.id || input.id !== id || rows?.length !== 1 || rows[0].account?.type !== 'inventory_asset' ||
+        (previous.stockReceipts != null && (!Array.isArray(previous.stockReceipts) ||
+          previous.stockReceipts.some(row => !row?.lineId || row.lineId === lineId))) ||
+        Object.keys(input).some(field => !['id','expectedVersion','reason','stockReview'].includes(field)))
+      fail('failed-precondition', 'Only an outstanding inventory line can be linked. Reload this entry.');
+    const { actorId, at } = auditMetadata(context);
+    const reason = validText(input.reason, 'Reason for matching this item', 500);
+    return { ...previous, lines: previous.lines.map(row => ({ ...row })), version: previous.version + 1,
+      updatedAt: at, updatedBy: actorId, reason };
+  }
   requireUnreceivedExpense(previous);
   const reason = previous ? validText(input.reason, 'El motivo de corrección', 500) : '';
   const { actorId, at } = auditMetadata(context);
@@ -253,7 +269,12 @@ function voidExpense(previous, input, context) {
   requireUnreceivedExpense(previous);
   const { actorId, at } = auditMetadata(context);
   const reason = validText(input.reason, 'El motivo de anulación', 500);
-  return { ...previous, status: 'void', version: previous.version + 1, reason, updatedAt: at, updatedBy: actorId };
+  // A supplier bill may have created items or revised a price used on later
+  // invoices. Reverting the catalog here would overwrite independent decisions.
+  if (previous.type === 'supplier_bill' && input.catalogReviewed !== true)
+    fail('failed-precondition', 'Review the affected items in Services & Products before voiding this bill.');
+  return { ...previous, status: 'void', version: previous.version + 1, reason, updatedAt: at, updatedBy: actorId,
+    ...(previous.type === 'supplier_bill' ? { catalogReviewed: true, catalogDisposition: 'keep_current' } : {}) };
 }
 
 module.exports = { defaultAccounts, updateAccounts, snapshotAccount, buildExpense, voidExpense, expenseReferenceKey };

@@ -6,6 +6,9 @@ export type LiveCrmClient = {
   name?: string;
   company?: string;
   legalName?: string;
+  companyName?: string;
+  displayName?: string;
+  billingName?: string;
   type?: string;
   phone?: string;
   phoneCountry?: string;
@@ -441,6 +444,13 @@ function graphSearchValues(graph: LiveCrmCustomerGraph) {
     client.name,
     client.company,
     client.legalName,
+    client.companyName,
+    client.billingName,
+    client.displayName,
+    ...[client, ...graph.contacts].flatMap(person => [person.phone, person.whatsapp]).map(value => {
+      const digits = text(value).replace(/\D/g, '');
+      return digits.length === 7 ? '297' + digits : digits;
+    }),
     client.type,
     client.phone,
     client.whatsapp,
@@ -469,7 +479,12 @@ function graphSearchValues(graph: LiveCrmCustomerGraph) {
 }
 
 export function searchLiveCrmCustomers(snapshot: LiveCrmSnapshot, query: string, options: LiveCrmSearchOptions = {}) {
-  const graphs = joinLiveCrmCustomers(snapshot, options.includeInactive === true);
+  return searchCrmGraphs(joinLiveCrmCustomers(snapshot, options.includeInactive === true), query, options.limit);
+}
+
+// Reuse the loaded customer graph while filtering. Joining every property and
+// job again on each keystroke is costly for the full office directory.
+export function searchCrmGraphs(graphs: LiveCrmCustomerGraph[], query: string, requestedLimit = 1000) {
   const tokens = normalizedSearchText(query).split(' ').filter(Boolean);
   const matching = !tokens.length
     ? graphs
@@ -477,7 +492,7 @@ export function searchLiveCrmCustomers(snapshot: LiveCrmSnapshot, query: string,
       const values = graphSearchValues(graph);
       return tokens.every((token) => values.some((value) => value.includes(token)));
     });
-  const limit = Math.max(1, Math.min(5_000, Math.round(options.limit ?? 1_000)));
+  const limit = Math.max(1, Math.min(5_000, Math.round(requestedLimit)));
   return matching.slice(0, limit);
 }
 

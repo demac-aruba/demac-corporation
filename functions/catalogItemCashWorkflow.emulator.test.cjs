@@ -60,7 +60,8 @@ test('two split models and two services use one tax and four independent commerc
       if (isService) Object.assign(item.patch, { itemType: 'Servicio', durationMinutes: 60 });
       delete item.allocationPolicy.taxBps; // A new client sends only the percentages owned by the article.
       await save(item);
-      cartLines.push({ catalogItemId: item.id, accountId: isService ? 'labor-split' : 'residential-split', quantity: 1 });
+      await change('save_item_account', { catalogItemId: item.id, accountId: isService ? 'labor-split' : 'residential-split', expectedVersion: 0 });
+      cartLines.push({ catalogItemId: item.id, quantity: 1 });
     }
     // Seed an old per-item override as it could have been persisted by the previous release.
     const largePolicy = db.doc(`${root}/allocationPolicies/item-large`);
@@ -148,7 +149,8 @@ async function verifyOperationsModes({ read, change, save, ref, date }) {
   };
   const serviceCreated = await save(serviceDraft);
   assert.equal(serviceCreated.item.basePrice, 100);
-  const labor = { customerId: 'demo', date, lines: [{ catalogItemId: 'labor', accountId: 'labor-installation', quantity: 1 }] };
+  await change('finance', 'save_item_account', { catalogItemId: 'labor', accountId: 'labor-installation', expectedVersion: 0 });
+  const labor = { customerId: 'demo', date, lines: [{ catalogItemId: 'labor', quantity: 1 }] };
   const laborQuote = await read('office', 'quote_document', labor);
   const { document: laborInvoice } = await change('office', 'create_invoice', { ...labor, quoteToken: laborQuote.quote.quoteToken });
   const laborRow = await invoiceRow(read, firstWeek, laborInvoice.id);
@@ -219,9 +221,13 @@ test('catalog registration atomically prices a mixed sale and preserves private 
     await assert.rejects(read('office', 'get_allocation_policy', { catalogItemId: 'ac' }), { code: 'permission-denied' });
     const materialPolicy = await read('finance', 'get_allocation_policy', { catalogItemId: 'material' });
     assert.equal(materialPolicy.policy.operationsBps, 1500);
+    const acMapping = { catalogItemId: 'ac', accountId: 'residential-split', expectedVersion: 0 };
+    await assert.rejects(change('office', 'save_item_account', acMapping), { code: 'permission-denied' });
+    await change('finance', 'save_item_account', acMapping);
+    await change('finance', 'save_item_account', { catalogItemId: 'material', accountId: 'parts-sales', expectedVersion: 0 });
     const cart = { customerId: 'demo', date, lines: [
-      { catalogItemId: 'ac', accountId: 'residential-split', quantity: 1 },
-      { catalogItemId: 'material', accountId: 'parts-sales', quantity: 1 },
+      { catalogItemId: 'ac', quantity: 1 },
+      { catalogItemId: 'material', quantity: 1 },
     ] };
     const { quote } = await read('office', 'quote_document', cart);
     assertPrivateTermsAbsent(quote);

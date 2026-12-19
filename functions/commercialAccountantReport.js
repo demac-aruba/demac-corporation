@@ -3,7 +3,7 @@
 const { FieldPath, Timestamp } = require('firebase-admin/firestore');
 const { advanceResolver } = require('./commercialAdvanceLink');
 
-const { adjustmentRows, movementRows, verifyReportAdjustments } = require('./commercialOperatingStatement');
+const { adjustmentRows, movementRows, verifyReportAdjustments, attachWorkOrderIssues } = require('./commercialOperatingStatement');
 const SOURCES = ['documents', 'expenses', 'payments', 'adjustments', 'inventoryMovements'];
 const DAY = 86_400_000;
 
@@ -83,6 +83,7 @@ function documentRows(source, id, rec) {
     }
     sum += cents;
     if (account.type === 'inventory_asset') inventoryCents += cents;
+    const stock = account.type === 'inventory_asset' ? line.purchase || line.stockOrder : null;
     return { kind: sale ? 'invoice' : account.type === 'inventory_asset' ? 'inventory_purchase' : 'expense',
       date: rec.date, documentId: id, number: sale ? rec.number : rec.reference || id,
       accountId: account.id, accountCode: account.code, accountName: account.name,
@@ -90,10 +91,11 @@ function documentRows(source, id, rec) {
       accountPath: account.path.map(parent => parent.name).join(' / '),
       description: line.description || line.label || '', amountCents: cents,
       party: sale ? rec.customerName || rec.customerId : rec.supplier || '',
-      itemKind: sale ? line.kind : line.purchase?.itemKind || '', quantity: sale ? line.quantity : line.purchase?.quantity ?? null,
-      unit: line.inventoryUnit || line.purchase?.unit || '', sku: line.sku || '',
+      itemKind: sale ? line.kind : stock?.itemKind || '', quantity: sale ? line.quantity : stock?.quantity ?? null,
+      unit: line.inventoryUnit || stock?.unit || '', sku: line.sku || stock?.sku || '',
+      ...(stock?.locationId ? { locationId: stock.locationId } : {}),
       ...(sale ? { invoiceId: id, discountCents: line.discountCents || 0, appointmentId: rec.sourceAppointmentId || '' } : {}),
-      catalogItemId: line.catalogItemId || line.purchase?.itemId || '', reference: rec.reference || '', method: '',
+      catalogItemId: line.catalogItemId || stock?.itemId || '', reference: rec.reference || '', method: '',
       lineId: line.lineId || line.id || String(index + 1), currency: 'AWG' };
   });
   requireRecord(Number.isSafeInteger(sum) && sum === rec.totalCents);
@@ -154,15 +156,17 @@ async function receiptRows(reader, root, docs, cutoff) {
       r.amountCents > 0 && date && (!r.receivedDate || r.receivedDate === date));
     const native = r.source === 'demac-commercial';
     const advance = native && Object.hasOwn(r, 'estimateId');
+    const refund = r.kind === 'deposit_refund';
+    if (refund) requireRecord(advance && doc.id === r.id);
     const invoice = advance && await resolveAdvance(r);
     if (native && !advance) requireRecord(typeof r.invoiceId === 'string' && r.invoiceId.length > 0);
     const number = advance ? (invoice && (!cutoff || invoice.date <= cutoff) ? invoice.id : r.estimateId)
       : native ? r.invoiceId : invoiceNumbers.get(r.appointmentId);
-    const description = advance ? 'Anticipo de ' + r.estimateId :
+    const description = refund ? 'Devolución de anticipo de ' + r.estimateId : advance ? 'Anticipo de ' + r.estimateId :
       number ? 'Cobro registrado' : 'Cobro de cita pendiente de vincular a factura';
-    return [{ kind: 'receipt', date, documentId: doc.id, number: number || '', accountId: '', accountCode: '',
+    return [{ kind: refund ? 'refund' : 'receipt', date, documentId: doc.id, number: number || '', accountId: '', accountCode: '',
       accountName: '', accountPath: '', accountHierarchy: [], description: r.number ? description + ' · ' + r.number : description,
-      amountCents: r.amountCents, party: r.customerName || r.customerId || '', itemKind: '', quantity: null,
+      amountCents: refund ? -r.amountCents : r.amountCents, party: r.customerName || r.customerId || '', itemKind: '', quantity: null,
       sku: '', catalogItemId: '', reference: r.reference || '', method: r.method, lineId: doc.id,
       currency: 'AWG', invoiceId: number && number !== r.estimateId ? number : '', appointmentId: r.appointmentId || '' }];
   }));
@@ -192,6 +196,7 @@ async function readAccountantReport({ db, root, data }) {
         source === 'adjustments' ? await adjustmentRows(reader, root, docs) :
         source === 'inventoryMovements' ? await movementRows(reader, root, docs) :
         docs.flatMap(doc => documentRows(source, doc.id, doc.data()));
+      if (source === 'documents') await attachWorkOrderIssues({ db, reader, root, docs, rows, period: data });
       requireRecord(rows.every(row => businessDate(row.date) && row.date >= data.from && row.date <= data.to));
       const last = docs.at(-1);
       const nextCursor = snap.size > limit ? encodeCursor(data, stage, snapshotTime, [last.data()[dateField], last.id], SOURCES.length)

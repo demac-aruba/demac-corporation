@@ -156,7 +156,7 @@ export async function printCommercialDocument(id: string, adjustmentId?: string)
           'p',
           [
             receipt.number,
-            !estimate && receipt.estimateId ? 'Deposit' : '',
+            receipt.kind === 'deposit_refund' ? 'Deposit refund' : !estimate && receipt.estimateId ? 'Deposit' : '',
             receipt.date,
             methodLabel[receipt.method],
             receipt.reference,

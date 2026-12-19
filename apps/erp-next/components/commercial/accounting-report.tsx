@@ -217,6 +217,32 @@ function AccountantReport({ uid }: { uid: string }) {
               <p className={styles.hint}>
                 Costs reflect the value of each stock issue. Transfers between the warehouse and vans, replenishment funds and cash reserves are excluded from operating income.
               </p>
+              {report.summary.workOrderCosts.size > 0 && (
+                <details className={print.accounts}>
+                  <summary>Matched Work Order Costs ({report.summary.workOrderCosts.size})</summary>
+                  <p className={styles.hint}>Each cost is recorded once on the stock issue date. Prior-period costs are shown here for reference.</p>
+                  <div className={styles.scroll}>
+                    <table className={styles.table} aria-label="Matched work order costs">
+                      <thead>
+                        <tr><th>Invoice / Product</th><th>Work Order / Issue Date / Qty.</th>
+                          <th className={styles.number}>In Period</th><th className={styles.number}>Prior Period</th></tr>
+                      </thead>
+                      <tbody>
+                        {[...report.summary.workOrderCosts].map(([row, item]) => (
+                          <tr key={JSON.stringify([row.documentId, row.lineId])}>
+                            <th scope="row">{row.number}<br />{row.description || row.catalogItemId}</th>
+                            <td>{row.workOrderIssues?.map(issue => (
+                              <div key={issue.movementId}>{issue.workOrderId} · {issue.date} · {issue.quantity} {row.unit}</div>
+                            ))}</td>
+                            <td className={styles.number}>{money(item.costCents - item.priorCents)}</td>
+                            <td className={styles.number}>{money(item.priorCents)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              )}
               <h3>Payments and Purchases for Reconciliation</h3>
               <dl className={styles.totals}>
                 {([

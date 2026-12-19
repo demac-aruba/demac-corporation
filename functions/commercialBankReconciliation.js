@@ -26,7 +26,7 @@ async function bankCandidates(reader, root, source, docs, period) {
     entries.push({ id: source + '/' + id, kind, date, amountCents, reference, method, number });
   }
   if (source === 'payments') {
-    const numbers = new Map();
+    const numbers = new Map(), grouped = new Map();
     for (const doc of docs) {
       const r = doc.data();
       if (r.status !== 'recorded' || !['demac-commercial', 'appointment-operational'].includes(r.source)) continue;
@@ -35,10 +35,35 @@ async function bankCandidates(reader, root, source, docs, period) {
         : !r.estimateId));
       verify(r.number == null || typeof r.number === 'string');
       numbers.set(doc.id, r.number || '');
+      if (r.paymentGroupId !== undefined) {
+        verify(r.source === 'demac-commercial' && r.invoiceId && /^[a-f0-9]{64}$/.test(r.paymentGroupId));
+        grouped.set(doc.id, r);
+      }
+    }
+    // Keep allocations distinct until all snapshot pages have been read. A
+    // transfer can be split across pages, but must be matched as one deposit.
+    if (grouped.size) {
+      const ids = new Set(Array.from(grouped.values(), r => r.paymentGroupId));
+      const commands = await reader.getAll(...Array.from(ids, id => root.collection('commands').doc(id)));
+      const groups = new Map(commands.map(doc => [doc.id, doc.data()]));
+      for (const [id, r] of grouped) {
+        const command = groups.get(r.paymentGroupId);
+        const group = command?.result?.paymentGroup;
+        const part = group?.allocations?.[r.groupIndex];
+        verify(command?.action === 'record_customer_payment' && command.actorId === r.createdBy &&
+          group?.id === r.paymentGroupId && group.customerId === r.customerId &&
+          group.receivedDate === r.receivedDate && group.method === r.method && group.reference === r.reference &&
+          group.amountCents === r.groupTotalCents && Array.isArray(group.allocations) && group.allocations.length === r.groupSize &&
+          part?.receiptId === id && part.number === r.number && part.invoiceId === r.invoiceId &&
+          part.amountCents === r.amountCents);
+      }
     }
     for (const row of await receiptRows(reader, root, docs, period.to)) {
       const number = [numbers.get(row.documentId), row.number || row.appointmentId].filter(Boolean).join(' / ');
-      add('receipt', row.documentId, row.date, row.amountCents, row.reference, row.method, number);
+      add(row.kind === 'refund' ? 'refund' : 'receipt', row.documentId, row.date, row.amountCents, row.reference, row.method, number);
+      const payment = grouped.get(row.documentId);
+      if (payment) entries.at(-1).group = { id: payment.paymentGroupId, index: payment.groupIndex,
+        totalCents: payment.groupTotalCents, size: payment.groupSize };
     }
     return entries;
   }
