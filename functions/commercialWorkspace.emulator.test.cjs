@@ -24,8 +24,10 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
   const write=(action,data)=>call(action,data,randomUUID());
   try {
     await assert.rejects(service.execute('field',{action:'get_report',data:{from:day,to:day}}),{code:'permission-denied'});
+    await write('save_item_account', { catalogItemId: 'product', accountId: 'residential-split', expectedVersion: 0 });
+    await write('save_item_account', { catalogItemId: 'install', accountId: 'labor-installation', expectedVersion: 0 });
     const input={customerId:'customer',propertyId:'site',date:day,lines:[
-      {catalogItemId:'product',accountId:'residential-split',quantity:1},{catalogItemId:'install',accountId:'labor-installation',quantity:1}]};
+      {catalogItemId:'product',quantity:1},{catalogItemId:'install',quantity:1}]};
     const {quote}=await call('quote_document',input);
     const {document:est}=await write('create_estimate',{...input,quoteToken:quote.quoteToken});
     assert.equal(est.number,'DEMAC-EST-2026-485446');
@@ -42,12 +44,16 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     const paid=await call('record_invoice_payment',receipt,payId);
     const repeated=await call('record_invoice_payment',receipt,payId);
     assert.deepEqual(repeated.receipt,paid.receipt);assert.equal(paid.document.balanceCents,75000);
+    const customer = { customerId: 'customer' };
+    await assert.rejects(service.execute('field', { action: 'get_customer_balance', data: customer }), { code: 'permission-denied' });
+    assert.deepEqual(await call('get_customer_balance', customer),
+      { ...customer, invoiceCount: 1, amountDueCents: 75000, refundDueCents: 0 });
     const physical={invoiceId:invoice.id,lineId:invoice.lines[0].id,locationId:'WH-MAIN',operation:'reserve',expectedStockVersion:0};
     await write('update_invoice_stock',physical);
     await write('update_invoice_stock',{...physical,operation:'deliver',expectedStockVersion:1,recipient:'Recepción de prueba'});
     await assert.rejects(write('update_invoice_stock',{...physical,lineId:invoice.lines[1].id}),{code:'product_line_required'});
     const {expense}=await write('save_expense',{expectedVersion:0,currency:'AWG',date:day,supplier:'Proveedor de prueba',reference:'BILL-1',lines:[
-      {accountId:'fuel',description:'Gasolina',amountCents:4000},{accountId:'inventory-equipment',description:'Compra de un split',amountCents:60000}]});
+      {accountId:'fuel',description:'Gasolina',amountCents:4000},{accountId:'inventory-equipment',description:'Compra de un split',amountCents:60000,stockOrder:{itemId:'product',itemKind:'product',quantity:1,locationId:'WH-MAIN'}}]});
     const purchase={expenseId:expense.id,lineId:expense.lines[1].lineId,itemKind:'product',itemId:'product',locationId:'WH-MAIN',quantity:1,expectedExpenseVersion:expense.version};
     const purchaseId=randomUUID();
     await call('receive_expense_stock',purchase,purchaseId);await call('receive_expense_stock',purchase,purchaseId);

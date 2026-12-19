@@ -210,3 +210,13 @@ The measured-stock extension keeps on-hand metres and roll identities in the exi
 | Reconcile a period, check openings or simulate funding | Authorized reports read commercial records, stock, movements, payment and fulfillment evidence. Browser-only CSV comparisons and what-if amounts produce no bank instruction, opening entry or approval. | Finance, privileged roles and auditors, authorized again on every report page |
 
 The [decision record](adrs/demac-native-commerce-20261207.md) describes the operating statement, opening comparison, treasury controls and activation sequence. There is no change to provider, technician, payroll or direct database permissions.
+
+## Catalog and payment controls proposed on 19 December 2026
+
+| Operation | Authority and evidence | Access |
+| --- | --- | --- |
+| Assign revenue to a product, service or Booking preset | Commercial Workspace verifies the active income account, identity and expected mapping version. The issued line stores the assignment. | Finance and privileged administrators |
+| Change catalog selling prices or the BTU matrix | Catalog command compares the effective tariff. Firestore rules protect the shared matrix. | Administrators |
+| Record one receipt across multiple invoices | Commercial Workspace validates one customer and all invoice balances. Numbered allocations belong to one command. Booking owns its own receipts. | Office and Finance may record. Finance reviews and voids all allocations together. |
+| Review a direct collection or returned advance | Commercial Workspace checks the original receipt, linked evidence, versions, reason and actor. A completed return has its own number. | Finance and privileged administrators |
+| Read a customer balance or match work order costs | CRM reads the customer's reconciled invoices. Operating Statement uses historical Inventory Authority records. Neither projection writes balances. | Existing commercial readers for balances and authorized reporting roles for costs |

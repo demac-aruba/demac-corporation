@@ -14,12 +14,15 @@ import {
   parseAfl,
   saleQuantity,
   saleRate,
-  statusLabel,
+  invoiceDueDate,
+  paymentStatus,
   type CommercialDocument,
   type SaleLine,
   type SourceReceipt,
   type StockLine,
 } from './documents-types';
+import { PaymentReview } from './payment-review';
+import { VoidCustomerPayment } from './customer-payment';
 import { InvoiceAdjustments } from './documents-adjustments';
 import { printCommercialDocument } from './documents-print';
 import type { SubmitCommand } from './documents-editor';
@@ -303,6 +306,7 @@ export function DocumentDetail({
     [loadingReceipts, setLoadingReceipts] = useState(false);
   const summary = result.paymentSummary;
   const estimate = doc.type === 'estimate';
+  const invoiceDue = due || invoiceDueDate(invoiceDate, doc.terms);
   const discountCents = discountTotal(doc.lines);
   const amountCents = parseAfl(amount);
   const canCollect =
@@ -342,7 +346,7 @@ export function DocumentDetail({
           estimateId: doc.id,
           expectedVersion: doc.version,
           date: invoiceDate,
-          dueDate: due,
+          dueDate: invoiceDue,
         });
       if (mode === 'payment') {
         if (!canCollect || !summary || !amountCents || amountCents > summary.balanceCents)
@@ -377,7 +381,7 @@ export function DocumentDetail({
         <div>
           <h2>{doc.number}</h2>
           <p>
-            {documentLabel[doc.type]} · {statusLabel[doc.status]}
+            {documentLabel[doc.type]} · {paymentStatus({ ...doc, ...summary, paymentWarning: result.paymentWarning })}
           </p>
         </div>
         <div className={styles.actions}>
@@ -422,7 +426,7 @@ export function DocumentDetail({
           <thead>
             <tr>
               <th>Item</th>
-              <th>Income account</th>
+              {access.canClassify && <th>Income account</th>}
               <th>Qty.</th>
               <th>Price</th>
               {discountCents > 0 && <th>Discount</th>}
@@ -436,7 +440,7 @@ export function DocumentDetail({
                   {l.label}
                   {l.description && <small>{l.description}</small>}
                 </td>
-                <td>{l.account ? l.account.code + ' · ' + l.account.name : l.accountId}</td>
+                {access.canClassify && <td>{l.account ? l.account.code + ' · ' + l.account.name : l.accountId}</td>}
                 <td>{saleQuantity(l)}</td>
                 <td>{saleRate(l)}</td>
                 {discountCents > 0 && <td>{l.discountCents ? money(l.discountCents) : '—'}</td>}
@@ -566,7 +570,7 @@ export function DocumentDetail({
                 </label>
                 <label>
                   Due date
-                  <input type="date" min={invoiceDate} value={due} onChange={(e) => setDue(e.target.value)} />
+                  <input type="date" min={invoiceDate} value={invoiceDue} onChange={(e) => setDue(e.target.value)} />
                 </label>
               </div>
             )}
@@ -647,13 +651,21 @@ export function DocumentDetail({
         <div>
           <h3>{estimate ? 'Recorded Deposits' : 'Recorded Payments'}</h3>
           {receipts.map((r) => (
-            <p key={r.id}>
-              {r.status === 'voided' && 'VOID · '}
-              {r.number && r.number + ' · '}
-              {!estimate && r.estimateId && 'Deposit · '}
-              {r.date} · {methodLabel[r.method] || r.method} · {money(r.amountCents)}
-              {r.reference && ' · ' + r.reference}
-            </p>
+            <div className={styles.entry} key={[doc.id,doc.version,r.id].join('/')}>
+              <p>
+                {r.status === 'voided' && 'VOID · '}
+                {r.number && r.number + ' · '}
+                {r.kind === 'deposit_refund' ? 'Deposit refund · ' : !estimate && r.estimateId && 'Deposit · '}
+                {r.date} · {methodLabel[r.method] || r.method} · {money(r.amountCents)}
+                {r.reference && ' · ' + r.reference}
+                {r.paymentGroupId && ' · Part of a customer payment for ' + money(r.groupTotalCents || 0)}
+                {r.reviewCount && r.status !== 'voided' ? ' · Corrected' : ''}
+              </p>
+              {access.canClassify && !doc.sourceAppointmentId && !result.paymentWarning && r.kind !== 'deposit_refund' && <>
+                <PaymentReview doc={doc} receipt={r} locked={locked || !!mode} onSubmit={onSubmit} />
+                {r.paymentGroupId && r.status === 'recorded' && <VoidCustomerPayment receipt={r} locked={locked || !!mode} onSubmit={onSubmit} />}
+              </>}
+            </div>
           ))}
           {receiptCursor && (
             <button

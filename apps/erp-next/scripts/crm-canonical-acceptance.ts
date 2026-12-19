@@ -197,6 +197,16 @@ async function run() {
   assert.equal(searchLiveCrmCustomers(snapshot, 'ABC Aruba N.V.').length, 0, 'the canonical layer must not inject the former demo customer fixture');
   assert.equal(searchLiveCrmCustomers(snapshot, 'Archived Relationship').length, 0, 'inactive clients should be hidden by default');
   assert.deepEqual(searchLiveCrmCustomers(snapshot, 'Archived Relationship', { includeInactive: true }).map((item) => item.client.id), ['client-archived'], 'inactive clients should remain available to an explicit archive view');
+  const billing = buildLiveCrmSnapshot({ ...empty, clients:[
+    { id:'company-a', name:'Reception', billingName:'Workshop Commercial', phone:'555-0100' },
+    { id:'company-b', name:'Reception', legalName:'Store Limited', companyName:'Boutique', phone:'+297 555-0101' },
+  ] });
+  for (const query of ['workshop', '2975550100', '+297 555-0100']) {
+    assert.deepEqual(searchLiveCrmCustomers(billing, query).map(g => g.client.id), ['company-a']);
+  }
+  for (const query of ['store limited', 'boutique', '5550101']) {
+    assert.deepEqual(searchLiveCrmCustomers(billing, query).map(g => g.client.id), ['company-b']);
+  }
   assert.equal(matchesLiveCrmContactSearch(['José Álvarez', '+297 588-1212'], 'jose alvarez'), true, 'contact linking search should ignore accents');
   assert.equal(matchesLiveCrmContactSearch(['José Álvarez', '+297 588-1212'], '2975881212'), true, 'contact linking search should ignore phone formatting');
 

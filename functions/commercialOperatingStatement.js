@@ -3,6 +3,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { arubaDate } = require('./commercialSalesTax');
 const { adjustmentBalance, verifyPostedAdjustments } = require('./commercialAdjustments');
+const { isMeterUnit, isPieceUnit } = require('./inventoryUnits');
 
 function verify(valid) {
   if (!valid) throw Object.assign(new Error('Los documentos, movimientos o importes del período requieren conciliación.'), {
@@ -110,8 +111,8 @@ function movementRow(doc, event, sale, original) {
     currency: 'AWG',
   };
   const review = reviewReason => ({ ...base, kind: 'review', amountCents: null, reviewReason });
-  if (kind === 'review') return review('Diferencia de inventario pendiente de clasificación.');
-  if (!event) return review('Falta la valoración del movimiento.');
+  if (kind === 'review') return review('Review the inventory discrepancy.');
+  if (!event) return review('The inventory movement has no recorded valuation.');
   verify(event.movementId === doc.id && event.itemId === move.itemId && event.itemKind === move.itemKind &&
     event.quantity === move.quantity && event.type === move.type && event.date === date &&
     (event.rollId || '') === (move.rollId || '') && (event.sourceLocationId || '') === (move.sourceLocationId || ''));
@@ -120,7 +121,7 @@ function movementRow(doc, event, sale, original) {
   let amountCents = event.costCents;
   if (kind === 'delivery') {
     const { invoice, delivery } = sale || {};
-    if (!invoice || !delivery) return review('Falta el vínculo entre entrega y línea facturada.');
+    if (!invoice || !delivery) return review('Match the delivery to its invoice line.');
     const line = invoice.lines.find(item => item.id === delivery.lineId);
     verify(invoice.type === 'invoice' && invoice.status === 'issued' && invoice.id === move.saleId &&
       invoice.customerId === move.customerId && invoice.date <= date && invoice.currency === 'AWG' &&
@@ -133,6 +134,8 @@ function movementRow(doc, event, sale, original) {
     amountCents = event.matchedPhysicalCents;
   } else if (kind === 'work_order') {
     verify(move.workOrderId && event.workOrderId === move.workOrderId);
+    verify(!move.saleId && !event.saleId && !move.originalMovementId &&
+      (!event.occurredAt || event.occurredAt === move.occurredAt));
     // Before the separate cost field, hub and measured-roll issues were valued
     // on consumption. An undocumented van issue cannot infer a cost of zero.
     if (!Object.hasOwn(event, 'costCents') &&
@@ -141,7 +144,7 @@ function movementRow(doc, event, sale, original) {
     verify(move.inspected === true && identifier(event.originalMovementId) && identifier(event.originalSaleId) &&
       move.originalMovementId === event.originalMovementId && move.originalSaleId === event.originalSaleId &&
       event.destinationLocationId === move.destinationLocationId && event.costCents === event.amountCents);
-    if (!original || original.matchedPhysicalCents == null) return review('Falta el costo de la entrega original.');
+    if (!original || original.matchedPhysicalCents == null) return review('The original delivery has no recorded cost.');
     const total = Math.round(original.quantity * 1000), units = Math.round(move.quantity * 1000);
     const cost = original.matchedPhysicalCents;
     verify(original.type === 'commercial_reservation_committed' && original.movementId === event.originalMovementId &&
@@ -158,7 +161,7 @@ function movementRow(doc, event, sale, original) {
         BigInt(-amountCents) <= (numerator + BigInt(total - 1)) / BigInt(total));
     }
   }
-  if (amountCents == null) return review('Falta el costo de salida documentado.');
+  if (amountCents == null) return review('The stock issue has no documented cost.');
   verify(Number.isSafeInteger(amountCents) && (kind === 'return' ? amountCents <= 0 : amountCents >= 0));
   return { ...base, amountCents };
 }
@@ -192,4 +195,110 @@ async function movementRows(reader, root, docs) {
   return selected.map(doc => movementRow(doc, values.get(doc.id), sales.get(doc.id), values.get(doc.data().originalMovementId)));
 }
 
-module.exports = { adjustmentRows, movementRows, verifyReportAdjustments };
+// Appointment invoices never produce a warehouse delivery. Reconcile to the
+// original work order issues inside the same read-only snapshot as the invoice.
+// The issue rows keep their consumption dates and remain the sole COGS entries.
+const inactive = value => ['cancelled', 'canceled', 'cancelada', 'temporary_hold', 'reserva temporal']
+  .includes(String(value || '').toLowerCase());
+const quantityMillis = value => {
+  const millis = Math.round(value * 1000);
+  return positive(millis) && millis / 1000 === value ? millis : null;
+};
+
+async function matchAppointment({ db, reader, root, period }, invoice, products) {
+  const appointmentId = invoice.sourceAppointmentId;
+  const pending = reason => { for (const row of products) row.reviewReason = reason; };
+  const identityReview = 'Verify the invoice, appointment and work order references for this customer and property.';
+  if (!identifier(appointmentId) || !invoice.customerId || !invoice.propertyId ||
+      invoice.id !== products[0].documentId || invoice.id !== invoice.number || !positive(invoice.sourceChargeVersion))
+    return pending(identityReview);
+  const [claim, appointmentDoc] = await reader.getAll(
+    root.collection('appointmentInvoices').doc(appointmentId), db.collection('appointments').doc(appointmentId));
+  const appointment = appointmentDoc.data();
+  const ownedByCustomer = record => record && record.appointmentId === appointmentId &&
+    (record.clientId || record.customerId) === invoice.customerId &&
+    (!record.customerId || record.customerId === invoice.customerId) &&
+    record.propertyId === invoice.propertyId && !inactive(record.status);
+  if (!appointment || (appointment.id && appointment.id !== appointmentId) ||
+      (appointment.appointmentId && appointment.appointmentId !== appointmentId) ||
+      appointment.customerId !== invoice.customerId || appointment.propertyId !== invoice.propertyId ||
+      inactive(appointment.status) || claim.data()?.invoiceId !== invoice.id ||
+      claim.data().sourceChargeVersion !== invoice.sourceChargeVersion) return pending(identityReview);
+  // Later receipts can advance the charge version. The agreed lines cannot
+  // change after the invoice claim, even if the catalog changes.
+  const { version, final } = appointment.jobCharges || {};
+  if (!positive(version) || version < invoice.sourceChargeVersion || final?.currency !== 'AWG' ||
+      final.totalCents !== invoice.totalCents || !Array.isArray(final.lines) || final.lines.length !== invoice.lines.length ||
+      new Set(final.lines.map(line => line?.id)).size !== final.lines.length ||
+      products.some(row => !final.lines.some(line => line?.id === row.lineId && line.serviceId === row.catalogItemId &&
+        line.quantityMillis === quantityMillis(row.quantity) && line.totalCents === row.amountCents))) {
+    return pending('The confirmed appointment charges and the invoice lines require reconciliation.');
+  }
+  const orderIds = appointment.workOrderIds ?? (appointment.workOrderId ? [appointment.workOrderId] : []);
+  if (!Array.isArray(orderIds) || !orderIds.length || orderIds.length > 12 || !orderIds.every(identifier) ||
+      (appointment.workOrderId && !orderIds.includes(appointment.workOrderId)) ||
+      new Set(orderIds).size !== orderIds.length) return pending(identityReview);
+  const orders = await reader.getAll(...orderIds.map(id => db.collection('workOrders').doc(id)));
+  if (orders.some(doc => !ownedByCustomer(doc.data()) || (doc.data().id && doc.id !== doc.data().id)))
+    return pending(identityReview);
+  const fulfillments = await reader.get(root.collection('documents').doc(invoice.id).collection('fulfillments').limit(1));
+  if (!fulfillments.empty) return pending('Check for duplicate fulfillment of an appointment product.');
+
+  // Never choose a subset that happens to equal the billed amount. Check all
+  // issues of the same catalog identity across the entire appointment through
+  // the cutoff, including support vans and cuts from separate rolls.
+  const itemIds = new Set(products.map(row => row.catalogItemId));
+  const issues = [];
+  let remaining = 120;
+  for (const id of orderIds) {
+    const moves = await reader.get(db.collection('inventoryMovements').where('workOrderId', '==', id).limit(remaining + 1));
+    if (moves.size > remaining) return pending('This appointment has too many stock movements for automatic matching.');
+    remaining -= moves.size;
+    for (const doc of moves.docs) {
+      const move = doc.data();
+      if (move.itemKind !== 'product' || !itemIds.has(move.itemId)) continue;
+      if (!Number.isFinite(Date.parse(move.occurredAt))) return pending('Review the stock issue date.');
+      if (arubaDate(new Date(move.occurredAt)) > period.to) continue;
+      if (move.type !== 'issue_to_work_order' || move.workOrderId !== id ||
+          (move.appointmentId && move.appointmentId !== appointmentId) ||
+          (move.customerId && move.customerId !== invoice.customerId) ||
+          (move.propertyId && move.propertyId !== invoice.propertyId) || !move.sourceLocationId || move.destinationLocationId)
+        return pending('Review conflicting stock movements for this appointment.');
+      issues.push(doc);
+    }
+  }
+  const valued = await movementRows(reader, root, issues);
+  for (const row of products) {
+    const matches = valued.filter(issue => issue.catalogItemId === row.catalogItemId);
+    if (!row.catalogItemId || products.filter(p => p.catalogItemId === row.catalogItemId).length !== 1) {
+      row.reviewReason = 'The same product appears on multiple lines or has no catalog ID. Verify its allocation.';
+    } else if (!matches.length) {
+      row.reviewReason = 'No matching product issue was found on the appointment work orders by the cutoff.';
+    } else if (matches.some(issue => issue.kind !== 'work_order' || issue.amountCents == null)) {
+      row.reviewReason = 'Verify the original cost of the work order issue.';
+    } else if (matches.some(issue => !quantityMillis(issue.quantity) ||
+        (isPieceUnit(row.unit) && !Number.isInteger(issue.quantity)) ||
+        (issue.rollId && !isMeterUnit(row.unit)) ||
+        (issue.unit && row.unit && issue.unit !== row.unit &&
+          !(isMeterUnit(issue.unit) && isMeterUnit(row.unit)) && !(isPieceUnit(issue.unit) && isPieceUnit(row.unit)))) ||
+        matches.reduce((sum, issue) => sum + quantityMillis(issue.quantity), 0) !== quantityMillis(row.quantity)) {
+      row.reviewReason = 'Verify the quantity and unit issued across all work orders for this product.';
+    } else {
+      row.workOrderIssues = matches.map(issue => ({
+        movementId: issue.movementId, workOrderId: issue.reference, quantity: issue.quantity,
+        date: issue.date, priorPeriod: issue.date < period.from, costCents: issue.amountCents,
+      }));
+    }
+  }
+}
+
+async function attachWorkOrderIssues(context) {
+  const products = context.rows.filter(row => row.kind === 'invoice' && row.appointmentId && row.itemKind === 'product');
+  const sales = context.docs.filter(doc => products.some(row => row.documentId === doc.id));
+  for (let i = 0; i < sales.length; i += 4) {
+    await Promise.all(sales.slice(i, i + 4).map(doc =>
+      matchAppointment(context, doc.data(), products.filter(row => row.documentId === doc.id))));
+  }
+}
+
+module.exports = { adjustmentRows, movementRows, verifyReportAdjustments, attachWorkOrderIssues };

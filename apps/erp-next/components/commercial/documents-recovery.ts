@@ -15,6 +15,9 @@ const actions = new Set([
   'record_invoice_payment',
   'issue_credit_note',
   'record_invoice_refund',
+  'review_payment',
+  'record_customer_payment',
+  'void_customer_payment',
   'record_estimate_payment',
   'save_item_account',
 ]);

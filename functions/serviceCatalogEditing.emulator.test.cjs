@@ -63,3 +63,21 @@ test('real pagination reads beyond a full page and detects a duplicate on the la
  const second=await call('list_managed_catalog',{cursor:first.body.nextCursor});assert.equal(second.body.items.length,5);assert.equal(second.body.nextCursor,null);
  const duplicate=await call('save_catalog_item',{id:'new',expectedToken:null,patch:{...service,serviceDefinition:{...service.serviceDefinition,bookingCode:'synthetic_204'}}});assert.equal(duplicate.status,409);
 });
+
+test('only an active admin may write BTU prices while office retains other settings access', async () => {
+  await db.doc('users/supervisor').set({active:true,role:'supervisor'});
+  const ref = uid => doc(environment.authenticatedContext(uid).firestore(), 'businessSettings/company-service-pricing-rules');
+  for (const uid of ['office','supervisor','inactive','reader']) await assertFails(setDoc(ref(uid),{version:1}));
+  await assertSucceeds(setDoc(ref('admin'),{version:1}));
+  for (const uid of ['office','supervisor']) {
+    await assertSucceeds(getDoc(ref(uid)));
+    await assertFails(updateDoc(ref(uid),{version:2}));
+    await assertFails(deleteDoc(ref(uid)));
+    await assertSucceeds(setDoc(doc(environment.authenticatedContext(uid).firestore(),'businessSettings/office-test'),{version:1}));
+  }
+  await assertSucceeds(updateDoc(ref('admin'),{version:2}));
+  await assertSucceeds(deleteDoc(ref('admin')));
+  const rejected=await call('save_catalog_item',{id:'new',expectedToken:null,patch:{...service,basePrice:0}});
+  assert.equal(rejected.status,403);
+  assert.equal((await db.doc('services/new').get()).exists,false);
+});

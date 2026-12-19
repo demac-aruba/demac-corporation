@@ -125,9 +125,12 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal((await counts('limpiador', 'material'))[VAN].onHand, 3);
 
     const cart = {
-      customerId: 'sample', date: day, lines: [{ catalogItemId: 'split', accountId: 'residential-split', quantity: 1 },
-      { catalogItemId: 'cobre', accountId: 'parts-sales', quantity: 0.5 }]
+      customerId: 'sample', date: day, lines: [{ catalogItemId: 'split', quantity: 1 },
+      { catalogItemId: 'cobre', quantity: 0.5 }]
     };
+    await assert.rejects(call('quote_document', cart), { code: 'item_account_required' });
+    await write('save_item_account', { catalogItemId: 'split', accountId: 'residential-split', expectedVersion: 0 });
+    await write('save_item_account', { catalogItemId: 'cobre', accountId: 'parts-sales', expectedVersion: 0 });
     const { quote } = await call('quote_document', cart);
     const { document: invoice } = await write('create_invoice', { ...cart, quoteToken: quote.quoteToken });
     assert.equal(invoice.totalCents, 100400);
@@ -189,9 +192,11 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal(expense.totalCents, 18000);
     assert.equal(expense.landedTotalCents, 27540);
     await receive(expense.lines[0], 1);
+    await write('save_item_account', { catalogItemId: 'cassette', accountId: 'commercial-cassette', expectedVersion: 0 });
     async function billAndCollect(catalogItemId, accountId, amount, reference) {
-      const cart = { customerId: 'sample', date: day, lines: [{ catalogItemId, accountId, quantity: 1 }] };
+      const cart = { customerId: 'sample', date: day, lines: [{ catalogItemId, quantity: 1 }] };
       const { quote } = await call('quote_document', cart);
+      assert.equal(quote.lines[0].accountId, accountId);
       const { document } = await write('create_invoice', { ...cart, quoteToken: quote.quoteToken });
       await write('record_invoice_payment', {
         invoiceId: document.id, expectedVersion: document.version,
@@ -237,6 +242,7 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal(await getDoc('services/cleaning'), undefined);
     assert.equal(await getDoc(ROOT + '/allocationPolicies/item-cleaning'), undefined);
     await saveCleaning(0);
+    await write('save_item_account', { catalogItemId: 'cleaning', accountId: 'labor-split', expectedVersion: 0 });
     const cleaning = await billAndCollect('cleaning', 'labor-split', '100', 'DEMO-LIMPIEZA');
     const currentSnapshot = ROOT + '/allocationSnapshots/' + cleaning.id;
     assert.equal((await getDoc(currentSnapshot)).lines[0].consumablesCostCents, 0);

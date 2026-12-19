@@ -25,6 +25,10 @@ test('splits one supplier bill into operating and inventory rows, preserves line
     {id:'x',actorId:'synthetic',at:'2026-12-01T15:00:00Z'});
   const rows = documentRows('expenses','x',exp);
   assert.deepEqual(rows.map(r=>[r.kind,r.amountCents,r.lineId]),[['expense',1000,'line-1-1'],['inventory_purchase',9000,'line-1-2']]);
+  exp.lines[1].stockOrder={itemId:'part',itemKind:'product',sku:'P-1',quantity:3,unit:'each',locationId:'WH-MAIN'};
+  const [,stock]=documentRows('expenses','x',exp);
+  assert.deepEqual([stock.catalogItemId,stock.itemKind,stock.sku,stock.quantity,stock.unit,stock.locationId],
+    ['part','product','P-1',3,'each','WH-MAIN']);
   assert.throws(()=>documentRows('expenses','x',{...exp,inventoryCents:0}),{code:'report_reconciliation'});
   assert.deepEqual(documentRows('expenses','x',{...exp,status:'void'}),[]);
 });

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { TransactionalFirestore } = require('./test-support/transactionalFirestore');
 const { RESERVATION_POLICY_ID } = require('./commercialSalesAuthority');
+const { createCommercialWorkspace } = require('./commercialWorkspace');
 const { readAppointmentForInvoice, readInvoiceStock, processInvoiceStock, receiveExpenseStock } = require('./commercialOperations');
 
 const now = '2026-12-07T17:00:00.000Z';
@@ -134,7 +135,10 @@ test('confirming supplier receipt moves units once into a selected location with
   const path = 'commercialWorkspaces/DEMAC/expenses/exp1';
   db.write(path, { id: 'exp1', currency: 'AWG', status: 'active', version: 1, supplier: 'Mayorista',
     totalCents: 60000, inventoryCents: 55000, expenseCents: 5000, lines: [
-      { lineId: 'compra', account: { type: 'inventory_asset' }, amountCents: 55000 },
+      { lineId: 'compra', account: { type: 'inventory_asset' }, amountCents: 54900,
+        stockOrder: { itemId:'p1', itemKind:'product', locationId:'OFFICE-MAIN', quantity:3, sku:'', unit:'unit', use:'equipment' } },
+      { lineId: 'bolts', account: { type: 'inventory_asset' }, amountCents: 100,
+        stockOrder: { itemId:'bolts', itemKind:'material', locationId:'OFFICE-MAIN', quantity:1, sku:'', unit:'unidad', use:'internal' } },
       { lineId: 'gasolina', account: { type: 'expense' }, amountCents: 5000 },
     ] });
   const receive = (options = {}) => db.runTransaction(async tx => {
@@ -147,7 +151,8 @@ test('confirming supplier receipt moves units once into a selected location with
   await assert.rejects(receive({ lineId: 'gasolina' }), { code: 'inventory_asset_required' });
   await assert.rejects(receive({ quantity: 0.5 }), { code: 'invalid_stock_quantity' });
   db.write('warehouseInventory/bolts', { id: 'bolts', name: 'Pernos', unit: 'unidad', quantity: 0, active: true });
-  await assert.rejects(receive({ itemKind: 'material', itemId: 'bolts', quantity: 0.5 }), { code: 'invalid_stock_quantity' });
+  await assert.rejects(receive({ itemKind: 'material', itemId: 'bolts', quantity: 0.5 }), { code: 'purchase_identity' });
+  await assert.rejects(receive({ lineId:'bolts', itemKind:'material', itemId:'bolts', quantity:0.5 }), {code:'invalid_stock_quantity'});
   const attempts = await Promise.allSettled([receive(), receive()]);
   assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
   const revised = db.read(path);
@@ -166,9 +171,10 @@ test('confirming supplier receipt moves units once into a selected location with
 test('receiving a fractional material preserves warehouse balances when selected location is a van', async () => {
   const { db } = fixture();
   db.write('vans/v1', { name: 'VAN-1', active: true });
-  db.write('warehouseInventory/material1', { id: 'material1', name: 'Cobre', quantity: 10.5, minimum: 0 });
+  db.write('warehouseInventory/material1', { id: 'material1', name: 'Cobre', unit:'kg', quantity: 10.5, minimum: 0 });
   const expense = { id: 'exp2', currency: 'AWG', status: 'active', version: 1,
-    lines: [{lineId: 'cobre', account: {type: 'inventory_asset'}, amountCents: 10000}], inventoryCents: 10000 };
+    lines: [{lineId: 'cobre', account: {type: 'inventory_asset'}, amountCents: 10000,
+      stockOrder: {itemId:'material1', itemKind:'material', locationId:'v1', quantity:3.375, sku:'', unit:'kg', use:'internal'} }], inventoryCents: 10000 };
   await db.runTransaction(tx => receiveExpenseStock({ db, tx, expense, actor: {uid: 'office'}, now, input: {
     expenseId: 'exp2', lineId: 'cobre', expectedExpenseVersion: 1, itemKind: 'material', itemId: 'material1',
     locationId: 'v1', quantity: 3.375,
@@ -223,4 +229,79 @@ test('concurrent refinalization and invoice issuance cannot commit different off
   const claim = db.read('commercialWorkspaces/DEMAC/appointmentInvoices/a1');
   if (claim) assert.equal(claim.issuedCents, db.read('appointments/a1').jobCharges.final.totalCents);
   else assert.equal(db.read('appointments/a1').jobCharges.final.totalCents, 25000);
+});
+
+function expenseWorkspace() {
+  const { db } = fixture();
+  db.write('users/office', { role:'office', active:true });
+  db.write('users/finance', { role:'finance', active:true });
+  db.write('warehouseInventory/wire', {name:'Cable', sku:'W-01', unit:'m', quantity:0});
+  const service = createCommercialWorkspace({ db, clock:() => new Date(now), getConfig:() => ({ enabled:true }) });
+  const call = (action, data, uid='office', requestId=require('node:crypto').randomUUID()) =>
+    service.execute(uid, {action, data, requestId});
+  const stockOrder = {itemKind:'material', itemId:'wire', locationId:'WH-MAIN', quantity:3.375};
+  const line = {accountId:'inventory-materials', description:'Cable', amountCents:1000};
+  const data = {expectedVersion:0, supplier:'Local', reference:'A1', date:'2026-12-07', currency:'AWG', lines:[line]};
+  return { db, call, stockOrder, line, data };
+}
+
+test('a mixed expense binds exact stock evidence before the receipt and ignores invented SKU labels', async () => {
+  const {db, call, stockOrder, line, data} = expenseWorkspace();
+  const save = order => call('save_expense', {...data, lines:[{...line, stockOrder:order}]});
+  const revision = db.revision;
+  await assert.rejects(save(), {code:'stock_order_required'});
+  await assert.rejects(save({...stockOrder, sku:'Unknown'}), {code:'purchase_identity'});
+  await assert.rejects(save({...stockOrder, unit:'roll'}), {code:'purchase_identity'});
+  await assert.rejects(save({...stockOrder, itemKind:'product', itemId:'svc'}));
+  await assert.rejects(save({...stockOrder, locationId:'v-absent'}));
+  await assert.rejects(save({...stockOrder, quantity:0}), {code:'invalid_stock_quantity'});
+  assert.equal(db.revision, revision);
+  const {expense} = await save({...stockOrder, itemName:'AC unit'});
+  assert.equal(expense.lines[0].stockOrder.sku, 'W-01');
+  assert.equal(expense.lines[0].stockOrder.itemName, 'Cable');
+  const input = {expenseId:expense.id, expectedExpenseVersion:1, lineId:expense.lines[0].lineId, ...stockOrder};
+  const before = db.revision;
+  for (const override of [{itemId:'p1', itemKind:'product', quantity:20}, {locationId:'OFFICE-MAIN'},
+    {quantity:4}, {quantity:3}, {itemKind:'product'}])
+    await assert.rejects(call('receive_expense_stock',{...input, ...override}), error =>
+      ['purchase_identity','purchase_quantity'].includes(error.code));
+  assert.equal(db.revision, before);
+  assert.equal(db.read('commercialProductStock/p1').balances['WH-MAIN'].onHand, 4);
+  const wire = db.read('warehouseInventory/wire');
+  db.write('warehouseInventory/wire',{...wire, unit:'kg'});
+  await assert.rejects(call('receive_expense_stock',input), {code:'purchase_identity'});
+  db.write('warehouseInventory/wire',wire);
+  const receive = () => call('receive_expense_stock',input,'office','req-mixed-receipt-1');
+  assert.deepEqual(await receive(), await receive());
+  assert.equal(db.read('warehouseInventory/wire').quantity,3.375);
+});
+
+test('only Finance can identify outstanding legacy lines and must preserve previous receipts and totals', async () => {
+  const {db, call, stockOrder, line, data} = expenseWorkspace();
+  const id = 'old-stock', path = 'commercialWorkspaces/DEMAC/expenses/' + id;
+  const old = {id, ...data, status:'active', version:2, totalCents:2000, inventoryCents:2000, expenseCents:0,
+    lines:['old', 'pending'].map(lineId => ({...line, lineId, account:{id:'inventory-materials', type:'inventory_asset'}})),
+    stockReceipts:[{lineId:'old', itemKind:'material', itemId:'wire', quantity:2, locationId:'WH-MAIN', movementId:'old-stock'}]};
+  db.write(path,old);
+  db.write('commercialWorkspaces/DEMAC/expenseReferences/' +
+    require('./commercialAccounting').expenseReferenceKey(old.supplier,old.reference),{expenseId:id});
+  const receipt = {expenseId:id, expectedExpenseVersion:2, lineId:'pending', ...stockOrder};
+  const command = {id, expectedVersion:2, reason:'Checked against original bill', stockReview:{lineId:'pending',stockOrder}};
+  const before = db.revision;
+  await assert.rejects(call('receive_expense_stock',receipt), {code:'stock_order_required'});
+  await assert.rejects(call('save_expense',command), {code:'permission-denied'});
+  for (const override of [{reason:''},{lines:[]},{totalCents:1},{stockReview:{lineId:'old',stockOrder}}])
+    await assert.rejects(call('save_expense',{...command,...override},'finance'));
+  assert.equal(db.revision,before);
+  const result = (await call('save_expense',command,'finance')).expense;
+  assert.deepEqual(result.stockReceipts,old.stockReceipts);
+  assert.deepEqual(result.lines[0],old.lines[0]);
+  assert.equal(result.inventoryCents,2000);
+  assert.equal(result.lines[1].stockOrder.sku,'W-01');
+  assert.equal(result.updatedBy,'finance');
+  assert.equal(result.reason, command.reason);
+  await assert.rejects(call('receive_expense_stock',receipt), {code:'expense_version'});
+  const confirmed = await call('receive_expense_stock',{...receipt,expectedExpenseVersion:3});
+  assert.equal(confirmed.expense.stockReceipts.length,2);
+  assert.equal(confirmed.expense.totalCents,2000);
 });

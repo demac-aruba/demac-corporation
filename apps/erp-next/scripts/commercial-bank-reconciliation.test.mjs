@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  signedCents, importStatement, reconciliation, suggestions, exportReconciliation, verifyBankPage,
+  combineCustomerPayments, signedCents, importStatement, reconciliation, suggestions, exportReconciliation, verifyBankPage,
 } from '../components/commercial/bank-reconciliation-model.ts';
 
 const period = {from:'2026-12-01',to:'2026-12-07'};
@@ -102,4 +102,20 @@ test('refuse to publish a partial worksheet when paging or the snapshot is incon
   assert.throws(() => verifyBankPage({...page,entries:null},report.asOf,seen));
   assert.throws(() => verifyBankPage({...page,asOf:'bad'},'',seen));
   assert.throws(() => verifyBankPage(page,'2026-12-08T04:10:00Z',seen));
+});
+
+test('a multi-invoice transfer matches once after receiving all pages, never by reference alone', () => {
+  const group = {id: 'a'.repeat(64), size:2, totalCents:10010};
+  const parts = [6000,4010].map((amountCents,index) => ({...erp[0], id:'pay-'+index, number:'PAY-'+index,
+    amountCents, group:{...group,index}}));
+  const rows = combineCustomerPayments([parts[1],erp[1],parts[0]]);
+  assert.equal(rows.length,2);
+  assert.deepEqual(rows[1],{...erp[0],id:'payment-group/'+group.id,number:'PAY-0 · PAY-1'});
+  assert.equal(suggestions({...report,erp:rows}).size,2);
+  assert.equal(combineCustomerPayments([...parts,erp[0]]).length,2);
+  assert.throws(() => combineCustomerPayments(parts.slice(1)));
+  assert.throws(() => combineCustomerPayments([parts[0],parts[0]]));
+  for (const change of [{amountCents:4011},{method:'pos'},{date:period.from},{reference:'B'}]) {
+    assert.throws(() => combineCustomerPayments([parts[0],{...parts[1],...change}]));
+  }
 });

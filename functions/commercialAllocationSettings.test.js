@@ -21,6 +21,9 @@ const reason = 'Costos puestos en Aruba según comprobante de compra y distribuc
 function setup() {
   const db = new Map(Object.entries({
     'clients/demo': { name: 'Cliente de prueba', active: true },
+    [ROOT + '/itemAccounts/split']: { catalogItemId: 'split', accountId: 'residential-split', version: 1 },
+    [ROOT + '/itemAccounts/install']: { catalogItemId: 'install', accountId: 'labor-installation', version: 1 },
+    [ROOT + '/presetAccounts/standard_service']: { presetId: 'standard_service', accountId: 'labor-split', version: 1 },
     'services/split': { name: 'Equipo', basePrice: 6000, active: true, itemType: 'Producto' },
     'services/install': { name: 'Instalación', basePrice: 3200, active: true, itemType: 'Servicio' },
   }));
@@ -34,8 +37,8 @@ function setup() {
     apply(await planCommercialDocument({ action, data, now, actorId: 'office', read, ...opts }));
   const issue = async (type = 'invoice', date = '2026-12-04') => {
     const lines = [
-      { catalogItemId: 'split', accountId: 'residential-split', quantity: 1 },
-      { catalogItemId: 'install', accountId: 'labor-installation', quantity: 1.25 },
+      { catalogItemId: 'split', quantity: 1 },
+      { catalogItemId: 'install', quantity: 1.25 },
     ];
     const data = { customerId: 'demo', date, lines };
     const { quote } = await docAction('quote_document', data);
@@ -114,8 +117,9 @@ test('policies approved after the effective invoice date cannot apply automatica
   await w.save({presetId:'standard_service'},labor);
   const closure={appointmentId:'booking',chargeVersion:2,customerId:'demo',propertyId:'',totalCents:60000,receivedCents:0,receipts:[],
     lines:[{id:'labor',catalogItemId:'',presetId:'standard_service',kind:'service',quantity:1,unitCents:60000,totalCents:60000,label:'Servicio'}]};
-  const {document}=await w.docAction('create_appointment_invoice',{date:'2026-12-04',appointmentId:'booking',expectedChargeVersion:2,
-    lineAccounts:[{lineId:'labor',accountId:'labor-split'}]},issued,{readAppointmentForInvoice:async()=>closure});
+  const {document}=await w.docAction('create_appointment_invoice',{date:'2026-12-04',appointmentId:'booking',expectedChargeVersion:2},
+    issued,{readAppointmentForInvoice:async()=>closure});
+  assert.equal(document.lines[0].accountId,'labor-split');
   assert.equal((await w.read(ROOT+'/allocationSnapshots/'+document.id)).lines[0].materialsCostCents,80000);
   const invalid=(data)=>w.invoke('save_allocation_policy',{...policy,expectedVersion:0,reason,...data});
   await assert.rejects(invalid({presetId:'no_such_preset'}),e=>e.code==='invalid-argument');
@@ -262,7 +266,7 @@ test('discount approval verifies cost and protects advances against catalog chan
   const w = setup();
   const sku = {catalogItemId:'split'};
   const data = { customerId:'demo', date:'2026-12-04',
-    lines:[{...sku, accountId:'residential-split', quantity:1, discountCents:100000}] };
+    lines:[{...sku, quantity:1, discountCents:100000}] };
   const quote = () => w.docAction('quote_document', data, issued, {canDiscount:true});
   await assert.rejects(quote(), {code:'failed-precondition'});
   await w.save(sku, policy);
@@ -314,8 +318,8 @@ test('a discounted estimate validates mixed rounding and preserves even the regu
   const item = {catalogItemId:'install'};
   await w.save(item, {...labor,profitBps:0,marketingBps:0,unitMaterialsCostCents:4});
   const data = { customerId:'demo', date:'2026-12-04', lines:[
-    {catalogItemId:'split', accountId:'residential-split', quantity:1, discountCents:1},
-    {catalogItemId:'install', accountId:'labor-installation', quantity:1},
+    {catalogItemId:'split', quantity:1, discountCents:1},
+    {catalogItemId:'install', quantity:1},
   ] };
   const price = () => w.docAction('quote_document', data, issued, {canDiscount:true});
   await assert.rejects(price(), {code:'allocation_policy'});
@@ -333,8 +337,8 @@ test('a known discounted line is immutable while a missing regular line awaits F
   const w = setup();
   await w.save({catalogItemId:'install'}, labor);
   const data = { customerId:'demo', date:'2026-12-04', lines:[
-    {catalogItemId:'install', accountId:'labor-installation', quantity:1.25, discountCents:50000},
-    {catalogItemId:'split', accountId:'residential-split', quantity:1},
+    {catalogItemId:'install', quantity:1.25, discountCents:50000},
+    {catalogItemId:'split', quantity:1},
   ] };
   const {quote} = await w.docAction('quote_document',data,issued,{canDiscount:true});
   const {document} = await w.docAction('create_invoice', {...data, quoteToken:quote.quoteToken},issued,{canDiscount:true});
@@ -369,4 +373,33 @@ test('dispatch replenishes general supplies once, including when a service has a
   assert.equal(snapshot.lines[1].consumablesCostCents,0);
   assert.equal(snapshot.lines[1].materialsCostCents,100000);
   assert.equal(w.db.get(ROOT+'/allocationPolicies/item-install').unitConsumablesCostCents,3000);
+});
+
+test('legacy discount approval authenticates the original account before using a new sales mapping', async () => {
+  const w = setup();
+  await w.save({ catalogItemId: 'split' }, policy);
+  const data = { customerId:'demo', date:'2026-12-04',
+    lines:[{ catalogItemId:'split', quantity:1, discountCents:100000 }] };
+  const {quote} = await w.docAction('quote_document', data, issued, {canDiscount:true});
+  const {document} = await w.docAction('create_estimate', {...data, quoteToken:quote.quoteToken}, issued, {canDiscount:true});
+  const path = ROOT+'/documents/'+document.id;
+  delete w.db.get(path).lines[0].incomeMappingVersion;
+  const estimateId = document.id;
+  await w.docAction('approve_estimate', {estimateId, expectedVersion:1, approvalReference:'Approved'});
+  await w.docAction('record_estimate_payment', {estimateId, expectedVersion:2,
+    requestId:'legacy-advance', amount:'3000', method:'cash', receivedDate:data.date});
+  w.db.set(ROOT+'/itemAccounts/split', {catalogItemId:'split',accountId:'residential-other',version:2});
+  const convert = () => w.docAction('convert_estimate', {estimateId, expectedVersion:3, date:data.date});
+  const original = await w.read(path);
+  for (const change of [{accountId:'labor-repair'}, {discountCents:90000}, {quantity:3}, {unitCents:610000}]) {
+    w.db.set(path, {...original,lines:[{...original.lines[0],...change}]});
+    await assert.rejects(convert(), {code:'failed-precondition'});
+    assert.equal(await w.read(ROOT+'/counters/INV-2026'), null);
+  }
+  w.db.set(path, original);
+  const {document:invoice} = await convert();
+  assert.equal(invoice.balanceCents, 200000);
+  assert.equal(invoice.lines[0].accountId, 'residential-other');
+  assert.equal(invoice.lines[0].discountCents, 100000);
+  assert.equal((await w.read(path)).lines[0].accountId,'residential-split');
 });

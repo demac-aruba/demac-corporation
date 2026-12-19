@@ -18,9 +18,14 @@ const { createInventoryApi } = require('../../../functions/inventoryAuthority');
 const app = path.resolve(__dirname, '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demac-document-ui-'));
 const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Aruba' }).format(new Date());
-const customers = [{ id: 'demo-client', name: 'Cliente de prueba' }];
+const customers = [
+  { id: 'demo-client', name: 'Cliente de prueba' },
+  { id: 'company', company: 'Example Services', name: 'Test Contact', phone: '+297 000-0001' },
+];
 const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueba' }];
 const catalog = [
+  { id: 'maintenance', name: '12K BTU Split Unit Standard Service', active: true, itemType: 'Servicio',
+    description: 'Standard cleaning and inspection', basePrice: 125 },
   { id: 'service', name: 'Instalación de prueba', active: true, itemType: 'Servicio', basePrice: 250 },
   { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
   { id: 'wire', name: 'Cable de señal', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'm', basePrice: 10 },
@@ -31,6 +36,9 @@ const db = new TransactionalFirestore({
   ...Object.fromEntries(
     Object.entries(directory).flatMap(([kind, rows]) => rows.map((row) => [kind + '/' + row.id, row])),
   ),
+  ...Object.fromEntries(Object.entries({
+    split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
+  }).map(([catalogItemId,accountId]) => ['commercialWorkspaces/DEMAC/itemAccounts/' + catalogItemId, {catalogItemId,accountId,version:1}])),
   'users/demo-office': { role: 'admin', active: true },
   'vans/VAN-1': { name: 'Van de prueba', active: true },
   'commercialProductStock/wire': {
@@ -73,6 +81,7 @@ const entry = `
   };
   createRoot(document.getElementById('app')).render(routes[location.pathname]);
 `;
+let dropCustomerPayment = true;
 let dropPaymentResponse = true;
 let dropAdvanceResponse = true;
 let dropRefundResponse = true;
@@ -137,7 +146,17 @@ async function run() {
         for await (const part of req) body += part;
         assert.equal(req.headers.authorization, 'Bearer fake-office');
         const envelope = JSON.parse(body);
+        if (['quote_document','create_estimate','update_estimate','create_invoice','create_appointment_invoice'].includes(envelope.action)) {
+          assert.equal(envelope.data.lineAccounts, undefined);
+          assert.ok(!envelope.data.lines?.some(row => Object.hasOwn(row, 'accountId')));
+        }
         const result = await api.execute('demo-office', envelope);
+        if (envelope.action === 'record_customer_payment' && dropCustomerPayment) {
+          dropCustomerPayment = false;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
         if (envelope.action === 'record_invoice_payment' && dropPaymentResponse) {
           dropPaymentResponse = false;
           res.writeHead(503);
@@ -221,12 +240,11 @@ async function run() {
     await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
     await page.getByLabel('Property', { exact: true }).selectOption('site');
     await page.getByLabel('Item 1', { exact: true }).selectOption('split');
-    await page.getByLabel('Income account', { exact: true }).first().selectOption('residential-split');
-    await button('Use this account for future sales of this item').click();
-    await page.getByText('Default account saved.', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
+    assert.equal(await button('Use this account for future sales of this item').count(), 0);
     await button('Add Line').click();
     await page.getByLabel('Item 2', { exact: true }).selectOption('service');
-    await page.getByLabel('Income account', { exact: true }).nth(1).selectOption('labor-installation');
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     await button('Review Amounts').click();
     await button('Issue Estimate').click();
     await button('Edit Estimate').click();
@@ -240,6 +258,7 @@ async function run() {
     await button('Issue Invoice').click();
     await page.waitForURL('**/invoices/?id=*');
     const invoiceNo = new URL(page.url()).searchParams.get('id');
+    assert.deepEqual(db.read('commercialWorkspaces/DEMAC/documents/' + invoiceNo).lines.map(l=>l.account.code), ['4211','4160']);
     db.write('users/demo-office', { role: 'office', active: true });
     await page.goto(origin + '/payments/?role=office_operator&appointmentId=visit');
     await button(invoiceNo).waitFor();
@@ -258,6 +277,8 @@ async function run() {
     await page.reload();
     await button('Recover Result').click();
     await page.getByText('Balance Afl 750.00', { exact: true }).waitFor();
+    await page.getByText('Partially paid', { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole('columnheader',{ name:'Income account' }).count(),0);
     assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 1);
     assert.equal(await button('New Credit Note').count(), 0);
     assert.equal(await button('Record Refund').count(), 0);
@@ -358,7 +379,7 @@ async function run() {
       receivedDate: day,
     });
     await page.goto(origin + '/invoices/?appointmentId=visit');
-    await page.getByLabel('Income account', { exact: true }).selectOption('labor-installation');
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 75.00', { exact: true }).waitFor();
     assert.equal(await button('New Credit Note').count(), 0);
@@ -395,7 +416,7 @@ async function run() {
     const fillDiscount = async (value) => {
       await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
       await page.getByLabel('Item 1', { exact: true }).selectOption('split');
-      await page.getByLabel('Income account', { exact: true }).first().selectOption('residential-split');
+      assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
       await discount.fill(value);
     };
     await page.goto(origin + '/estimates/');
@@ -499,6 +520,7 @@ async function run() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     await button('Issue Credit Note').click();
     await page.getByText('Line fully credited', { exact: true }).waitFor();
+    await page.getByText('Fully credited',{exact:true}).first().waitFor();
     assert.equal(await button('Reserve Stock').count(), 0);
     assert.equal(await button('Record Refund').count(), 0);
     // A technician reports 10 metres and one bracket at this customer's property.
@@ -508,14 +530,14 @@ async function run() {
     await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
     await page.getByLabel('Property', { exact: true }).selectOption('site');
     await page.getByLabel('Item 1', { exact: true }).selectOption('wire');
-    await page.getByLabel('Income account', { exact: true }).first().selectOption('parts-sales');
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     const metres = page.getByLabel('Meters used');
     await metres.fill('10.125');
     assert.equal(await metres.evaluate((el) => el.validity.valid), true);
     await metres.fill('10');
     await button('Add Line').click();
     await page.getByLabel('Item 2', { exact: true }).selectOption('mount');
-    await page.getByLabel('Income account', { exact: true }).nth(1).selectOption('parts-sales');
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     const pieces = page.getByLabel('Quantity (unit)');
     await pieces.fill('0.5');
     assert.equal(await pieces.evaluate((el) => el.validity.stepMismatch), true);
@@ -576,16 +598,149 @@ async function run() {
     await button('New Estimate').click();
     await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
     await page.getByLabel('Item 1', { exact: true }).selectOption('wire');
-    await page.getByLabel('Income account', { exact: true }).selectOption('parts-sales');
+    assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     await page.getByLabel('Estimated meters').fill('1.25');
     await button('Review Amounts').click();
     await page.getByText('Cable de señal · 1.25 m × Afl 10.00 / m = Afl 12.50', { exact: true }).waitFor();
     await button('Issue Estimate').click();
     await button('Record Approval').waitFor();
     assert.deepEqual(db.read('commercialProductStock/wire'), wire);
+
+    // An office operator can sell the 12K service after Finance configures it.
+    db.write('users/demo-office', { role: 'office', active: true });
+    await page.goto(origin + '/invoices/?role=office_operator');
+    await page.getByText('Paid', { exact: true }).first().waitFor();
+    await button('New Invoice').click();
+    await page.getByLabel('Find customer').fill('0000001');
+    assert.equal(await page.getByRole('option', {name:/Example Services · Test Contact/}).count(),1);
+    await page.getByLabel('Customer', { exact:true }).selectOption('company');
+    const item = page.getByLabel('Item 1', { exact:true });
+    const desc = page.getByLabel('Customer-facing description');
+    await item.selectOption('maintenance');
+    assert.equal(await desc.inputValue(),'Standard cleaning and inspection');
+    await desc.fill('Previous item description');
+    await item.selectOption('split');
+    assert.equal(await desc.inputValue(),'');
+    await item.selectOption('maintenance');
+    assert.equal(await page.getByLabel('Income account', {exact:true}).count(),0);
+    await page.getByLabel('Terms',{exact:true}).fill('Net 30');
+    const due = page.getByLabel('Due date',{exact:true});
+    const plusDays = (n) => new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+    assert.equal(await due.inputValue(), plusDays(30));
+    await due.fill(plusDays(14));
+    await page.getByLabel('Terms',{exact:true}).fill('Net 15');
+    assert.equal(await due.inputValue(), plusDays(14));
+    await due.fill('');
+    assert.equal(await due.inputValue(), plusDays(15));
+    await button('Review Amounts').click();
+    await page.getByText(/Ask Finance to set an active income account for “12K/).waitFor();
+    assert.equal(await button('Issue Invoice').count(),0);
+    db.write('commercialWorkspaces/DEMAC/itemAccounts/maintenance',
+      {catalogItemId:'maintenance',accountId:'labor-split',version:1});
+    await button('Review Amounts').click();
+    await button('Issue Invoice').click();
+    await page.getByText('Balance Afl 125.00',{exact:true}).waitFor();
+    const id = await page.locator('section h2').first().innerText();
+    const saved = db.read('commercialWorkspaces/DEMAC/documents/'+id);
+    assert.equal(saved.lines[0].account.code,'4110');
+    assert.equal(saved.customerName, 'Example Services');
+    assert.equal(saved.dueDate,plusDays(15));
+    assert.equal(await page.getByRole('columnheader',{name:'Income account'}).count(),0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const pdf = page.waitForEvent('popup');
+    await button('Print / Save PDF').click();
+    const serviceCopy = await pdf;
+    await serviceCopy.getByText('12K BTU Split Unit Standard Service · Standard cleaning and inspection', {exact:true}).waitFor();
+    assert.doesNotMatch(await serviceCopy.locator('body').innerText(), /4110|labor-split|Income account|Test Contact/);
+    await serviceCopy.close();
+
+    // Separate historical fixture for Aruba-day aging. No stored status change.
+    const older = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: plusDays(-60) }) });
+    const olderData = { customerId:'company', date:plusDays(-35), terms:'Net 30',
+      lines:[{catalogItemId:'maintenance',quantity:1}] };
+    const { quote: oldQuote } = await older.execute('demo-office',{action:'quote_document', data:olderData});
+    const { document: oldInvoice } = await older.execute('demo-office',{action:'create_invoice',
+      requestId:'historical-invoice-qa',data:{...olderData,quoteToken:oldQuote.quoteToken}});
+    await page.reload();
+    await page.getByText('Overdue',{ exact:true }).first().waitFor();
+    await older.execute('demo-office',{action:'record_invoice_payment',requestId:'historical-payment-qa',
+      data:{ invoiceId:oldInvoice.id, expectedVersion:1, amount:'5', method:'cash', receivedDate:day }});
+    await page.reload();
+    await page.getByText('Overdue · Partially paid',{ exact:true }).first().waitFor();
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/'+oldInvoice.id).status,'issued');
+    db.write('users/demo-office', { role:'admin',active:true });
+    // A single, explicit split payment survives response loss and a reload.
+    // Finance can reverse an erroneous group only by reviewing both receipts.
+    await page.setViewportSize({width:390,height:840});
+    await page.goto(origin + '/payments/');
+    await button('Pay Multiple Invoices').click();
+    await page.getByLabel('Search by name or phone').fill('0000001');
+    await page.getByLabel('Paying customer').selectOption('company');
+    await page.getByLabel('Payment total (Afl)').fill('150.01');
+    await page.getByLabel('Payment reference').fill('GROUP-QA-1');
+    await page.getByLabel('Apply to ' + id).fill('125.01');
+    await page.getByLabel('Apply to ' + oldInvoice.id).fill('25');
+    assert.equal(await button('Record Customer Payment').isDisabled(), true);
+    await page.getByLabel('Apply to ' + id).fill('125');
+    await page.getByText('Unapplied Afl 0.01', {exact:true}).waitFor();
+    assert.equal(await button('Record Customer Payment').isDisabled(), true);
+    await page.getByLabel('Apply to ' + oldInvoice.id).fill('25.01');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await button('Record Customer Payment').click();
+    await button('Recover Result').waitFor();
+    await page.reload();
+    await button('Recover Result').click();
+    await page.getByText(/Payment recorded · Afl 150.01/).waitFor();
+    const paidParts = () => Array.from(db.store.values()).filter(r => r.paymentGroupId && r.reference === 'GROUP-QA-1');
+    assert.equal(paidParts().length, 2);
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + id).balanceCents,0);
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + oldInvoice.id).balanceCents,9499);
+    await button(id).click();
+    await button('Review Grouped Payment').click();
+    await page.getByLabel('Reason for voiding').fill('Duplicate transfer');
+    await button('Confirm Full Void').click();
+    await page.getByText(/Payment voided · Afl 150.01/).waitFor();
+    assert.ok(paidParts().every(r => r.status === 'voided'));
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + id).balanceCents,12500);
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + oldInvoice.id).balanceCents,12000);
+    // Correct a single recorded receipt and review its original values.
+    await page.goto(origin + '/invoices/?id=' + encodeURIComponent(oldInvoice.id));
+    await button('Edit Payment').click();
+    const review = page.getByRole('form', {name:'Review payment'});
+    await review.getByLabel('Amount (Afl)').fill('10.50');
+    await review.getByLabel('Reason for change').fill('Cash counted again');
+    await button('Save Correction').click();
+    await page.getByText(/Corrected/).first().waitFor();
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + oldInvoice.id).balanceCents,11450);
+    await page.getByText(/· Corrected/).locator('..').getByRole('button',{name:'Payment History'}).click();
+    await page.getByText(/Cash counted again/).first().waitFor();
+    await button('Void Payment').click();
+    assert.equal(await button('Confirm Void').isDisabled(),true);
+    await review.getByLabel('Reason for change').fill('Incorrect duplicate payment');
+    await review.getByRole('checkbox').check();
+    await button('Confirm Void').click();
+    await page.getByText('Balance Afl 125.00', {exact:true}).first().waitFor();
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + oldInvoice.id).balanceCents,12500);
+    const depositInput = {...olderData, date:day};
+    const execute = (action,data) => api.execute('demo-office',{action,data,requestId:'deposit-review-' + action});
+    const priced = await execute('quote_document',depositInput);
+    const newEstimate = (await execute('create_estimate',{...depositInput,quoteToken:priced.quote.quoteToken})).document;
+    await execute('approve_estimate',{estimateId:newEstimate.id,expectedVersion:1,approvalReference:'Receipt test'});
+    await execute('record_estimate_payment',{estimateId:newEstimate.id,expectedVersion:2,receivedDate:day,amount:'50',method:'cash'});
+    await page.goto(origin+'/estimates/?id='+newEstimate.id);
+    await button('Record Deposit Refund').click();
+    await review.getByLabel('Amount (Afl)').fill('25');
+    await review.getByLabel('Reference').fill('RF-CASH-123');
+    await review.getByLabel('Reason for change').fill('Customer requested partial refund');
+    await review.getByRole('checkbox').check();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await button('Confirm Deposit Refund').click();
+    await page.getByText(/Deposit refund · /).first().waitFor();
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + newEstimate.id).balanceCents,10000);
+    assert.equal(await button('Edit Payment').count(),0);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll and whole bracket.',
+      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, Net terms, current and past-due payments.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));

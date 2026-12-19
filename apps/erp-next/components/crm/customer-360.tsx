@@ -1,13 +1,17 @@
 'use client';
 
 import { CustomerAlertManager } from './customer-alert-manager';
+import { useAuth } from '../auth/auth-provider';
+import { commercialRequest, CommercialRequestError, commercialWorkspaceEnabled } from '@/lib/commercial-workspace';
+import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
+import { billingName, money } from '../commercial/documents-types';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   joinLiveCrmCustomer,
   joinLiveCrmCustomers,
   loadLiveCrmSnapshot,
-  searchLiveCrmCustomers,
+  searchCrmGraphs,
   type LiveCrmClient,
   type LiveCrmCustomerGraph,
   type LiveCrmSnapshot,
@@ -43,7 +47,7 @@ function text(value: unknown) {
 }
 
 function customerLabel(customer: LiveCrmClient) {
-  return text(customer.company) || text(customer.name) || customer.id;
+  return billingName(customer) || customer.id;
 }
 
 function initials(value: string) {
@@ -145,8 +149,8 @@ export function Customer360() {
     void refresh().catch(() => undefined);
   }, [refresh]);
 
-  const graphs = useMemo(() => snapshot ? searchLiveCrmCustomers(snapshot, query, { includeInactive: true }) : [], [query, snapshot]);
   const allGraphs = useMemo(() => snapshot ? joinLiveCrmCustomers(snapshot, true) : [], [snapshot]);
+  const graphs = useMemo(() => searchCrmGraphs(allGraphs, query), [allGraphs, query]);
   const activeGraphs = useMemo(() => allGraphs.filter((graph) => graph.client.active !== false), [allGraphs]);
   const contactCustomerCandidates = useMemo<ContactCustomerCandidate[]>(() => allGraphs.map((graph) => ({
     id: graph.client.id,
@@ -259,7 +263,7 @@ export function Customer360() {
     <section className={styles.page}>
       <header className={styles.pageHead}>
         <div><div className="eyebrow">Customer Relationship Management</div><h1>CRM · Customer 360</h1><p>Real customers, people, properties, equipment and work history from the same canonical records used by Scheduling.</p></div>
-        <div className={styles.pageActions}><button className="btn" type="button" onClick={() => { setLoading(true); void refresh(selectedId).catch(() => undefined); }} disabled={loading}>Refresh</button><button className="btn primary" type="button" onClick={() => setCustomerEditor({ mode: 'create', requestId: createOfficeLifecycleRequestId('crm-customer-create') })}>+ New Customer</button></div>
+        <div className={styles.pageActions}><button className="btn" type="button" onClick={() => { setLoading(true); void refresh(selectedId).catch(() => undefined); }} disabled={loading}>Refresh</button><button className="btn primary" type="button" disabled={loading || !snapshot || !!loadError} onClick={() => setCustomerEditor({ mode: 'create', requestId: createOfficeLifecycleRequestId('crm-customer-create') })}>+ New Customer</button></div>
       </header>
 
       {notice ? <div className={styles.notice} role="status"><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div> : null}
@@ -277,13 +281,13 @@ export function Customer360() {
           <div className={styles.railHeader}><div><strong>Customers</strong><span>{loading ? 'Loading…' : loadError && !snapshot ? 'Source unavailable' : `${graphs.length} real record${graphs.length === 1 ? '' : 's'}`}</span></div><span className={`${styles.liveBadge} ${loadError && !snapshot ? styles.errorBadge : ''}`}>{loadError && !snapshot ? 'ERROR' : 'LIVE'}</span></div>
           <label className={styles.searchBox}><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, company, phone, contact or address..." aria-label="Search customers" /></label>
           <div className={styles.customerList}>
-            {graphs.map((graph) => <button key={graph.client.id} type="button" onClick={() => selectCustomer(graph.client.id)} className={`${styles.customerRow} ${selected?.client.id === graph.client.id ? styles.customerRowActive : ''}`}><span className={styles.customerAvatar}>{initials(customerLabel(graph.client))}</span><span className={styles.customerIdentity}><strong>{customerLabel(graph.client)}</strong><small>{text(graph.client.company) && text(graph.client.name) !== text(graph.client.company) ? `${graph.client.name} · ` : ''}{graph.facts.activePropertyCount} propert{graph.facts.activePropertyCount === 1 ? 'y' : 'ies'}</small></span><span className={`${styles.recordDot} ${graph.client.active === false ? styles.recordInactive : styles.recordActive}`} title={graph.client.active === false ? 'Inactive' : 'Active'} /></button>)}
+            {graphs.map((graph) => <button key={graph.client.id} type="button" onClick={() => selectCustomer(graph.client.id)} className={`${styles.customerRow} ${selected?.client.id === graph.client.id ? styles.customerRowActive : ''}`}><span className={styles.customerAvatar}>{initials(customerLabel(graph.client))}</span><span className={styles.customerIdentity}><strong>{customerLabel(graph.client)}</strong><small>{text(graph.client.name) && text(graph.client.name) !== customerLabel(graph.client) ? `${graph.client.name} · ` : ''}{graph.facts.activePropertyCount} propert{graph.facts.activePropertyCount === 1 ? 'y' : 'ies'}</small></span><span className={`${styles.recordDot} ${graph.client.active === false ? styles.recordInactive : styles.recordActive}`} title={graph.client.active === false ? 'Inactive' : 'Active'} /></button>)}
             {!loading && !loadError && !graphs.length ? <div className={styles.railEmpty}><strong>{query.trim() ? 'No matching customer' : 'No customers yet'}</strong><span>{query.trim() ? 'Search includes customer, property and contact information.' : 'Create the first canonical customer record.'}</span></div> : null}
           </div>
         </aside>
 
         <main className={styles.customerDetail}>
-          {loading && !snapshot ? <LoadingPanel /> : loadError && !snapshot ? <LoadFailurePanel onRetry={() => { setLoading(true); void refresh().catch(() => undefined); }} /> : selected ? <CustomerDetail graph={selected} customerCandidates={contactCustomerCandidates} activeTab={activeTab} onTab={setActiveTab} onEdit={() => setCustomerEditor({ mode: 'edit', requestId: createOfficeLifecycleRequestId('crm-customer-update'), initial: editorValue(selected.client) })} onAddContact={addContact} onUpdateContact={updateContact} onAddProperty={addProperty} onUpdateProperty={updateProperty} /> : <EmptyCustomerPanel onCreate={() => setCustomerEditor({ mode: 'create', requestId: createOfficeLifecycleRequestId('crm-customer-create') })} />}
+          {loading && !snapshot ? <LoadingPanel /> : loadError && !snapshot ? <LoadFailurePanel onRetry={() => { setLoading(true); void refresh().catch(() => undefined); }} /> : selected ? <CustomerDetail key={snapshot?.loadedAt} graph={selected} customerCandidates={contactCustomerCandidates} activeTab={activeTab} onTab={setActiveTab} onEdit={() => setCustomerEditor({ mode: 'edit', requestId: createOfficeLifecycleRequestId('crm-customer-update'), initial: editorValue(selected.client) })} onAddContact={addContact} onUpdateContact={updateContact} onAddProperty={addProperty} onUpdateProperty={updateProperty} /> : <EmptyCustomerPanel onCreate={() => setCustomerEditor({ mode: 'create', requestId: createOfficeLifecycleRequestId('crm-customer-create') })} />}
         </main>
 
         <aside className={styles.intelligenceRail}>
@@ -297,17 +301,62 @@ export function Customer360() {
         </aside>
       </div>
 
-      <CustomerEditorDrawer open={customerEditor !== null} mode={customerEditor?.mode ?? 'create'} initial={customerEditor?.initial} existingCustomers={allGraphs.map(({ client }) => ({ id: client.id, name: customerLabel(client), phone: text(client.phone), whatsapp: text(client.whatsapp), email: text(client.email) }))} onClose={() => setCustomerEditor(null)} onSave={saveCustomer} />
+      <CustomerEditorDrawer open={customerEditor !== null} mode={customerEditor?.mode ?? 'create'} initial={customerEditor?.initial} existingCustomers={allGraphs.map(({ client }) => ({
+        id: client.id, name: text(client.name) || customerLabel(client), legalName: customerLabel(client),
+        active: client.active !== false, phone: text(client.phone), whatsapp: text(client.whatsapp), email: text(client.email),
+      }))} onSelectExisting={id => { setCustomerEditor(null); setQuery(''); selectCustomer(id); }} onClose={() => setCustomerEditor(null)} onSave={saveCustomer} />
+    </section>
+  );
+}
+
+type InvoiceSummary = { customerId: string; invoiceCount: number; amountDueCents: number; refundDueCents: number };
+
+function CustomerInvoiceBalance({ customerId, userId }: { customerId: string; userId: string }) {
+  const [result, setResult] = useState<InvoiceSummary | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function check() {
+    setLoading(true);
+    setResult(null);
+    setError('');
+    try {
+      const summary = await commercialRequest<InvoiceSummary>('get_customer_balance', { customerId }, undefined, userId);
+      if (summary.customerId !== customerId ||
+        ![summary.invoiceCount, summary.amountDueCents, summary.refundDueCents].every(n => Number.isSafeInteger(n) && n >= 0))
+        throw Error('Invalid balance response.');
+      setResult(summary);
+    } catch (e) {
+      setError(e instanceof CommercialRequestError && e.code === 'resource-exhausted'
+        ? 'History exceeds the CRM limit. Ask Finance to review the full invoice history.'
+        : 'Could not verify invoice balances. Refresh or ask Finance to reconcile this customer.');
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <section aria-label="ERP invoice balances" className={styles.cardHead}>
+      <div aria-live="polite">
+        <strong>ERP invoices</strong>
+        {error ? <span role="alert">{error}</span> : result ? (
+          result.invoiceCount ? <span>Outstanding {money(result.amountDueCents)} · Refunds due {money(result.refundDueCents)} · {result.invoiceCount} checked</span>
+            : <span>No ERP invoices for this customer.</span>
+        ) : <span>{loading ? 'Checking invoices and payments…' : 'Includes posted payments and credits on issued invoices.'}</span>}
+      </div>
+      <button type="button" disabled={loading} onClick={check}>{result ? 'Refresh balance' : 'Check balance'}</button>
     </section>
   );
 }
 
 function CustomerDetail({ graph, customerCandidates, activeTab, onTab, onEdit, onAddContact, onUpdateContact, onAddProperty, onUpdateProperty }: { graph: LiveCrmCustomerGraph; customerCandidates: ContactCustomerCandidate[]; activeTab: Tab; onTab: (tab: Tab) => void; onEdit: () => void; onAddContact: (value: ContactEditorValue) => Promise<void>; onUpdateContact: (value: ContactEditorValue) => Promise<void>; onAddProperty: (value: PropertyEditorValue) => Promise<void>; onUpdateProperty: (value: PropertyEditorValue) => Promise<void> }) {
+  const { principal, status } = useAuth();
+  const canReadInvoices = commercialWorkspaceEnabled && status === 'ready' && principal.active &&
+    isAuthenticatedRouteAllowed('/invoices', principal.role);
   const label = customerLabel(graph.client);
   const whatsapp = (text(graph.client.whatsapp) || text(graph.client.phone)).replace(/\D/g, '');
   return <>
     <section className={styles.profileHeader}>
-      <div className={styles.profileIdentity}><div className={styles.heroAvatar}>{initials(label)}</div><div><div className={styles.idLine}><span>{graph.client.id}</span><b>{graph.client.active === false ? 'Inactive' : 'Active'}</b></div><h2>{label}</h2><p>{text(graph.client.company) && text(graph.client.name) !== text(graph.client.company) ? `${graph.client.name} · ` : ''}Customer since {formatDate(graph.client.createdAt)}</p></div></div>
+      <div className={styles.profileIdentity}><div className={styles.heroAvatar}>{initials(label)}</div><div><div className={styles.idLine}><span>{graph.client.id}</span><b>{graph.client.active === false ? 'Inactive' : 'Active'}</b></div><h2>{label}</h2><p>{text(graph.client.name) && text(graph.client.name) !== customerLabel(graph.client) ? `${graph.client.name} · ` : ''}Customer since {formatDate(graph.client.createdAt)}</p></div></div>
       <div className={styles.profileActions}>{whatsapp ? <a href={`https://wa.me/${whatsapp}`} target="_blank" rel="noreferrer">WhatsApp</a> : null}{text(graph.client.phone) ? <a href={`tel:${graph.client.phone}`}>Call</a> : null}<button className={styles.primaryAction} type="button" onClick={onEdit}>Edit customer</button></div>
     </section>
 
@@ -317,8 +366,11 @@ function CustomerDetail({ graph, customerCandidates, activeTab, onTab, onEdit, o
       <article><span>Registered equipment</span><strong>{graph.facts.activeEquipmentCount}</strong><small>Active systems</small></article>
       <article><span>Open work</span><strong>{graph.facts.openWorkOrderCount}</strong><small>Canonical Work Orders</small></article>
       <article><span>Total work history</span><strong>{graph.facts.workOrderCount}</strong><small>All linked Work Orders</small></article>
-      <article><span>Customer balance</span><strong className={graph.facts.outstandingBalance && graph.facts.outstandingBalance > 0 ? styles.warningText : styles.positive}>{formatAwg(graph.facts.outstandingBalance)}</strong><small>Value stored on customer</small></article>
+      <article><span>Legacy CRM balance</span><strong>{formatAwg(graph.facts.outstandingBalance)}</strong><small>Stored on the customer profile</small></article>
     </section>
+
+    {canReadInvoices && <CustomerInvoiceBalance key={JSON.stringify([principal.userId, principal.role, graph.client.id])}
+      customerId={graph.client.id} userId={principal.userId} />}
 
     <nav className={styles.tabs} aria-label="Customer sections">{tabs.map((tab) => <button key={tab} type="button" className={activeTab === tab ? styles.tabActive : ''} onClick={() => onTab(tab)}>{tab}</button>)}</nav>
     {activeTab === 'Overview' || activeTab === 'Alertas' ? <CustomerAlertManager key={graph.client.id} customerId={graph.client.id} expanded={activeTab === 'Alertas'} /> : null}

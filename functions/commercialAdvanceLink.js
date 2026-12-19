@@ -17,10 +17,19 @@ function advanceResolver(reader, root) {
   return async receipt => {
     verify(receipt.source === 'demac-commercial' && !receipt.invoiceId && !receipt.appointmentId);
     const estimate = (await get(receipt.estimateId)).data();
+    const refunds = estimate?.depositRefunds ?? [];
+    verify(Array.isArray(refunds) && refunds.length <= 100 &&
+      refunds.every(e => Number.isSafeInteger(e.amountCents) && e.amountCents > 0 && e.originalReceiptId && e.id) &&
+      new Set(refunds.map(e => e.id)).size === refunds.length);
+    if (receipt.kind === 'deposit_refund') {
+      // Firestore and the isolated practice engine expose the owning database separately.
+      await require('./commercialPaymentReview').verifyRefundSource(root.firestore || root.db, reader, receipt, estimate);
+    }
+    const paidBack = refunds.reduce((total,e) => total + e.amountCents,0);
     const matches = sale => sale && sale.currency === 'AWG' && sale.customerId === receipt.customerId &&
       (sale.propertyId || '') === (receipt.propertyId || '');
     verify(matches(estimate) && estimate.type === 'estimate' && estimate.id === receipt.estimateId &&
-      Number.isSafeInteger(estimate.receivedCents) && estimate.receivedCents >= receipt.amountCents &&
+      Number.isSafeInteger(estimate.receivedCents) && estimate.receivedCents >= 0 && Number.isSafeInteger(paidBack) && estimate.receivedCents + paidBack >= receipt.amountCents &&
       estimate.receivedCents <= estimate.totalCents && estimate.balanceCents === estimate.totalCents - estimate.receivedCents);
     if (!estimate.invoiceId) {
       verify(estimate.status === 'approved');

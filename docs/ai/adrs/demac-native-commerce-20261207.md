@@ -137,3 +137,19 @@ The owner authorized immediate operation in Aruba, including issuing documents, 
 Invoice holds and their request identities live under the private commercial workspace. Only the authenticated commercial stock transaction can open these holds using manual release when the optional agent policy is absent. Explicit disabled or incompatible policy still prevents a new hold. Older agents see only their own reservation collection. All stock balances, physical movements and valuations remain canonical. Before activating customer-agent reservations separately, align deployed agent writers with roll tracking.
 
 The live menu uses English names. Historical records, external account numbers and user-entered labels remain unchanged. Administrator exercises are isolated and never promoted. Opening stock, prior receivables, bank files and allocation inputs must reflect verified business evidence. Finance retains responsibility for reconciliation before relying on period balances. Suspend new commands on divergence and preserve counters, audit events, stock and receipts for forward recovery.
+
+## Proposed amendment · 19 December 2026
+
+An operator previously chose the revenue account at sale time. Use the existing item mapping within the commercial transaction and a separate key space for the three unlinked Booking presets. Require explicit Finance classification. Inferring an account from terms such as “split” would conflate equipment and maintenance. Keep historical snapshots and existing series intact.
+
+The canonical receipts remain the cash evidence. A grouped payment uses a single command result to link numbered applications. It creates one bank candidate. Refuse partial reversal and block changes when any application has an external allocation or reconciliation marker. An advance returned before conversion has a separate numbered outgoing receipt linked to its original deposit and estimate. Validate both sides before reporting. Payment review records the action and reason. These commands do not instruct a bank.
+
+Calculate customer balances on demand rather than maintain a second mutable balance. Limit automatic review to 250 invoices and 2,500 receipt rows per customer, subject to the existing per-document limits. Flag an incomplete history. Match appointment costs only with verified customer, property, charge, work order, movement and valuation evidence. Limit automatic matching to 12 work orders and 120 movements per appointment. Flag larger or ambiguous cases and preserve the original expense period.
+
+### Release and recovery
+
+1. Review the proposed price permission change with the owner. Verify the catalog and pricing roles in a controlled environment. Stage the mapping reader and editor before enforcing required mappings. Use **Services & Products → Check income accounts** on a refreshed catalog. Confirm every active item and all three appointment presets with Finance.
+2. Coordinate the new commercial and Booking writers, reports, approved rules and ERP client. Verify a known customer, document, payment and inventory reconciliation with Finance. Do not issue customer documents merely to test the release.
+3. If coverage or balances disagree, suspend affected writes. Keep number claims, command results, receipts, revisions, assignments and physical evidence. Recover by exact replay or audited forward correction. Older readers cannot represent split collections or deposit returns reliably, so do not revert to older writers after those records exist.
+
+See the [task](../tasks/finance-inventory-20261219.md) and [review](../reviews/finance-inventory-20261219.md).

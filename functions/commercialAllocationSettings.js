@@ -194,14 +194,29 @@ async function captureDiscountApproval({ estimate, read, actorId, now }) {
     capturedAt: now, capturedBy: id(actorId), basis: approvalBasis(estimate, policies), policies } };
 }
 
-async function issuePolicies(invoice, read, taxBps) {
+// The approval includes the original account. Authenticate that document and
+// allow only the server-assigned account to differ on legacy conversions.
+function matchesApproval(invoice, estimate, frozen) {
+  if (estimate?.id !== invoice.sourceEstimateId || estimate.version !== invoice.sourceEstimateVersion ||
+      estimate.status !== 'approved' || estimate.lines.length !== invoice.lines.length ||
+      approvalBasis(estimate, frozen.policies) !== frozen.basis) return false;
+  const lines = invoice.lines.map((line, i) => {
+    const old = estimate.lines[i];
+    if (old.incomeMappingVersion === undefined && line.incomeMappingVersion > 0)
+      return { ...line, accountId: old.accountId };
+    return line;
+  });
+  return approvalBasis({ ...invoice, lines }, frozen.policies) === frozen.basis;
+}
+
+async function issuePolicies(invoice, read, taxBps, sourceEstimate) {
   if (!invoice.sourceEstimateId) return linePolicies(invoice, read, taxBps);
   const frozen = await read(pendingPath(id(invoice.sourceEstimateId)));
   if (!frozen && !invoice.lines.some(hasDiscount)) return linePolicies(invoice, read, taxBps);
   if (!frozen || frozen.source !== 'discount_approval' || frozen.estimateId !== invoice.sourceEstimateId ||
       !Number.isSafeInteger(frozen.estimateVersion) || !Number.isSafeInteger(invoice.sourceEstimateVersion) ||
       frozen.estimateVersion > invoice.sourceEstimateVersion || !Array.isArray(frozen.policies) ||
-      frozen.policies.length !== invoice.lines.length || frozen.basis !== approvalBasis(invoice, frozen.policies)) {
+      frozen.policies.length !== invoice.lines.length || !matchesApproval(invoice, sourceEstimate, frozen)) {
     fail('failed-precondition', 'Las condiciones de la factura no coinciden con el estimate aprobado.');
   }
   // The price and private terms came from the estimate, the tax is fixed on
@@ -212,11 +227,11 @@ async function issuePolicies(invoice, read, taxBps) {
 // Called at invoice creation inside the same transaction. Sales and estimates never
 // expose a finance policy. A partial private capture preserves the known line costs
 // until Finance supplies evidence for the remaining lines.
-async function captureOnIssue({ invoice, read, actorId, now }) {
+async function captureOnIssue({ invoice, read, actorId, now, sourceEstimate }) {
   verifiedInvoice(invoice, invoice.id);
   const taxBps = salesTaxBpsOn(invoice.date);
   const [existingSnapshot, existingPending, policies] = await Promise.all([
-    read(snapshotPath(invoice.id)), read(pendingPath(invoice.id)), issuePolicies(invoice, read, taxBps),
+    read(snapshotPath(invoice.id)), read(pendingPath(invoice.id)), issuePolicies(invoice, read, taxBps, sourceEstimate),
   ]);
   if (existingSnapshot || existingPending) fail('failed-precondition', 'Ya existe una distribución vinculada al número que se intenta emitir.');
   await validateDiscounts({ lines: invoice.lines, date: invoice.date, policies });

@@ -15,6 +15,7 @@ const locationId = 'WH-MAIN';
 const seed = {
   'users/demo-office': { role: 'admin', active: true, name: 'Prueba' },
   'clients/example': { name: 'Prueba', active: true },
+  'commercialWorkspaces/DEMAC/itemAccounts/unit': { catalogItemId: 'unit', accountId: 'residential-split', version: 1 },
   'services/unit': { name: 'Unidad', itemType: 'Producto', basePrice: 1000, active: true },
   'commercialProductStock/unit': {
     productId: 'unit', verifiedAt: new Date(),
@@ -35,7 +36,7 @@ function practice(db = new PracticeStore(seed)) {
   const sale = async (requestId = randomUUID()) => {
     const input = {
       customerId: 'example', date: day,
-      lines: [{ catalogItemId: 'unit', accountId: 'residential-split', quantity: 1 }],
+      lines: [{ catalogItemId: 'unit', quantity: 1 }],
     };
     const { quote } = await call('quote_document', input);
     return (await call('create_invoice', { ...input, quoteToken: quote.quoteToken }, requestId)).document;
@@ -215,7 +216,9 @@ test('supplier receipts, whole-roll transfers, estimate advances and metered del
   });
   await move('pickup_transfer', { transferId: transfer.id });
   await move('receive_transfer', { transferId: transfer.id });
-  const input = { customerId: 'example', date: day, lines: [{ catalogItemId: itemId, accountId: 'parts-sales', quantity: 8 }] };
+  const input = { customerId: 'example', date: day, lines: [{ catalogItemId: itemId, quantity: 8 }] };
+  await assert.rejects(call('quote_document', input), { code: 'item_account_required' });
+  await call('save_item_account', { catalogItemId: itemId, accountId: 'parts-sales', expectedVersion: 0 });
   const { quote } = await call('quote_document', input);
   const { document: estimate } = await call('create_estimate', { ...input, quoteToken: quote.quoteToken });
   const estimateId = estimate.id;

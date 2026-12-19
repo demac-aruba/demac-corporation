@@ -130,10 +130,13 @@ export function SupplierBillEditor({ accounts, userId, locked, save, cancel }: {
     const setState = (v: string) => setPolicyState(current => ({ ...current, [line.key]: v }));
     const blank = newPurchaseLine(use);
     const sameItem = use === line.use && value === line.itemId;
-    const resetRoll = !sameItem && (line.rollLength !== undefined || line.packSize !== undefined);
-    const base = { ...blank, key: line.key, quantity: resetRoll ? '1' : line.quantity,
-      unitCost: resetRoll ? '' : line.unitCost, rollLength: sameItem ? line.rollLength : undefined,
-      packSize:sameItem ? line.packSize : undefined, importOverride: line.importOverride, accountId: use === line.use ? line.accountId : blank.accountId };
+    // A failed policy lookup can be retried for the same item. A different SKU
+    // must never silently inherit the previous item's account or purchase terms.
+    const changed = Boolean(line.itemId) && !sameItem;
+    const base = { ...blank, key: line.key, quantity: changed ? '1' : line.quantity,
+      unitCost: changed ? '' : line.unitCost, rollLength: sameItem ? line.rollLength : undefined,
+      packSize:sameItem ? line.packSize : undefined, importOverride: changed ? null : line.importOverride,
+      accountId: changed ? '' : use === line.use ? line.accountId : blank.accountId };
     setState('');
     if (!value || value === '__create__') {
       update(line.key, { ...base, isNew: value === '__create__', itemId: value === '__create__' ? crypto.randomUUID() : '',

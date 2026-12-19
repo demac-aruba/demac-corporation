@@ -5,13 +5,13 @@ const { registerSupplierBill, planInternalStockItem, planStockReplacementCost } 
 const accounting = require('./commercialAccounting');
 const { adjustmentBalance, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { readBankReconciliation } = require('./commercialBankReconciliation');
-const { readOpeningReview } = require('./commercialOpeningReview');
-const { planCommercialDocument } = require('./commercialDocuments');
+const { readOpeningReview, readCustomerBalance } = require('./commercialOpeningReview');
+const { planCommercialDocument, isServicePreset } = require('./commercialDocuments');
 const {
   readAppointmentForInvoice,
   readInvoiceStock,
   processInvoiceStock,
-  receiveExpenseStock,
+  receiveExpenseStock, bindExpenseStock,
 } = require('./commercialOperations');
 const { validateState, receiptBlocker, paymentRecords } = require('./appointmentCharges');
 const { readAccountantReport } = require('./commercialAccountantReport');
@@ -28,6 +28,13 @@ const ACCESS = {
   list_accounts: READERS,
   list_documents: READERS,
   get_document: READERS,
+  get_customer_balance: READERS,
+  list_open_invoices: OFFICE,
+  record_customer_payment: OFFICE,
+  get_customer_payment: FINANCE,
+  void_customer_payment: FINANCE,
+  review_payment: FINANCE,
+  get_payment_history: FINANCE,
   get_appointment_source: READERS,
   quote_document: OFFICE,
   update_estimate: OFFICE,
@@ -73,6 +80,10 @@ const READ_ONLY = new Set([
   'list_accounts',
   'list_documents',
   'get_document',
+  'get_customer_balance',
+  'list_open_invoices',
+  'get_customer_payment',
+  'get_payment_history',
   'get_appointment_source',
   'quote_document',
   'list_expenses',
@@ -329,6 +340,15 @@ async function invoicePayments(db, tx, invoice, input, alreadyVerified = false) 
   }
   if (!Number.isSafeInteger(receivedCents) || receivedCents < 0 || !Number.isSafeInteger(invoice.totalCents))
     fail('failed-precondition', 'El total de recibos necesita conciliación.');
+  const refunds = docs.filter(r => r.kind === 'deposit_refund');
+  if (refunds.length) {
+    const { verifyRefundSource } = require('./commercialPaymentReview');
+    const id = estimate ? invoice.id : invoice.sourceEstimateId;
+    if (!id || linked) fail('failed-precondition', 'Review the deposit refund.');
+    const owner = estimate ? invoice : (await tx.get(db.collection('commercialWorkspaces').doc('DEMAC')
+      .collection('documents').doc(validId(id)))).data();
+    for (const refund of refunds) await verifyRefundSource(db,tx,refund,owner);
+  }
   const receipts = docs.map((r) => {
     const timestamp = Date.parse(r.receivedAt);
     const date = Number.isFinite(timestamp) ? new Date(timestamp - 4 * 3600000).toISOString().slice(0, 10) : null;
@@ -352,10 +372,13 @@ async function invoicePayments(db, tx, invoice, input, alreadyVerified = false) 
       ...(!linked && r.number ? { number: r.number } : {}),
       ...(!linked && r.estimateId ? { estimateId: r.estimateId } : {}),
       date,
-      amountCents: r.amountCents,
+      amountCents: r.kind === 'deposit_refund' ? -r.amountCents : r.amountCents,
+      ...(r.kind === 'deposit_refund' ? { kind: 'deposit_refund', originalReceiptId: r.originalReceiptId } : {}),
+      ...(r.reviewCount ? { reviewCount: r.reviewCount } : {}),
       method: r.method,
       reference: r.reference || '',
       status: r.status,
+      ...(r.paymentGroupId ? { paymentGroupId:r.paymentGroupId, groupTotalCents:r.groupTotalCents, groupSize:r.groupSize } : {}),
       ...(input.includeAuditDates ? { createdAt: r.createdAt || null, updatedAt: r.updatedAt || null, voidedAt: r.voidedAt || null } : {}),
     };
   });
@@ -372,7 +395,9 @@ async function invoicePayments(db, tx, invoice, input, alreadyVerified = false) 
 
 // Check canonical payments, including advances and older unnumbered receipts.
 // A fresh command key cannot reuse a transaction reference after conversion.
-async function reconcileReceipts(db, tx, sale, payment) {
+async function reconcileReceipts(db, tx, sale, payment, replacingId, groupReferenceChecked = false) {
+  const { assertUniquePaymentReference } = require('./commercialPaymentReferences');
+  if (!groupReferenceChecked) await assertUniquePaymentReference(db, tx, sale.customerId, payment, replacingId);
   let cursor = null;
   let total = 0;
   const reference = payment?.reference?.trim().toLowerCase();
@@ -381,7 +406,7 @@ async function reconcileReceipts(db, tx, sale, payment) {
     const page = await invoicePayments(db, tx, sale, { cursor, limit: 50 }, true);
     for (const receipt of page.receipts) {
       if (receipt.status !== 'recorded') continue;
-      if (reference && receipt.method === payment.method && String(receipt.reference).trim().toLowerCase() === reference)
+      if (receipt.id !== replacingId && reference && receipt.method === payment.method && String(receipt.reference).trim().toLowerCase() === reference)
         fail('payment_duplicate', 'Ya existe un cobro con este método y referencia. Revisa el historial.', 409);
       total += receipt.amountCents;
     }
@@ -391,7 +416,7 @@ async function reconcileReceipts(db, tx, sale, payment) {
     fail('failed-precondition', 'Los cobros del documento requieren conciliación.');
 }
 
-async function ledgerMutation({ action, data, tx, root, actor, at, key }) {
+async function ledgerMutation({ action, data, db, tx, root, actor, at, key }) {
   const configRef = root.collection('config').doc('chart');
   const chart = (await tx.get(configRef)).data();
   const accounts = chartAccounts(chart);
@@ -426,6 +451,7 @@ async function ledgerMutation({ action, data, tx, root, actor, at, key }) {
     action === 'void_expense'
       ? accounting.voidExpense(previous, data, context)
       : accounting.buildExpense(accounts, data, context);
+  if (action === 'save_expense') await bindExpenseStock({ db, tx, expense, data });
   // A supplier reference can only be owned by one expense. A void keeps its reference
   // so retrying with a new request ID cannot recreate a voided supplier document.
   if (action === 'save_expense' && expense.reference) {
@@ -450,36 +476,50 @@ async function ledgerMutation({ action, data, tx, root, actor, at, key }) {
   tx.set(expenseRef.collection('revisions').doc(String(expense.version)), expense);
   return { expense };
 }
-// Each catalog item has one editable default; issued documents retain their account snapshot.
+// Appointment presets have separate identities even if a catalog item has the same ID.
 async function catalogMapping({ action, data, root, tx, db, uid, at }) {
-  const mappings = root.collection('itemAccounts');
-  if (action === 'get_item_accounts') {
-    const ids = data.catalogItemIds;
+  const reading = action === 'get_item_accounts';
+  const preset = Object.hasOwn(data, reading ? 'presetIds' : 'presetId');
+  const field = preset ? 'presetId' : 'catalogItemId';
+  if (preset === Object.hasOwn(data, reading ? 'catalogItemIds' : 'catalogItemId'))
+    fail('invalid-argument', 'Choose catalog items or appointment services.');
+  function target(value) {
+    const id = validId(value);
+    if (id.trim() !== id || id.includes('\\') || (preset && !isServicePreset(id)))
+      fail('invalid-argument', 'Invalid service or product.');
+    return id;
+  }
+  const mappings = root.collection(preset ? 'presetAccounts' : 'itemAccounts');
+  if (reading) {
+    const ids = data[field + 's'];
     if (!Array.isArray(ids) || ids.length > 100)
-      fail('invalid-argument', 'Selecciona hasta 100 artículos por consulta.');
-    const reads = [...new Set(ids.map((id) => validId(id)))].map(async (id) => {
+      fail('invalid-argument', 'Select up to 100 items.');
+    const reads = [...new Set(ids.map(target))].map(async id => {
       const mapping = (await tx.get(mappings.doc(id))).data();
-      return mapping ? { catalogItemId: id, accountId: mapping.accountId, version: mapping.version } : null;
+      if (mapping && mapping[field] !== id) fail('failed-precondition', 'The account assignment needs review.');
+      return mapping ? { [field]: id, accountId: mapping.accountId, version: mapping.version } : null;
     });
     return { items: (await Promise.all(reads)).filter(Boolean) };
   }
-  const id = validId(data.catalogItemId);
+  const id = target(data[field]);
   const ref = mappings.doc(id);
   const [stored, catalog, chart] = await Promise.all([
     tx.get(ref),
-    tx.get(db.collection('services').doc(id)),
+    preset ? null : tx.get(db.collection('services').doc(id)),
     tx.get(root.collection('config').doc('chart')),
   ]);
   const previous = stored.data();
-  if (!catalog.exists || catalog.data().active === false)
+  if (!preset && (!catalog.exists || catalog.data().active === false))
     fail('failed-precondition', 'El artículo no existe o está inactivo.');
-  if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion < 0)
+  if (previous && (previous[field] !== id || !Number.isSafeInteger(previous.version) || previous.version < 1))
+    fail('failed-precondition', 'The account assignment needs review.');
+  if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion < 0 || data.expectedVersion >= Number.MAX_SAFE_INTEGER)
     fail('invalid-argument', 'Indica la versión de la clasificación.');
   if (data.expectedVersion !== (previous?.version ?? 0))
     fail('aborted', 'La clasificación cambió. Actualiza antes de guardar.');
   const account = accounting.snapshotAccount(chartAccounts(chart.data()), data.accountId, 'income');
   const item = {
-    catalogItemId: id,
+    [field]: id,
     accountId: account.id,
     version: data.expectedVersion + 1,
     updatedAt: at,
@@ -531,7 +571,23 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
       }
       const read = async (path) => (await tx.get(refAt(db, path))).data() || null;
       let output;
-      if (action === 'list_accounts')
+      if (action === 'get_customer_balance') {
+        validId(data.customerId);
+        output = await readCustomerBalance({ db, tx, root, data, invoicePayments });
+      } else if (action === 'review_payment' || action === 'get_payment_history') {
+        const { planCorrection, paymentHistory } = require('./commercialPaymentReview');
+        if (action === 'get_payment_history') {
+          output = await paymentHistory({ data, root, tx, db });
+        } else {
+          const plan = await planCorrection({ db, tx, root, read, actor, data, at, invoicePayments, reconcileReceipts, checkCutover, config, key });
+          for (const item of plan.writes) tx.set(item.ref, item.value);
+          output = { document: plan.document, ...(plan.adjustment ? { adjustment: plan.adjustment } : {}) };
+        }
+      } else if (['list_open_invoices', 'record_customer_payment', 'get_customer_payment', 'void_customer_payment'].includes(action)) {
+        const { customerPayment } = require('./commercialCustomerPayment');
+        output = await customerPayment({ action, db, tx, root, actor, data, requestId, key, at, read,
+          invoicePayments, reconcileReceipts, checkCutover, config, refAt });
+      } else if (action === 'list_accounts')
         output = {
           accounts: chartAccounts(await read(root.path + '/config/chart')),
           permissions: {
@@ -605,6 +661,20 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         output = { source };
       } else if (action === 'list_documents' || action === 'list_expenses') {
         output = await listRecords(tx, root, action === 'list_documents' ? 'documents' : 'expenses', data);
+        if (output.documents && data.type === 'invoice') {
+          // Operational appointments may receive another payment after the invoice was issued.
+          const linked = output.documents.filter(doc => doc.sourceAppointmentId);
+          async function refresh(doc) {
+            try {
+              const { paymentSummary } = await invoicePayments(db, tx, doc, { limit: 1 });
+              Object.assign(doc, paymentSummary);
+            } catch (error) {
+              if (!['failed-precondition', 'charge_state', 'payment_limit'].includes(error.code)) throw error;
+              doc.paymentWarning = true;
+            }
+          }
+          for (let i = 0; i < linked.length; i += 8) await Promise.all(linked.slice(i, i + 8).map(refresh));
+        }
       } else if (
         action === 'get_document' ||
         action === 'get_expense' ||
@@ -691,7 +761,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         output = plan.result;
       } else if (['save_replenishment_opening','save_replenishment_transfer','void_replenishment_transfer'].includes(action)) {
         output = await writeReplenishment({root,tx,data,action,actor,at});
-      } else output = await ledgerMutation({ action, data, tx, root, actor, at, key });
+      } else output = await ledgerMutation({ action, data, db, tx, root, actor, at, key });
       if (requestRef) tx.set(requestRef, { action, actorId: uid, at, signature, result: output });
       return output;
     });

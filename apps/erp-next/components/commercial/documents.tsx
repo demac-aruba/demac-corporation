@@ -7,11 +7,13 @@ import { loadFirebaseWebSession } from '@/lib/firebase/session';
 import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
 import { DocumentEditor } from './documents-editor';
+import { CustomerPayment, PaymentSummary, type PaymentGroup } from './customer-payment';
 import { clearPending, readPending, storePending, type PendingCommand } from './documents-recovery';
 import {
   documentLabel,
   money,
-  statusLabel,
+  arubaDate,
+  paymentStatus,
   type DocumentType,
   type CommercialDocument,
   type SourceReceipt,
@@ -52,6 +54,7 @@ function Workspace({ type, uid, changeCollection }: {
   const [selected, setSelected] = useState<DocumentRead | null>(null),
     [reading, setReading] = useState(false);
   const [lookup, setLookup] = useState('');
+  const [paymentResult, setPaymentResult] = useState<PaymentGroup | null>(null);
   const [editor, setEditor] = useState(false),
     [editingDoc, setEditingDoc] = useState<CommercialDocument | null>(null),
     [appointmentId, setAppointment] = useState('');
@@ -157,7 +160,7 @@ function Workspace({ type, uid, changeCollection }: {
     try {
       storePending(window.sessionStorage, command);
       setPending(command);
-      let result: { document?: CommercialDocument; receipt?: SourceReceipt; adjustment?: { number: string } };
+      let result: { paymentGroup?: PaymentGroup; document?: CommercialDocument; receipt?: SourceReceipt; adjustment?: { number: string } };
       try {
         result = await commercialRequest(command.action, command.data, command.requestId, command.userId);
       } catch (e) {
@@ -187,9 +190,16 @@ function Workspace({ type, uid, changeCollection }: {
       clearPending(window.sessionStorage, command);
       setPending(null);
       if (command.action === 'save_item_account') {
-        setNotice('Default account saved.');
+        setNotice('Previous catalog account change confirmed.');
         return;
       }
+      if (result.paymentGroup) {
+        setPaymentResult(result.paymentGroup);
+        if (selected) await readDocument(selected.document.id);
+        await loadList();
+        return;
+      }
+      setPaymentResult(null);
       if (result.document) {
         const doc = result.document;
         if (doc.type !== type) {
@@ -229,6 +239,7 @@ function Workspace({ type, uid, changeCollection }: {
     await send({ userId: uid, requestId: crypto.randomUUID(), action, data });
   }
   const lock = writing || !!pending || storageError;
+  const today = arubaDate();
   function start() {
     ++readGeneration.current;
     setReading(false);
@@ -273,7 +284,7 @@ function Workspace({ type, uid, changeCollection }: {
           ) : (
             <>
               <a className="btn" href="/catalog/">Catalog</a>
-              <a className="btn" href="/expenses/accounts/">Chart of Accounts</a>
+              {access?.canClassify && <a className="btn" href="/expenses/accounts/">Chart of Accounts</a>}
             </>
           )}
           <button type="button" className="btn" disabled={lock || loading} onClick={reopen}>
@@ -286,6 +297,9 @@ function Workspace({ type, uid, changeCollection }: {
           )}
         </div>
       </header>
+      {paymentResult && <PaymentSummary payment={paymentResult} />}
+      {changeCollection && !editor && type === 'invoice' && access?.canSell &&
+        <CustomerPayment key={paymentResult ? paymentResult.id + String(paymentResult.voided) : 'new'} uid={uid} locked={lock} onSubmit={submit} />}
       {changeCollection && !editor && (
         <form className={styles.panel} onSubmit={(event) => {
           event.preventDefault();
@@ -332,7 +346,6 @@ function Workspace({ type, uid, changeCollection }: {
         <DocumentEditor
           key={editingDoc?.id || appointmentId || 'new'}
           type={type}
-          canClassify={access.canClassify}
           canDiscount={access.canDiscount}
           initial={editingDoc}
           appointmentId={appointmentId}
@@ -371,6 +384,7 @@ function Workspace({ type, uid, changeCollection }: {
                   <th>Number</th>
                   <th>Customer</th>
                   <th>Date</th>
+                  {type === 'invoice' && <th>Due date</th>}
                   <th>Status</th>
                   <th>Total</th>
                 </tr>
@@ -390,9 +404,13 @@ function Workspace({ type, uid, changeCollection }: {
                     </td>
                     <td>{d.customerName}</td>
                     <td>{d.date}</td>
-                    <td>{statusLabel[d.status]}</td>
+                    {type === 'invoice' && <td>{d.dueDate || '—'}</td>}
+                    <td>{paymentStatus(d, today)}</td>
                     <td>
                       {money(d.totalCents)}
+                      {d.type === 'invoice' && d.balanceCents != null && d.balanceCents > 0 && paymentStatus(d, today) !== 'Check balance' && (
+                        <small>Outstanding {money(d.balanceCents)}</small>
+                      )}
                       {!!d.creditedCents && <small>Net sales {money(d.totalCents - d.creditedCents)}</small>}
                       {!!d.refundDueCents && <small>Refund due {money(d.refundDueCents)}</small>}
                       {d.type === 'estimate' && d.status === 'approved' && !!d.receivedCents && d.balanceCents != null && (

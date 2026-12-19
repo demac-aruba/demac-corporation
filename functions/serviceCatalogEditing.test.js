@@ -9,7 +9,7 @@ function fixture(seed={}, options={}) {
  const save=(id,patch,expectedToken=null,uid='office')=>call('save_catalog_item',{id,patch,expectedToken},uid);
  return {db,call,save};
 }
-const service=(overrides={})=>({name:'Synthetic service',itemType:'Servicio',durationMinutes:60,basePrice:125,active:true,category:'Service',serviceDefinition:{version:1,bookingCode:'synthetic_service',duration:{minutes:60}},...overrides});
+const service=(overrides={})=>({name:'Synthetic service',itemType:'Servicio',durationMinutes:60,basePrice:null,active:true,category:'Service',serviceDefinition:{version:1,bookingCode:'synthetic_service',duration:{minutes:60}},...overrides});
 const rejects=(promise,code)=>assert.rejects(promise,e=>e.code===code);
 test('uniqueness uses the booking consumer identity for versionless and fallback legacy definitions',async()=>{
  for(const legacy of [service({serviceDefinition:{bookingCode:'synthetic_service',duration:{minutes:60}}}),service({bookingCode:'synthetic_service',serviceDefinition:{}}),service({serviceDefinition:{}})]) {
@@ -22,7 +22,7 @@ test('catalog reads are read-only; current active roles are checked on every mut
  await save('one',service());db.write('users/office',{active:false,role:'office'});await rejects(save('one',service()),'permission_denied');
 });
 test('empty stays unpriced, explicit zero stays zero; corrupt/coerced prices are rejected atomically',async()=>{
- for(const price of [null,0,125.25]) {const {save}=fixture();const {item}=await save('one',service({basePrice:price}));assert.equal(item.basePrice,price);}
+ for(const price of [null,0,125.25]) {const {save}=fixture();const {item}=await save('one',service({basePrice:price}),null,'admin');assert.equal(item.basePrice,price);}
  for(const price of ['', ' ', false, [], {}, -1, 1.001, '125', 1000001]) {const {save,db}=fixture();const before=[...db.store];await rejects(save('one',service({basePrice:price})),'catalog_price');assert.deepEqual([...db.store],before);}
 });
 test('concurrent creates cannot claim the same booking identity',async()=>{
@@ -53,9 +53,9 @@ test('tokens include old records without revision and detect external changes; s
  await rejects(save('one',{description:'Stale'},old.catalogToken),'catalog_conflict');assert.equal(db.read('services/one').basePrice,150);
 });
 test('type, currency, invalid tiers and mismatched duration are protected; unknown pricing fields survive',async()=>{
- const {save}=fixture();const first=await save('one',service({pricingDefinition:{version:1,mode:'fixed',currency:'AWG',future:{preserve:true}}}));
- for(const patch of [{itemType:'Producto'},{pricingDefinition:{version:1,mode:'fixed',currency:'USD'}},{pricingDefinition:{version:1,mode:'tiered_btu',currency:'AWG',tiers:[{amount:null}]}},{serviceDefinition:{version:1,bookingCode:'changed',duration:{minutes:90}}}]) await assert.rejects(save('one',patch,first.item.catalogToken));
- const edited=await save('one',{pricingDefinition:{version:1,mode:'per_unit',currency:'AWG'}},first.item.catalogToken);assert.deepEqual(edited.item.pricingDefinition.future,{preserve:true});
+ const {save}=fixture();const first=await save('one',service({pricingDefinition:{version:1,mode:'fixed',currency:'AWG',future:{preserve:true}}}),null,'admin');
+ for(const patch of [{itemType:'Producto'},{pricingDefinition:{version:1,mode:'fixed',currency:'USD'}},{pricingDefinition:{version:1,mode:'tiered_btu',currency:'AWG',tiers:[{amount:null}]}},{serviceDefinition:{version:1,bookingCode:'changed',duration:{minutes:90}}}]) await assert.rejects(save('one',patch,first.item.catalogToken,'admin'));
+ const edited=await save('one',{pricingDefinition:{version:1,mode:'per_unit',currency:'AWG'}},first.item.catalogToken,'admin');assert.deepEqual(edited.item.pricingDefinition.future,{preserve:true});
 });
 test('deletion keeps role/linked work guards, exact retry and audit; direct unsafe recreations cannot replace history',async()=>{
  const {save,call,db}=fixture();const {item}=await save('one',service());
@@ -87,7 +87,7 @@ function itemRule(overrides = {}) {
     unitEquipmentCostCents: 8000, unitMaterialsCostCents: 0, unitConsumablesCostCents: 0, ...overrides };
 }
 function withRuleInput(id, overrides = {}) {
-  return { id, expectedToken: null, patch: service(), allocationPolicy: itemRule(), ...overrides };
+  return { id, expectedToken: null, patch: service({basePrice:125}), allocationPolicy: itemRule(), ...overrides };
 }
 
 test('combined save atomically creates and versions a private policy, preserving normal catalog and replay projections', async () => {
@@ -156,12 +156,12 @@ test('a finance-only policy change rejects stale combined editing without changi
 test('inventory units belong to physical catalog entries and cannot reinterpret counted stock', async () => {
   const product = { name: 'Copper pipe', itemType: 'Producto', durationMinutes: 0, basePrice: 25 };
   const { save, db } = fixture();
-  const material = await save('copper', { ...product, inventoryUse: 'material', inventoryUnit: 'm' });
+  const material = await save('copper', { ...product, inventoryUse: 'material', inventoryUnit: 'm' }, null, 'admin');
   assert.equal(material.item.inventoryUnit, 'm');
   await rejects(save('copper', { inventoryUnit: 'ft' }, material.item.catalogToken), 'catalog_unit');
   await rejects(save('copper', { inventoryUse: 'equipment' }, material.item.catalogToken), 'catalog_unit');
   await rejects(save('service-with-stock', service({ inventoryUse: 'material' })), 'catalog_type');
-  const legacy = await save('split', product);
+  const legacy = await save('split', product, null, 'admin');
   db.write('commercialProductStock/split', { balances: { 'WH-MAIN': { onHand: 3 } } });
   await rejects(save('split', { inventoryUse: 'material', inventoryUnit: 'm' }, legacy.item.catalogToken), 'catalog_unit');
   assert.equal((await save('split', { name: 'Split 12K' }, legacy.item.catalogToken)).item.name, 'Split 12K');
@@ -175,4 +175,50 @@ test('the standalone catalog enforces supplier SKU ownership and protects unrece
   assert.equal((await save('second', base)).success, true);
   db.write('services/air/catalogIdentity/current', { supplierLinked: true });
   await rejects(call('delete_catalog_item', { id: 'air', expectedToken: changed.item.catalogToken }, 'admin'), 'catalog_linked');
+});
+
+test('office and supervisors can maintain descriptions but cannot edit selling prices or acquire a tariff indirectly', async () => {
+  for (const role of ['office', 'supervisor']) {
+    const { db, save } = fixture({ ['users/' + role]: { active: true, role } });
+    const before = [...db.store];
+    for (const patch of [
+      service({basePrice: 0}), service({basePrice: 150}),
+      service({pricingDefinition: {version:1, mode:'tiered_btu', currency:'AWG', tiers:[{amount:1}]}}),
+      service({serviceDefinition: {...service().serviceDefinition, bookingCode:'12k_standard_service'}}),
+      service({serviceDefinition: {...service().serviceDefinition, pricingRuleKind:'deep_cleaning'}}),
+      service({pricingDefinition: {version:1, mode:'fixed', currency:'AWG', ruleKind:'standard_service'}}),
+    ]) await rejects(save('one', patch, null, role), 'permission_denied');
+    assert.deepEqual([...db.store], before);
+    const created = await save('one', service({basePrice:125}), null, 'admin');
+    const version = created.item.catalogToken;
+    const persisted = [...db.store];
+    for (const patch of [{basePrice:0},{basePrice:null},{basePrice:1},
+      {pricingDefinition:{version:1,mode:'quote',currency:'AWG'}},
+      {serviceDefinition:{...service().serviceDefinition,bookingCode:'standard_installation'}}]) {
+      await rejects(save('one', patch, version, role), 'permission_denied');
+    }
+    assert.deepEqual([...db.store], persisted);
+    const updated = await save('one', {description:'Customer copy',basePrice:125,
+      pricingDefinition:{version:1, mode:'fixed',currency:'AWG'}},version,role);
+    assert.equal(updated.item.basePrice,125);
+    assert.equal(updated.item.description,'Customer copy');
+    const repriced = await save('one', {basePrice:150},updated.item.catalogToken,'admin');
+    assert.equal(repriced.item.basePrice,150);
+    db.write('users/admin',{active:true,role});
+    await rejects(save('one',{basePrice:150},updated.item.catalogToken,'admin'),'permission_denied');
+  }
+});
+
+test('a price cannot be changed by redirecting a matrix service to another capacity or tier', async () => {
+  const source = service({serviceDefinition: {...service().serviceDefinition, bookingCode:'12k_standard_service'}});
+  const { save, db } = fixture();
+  const created = await save('one', source, null, 'admin');
+  for (const code of ['9k_standard_service','deep_cleaning','something_else']) {
+    await rejects(save('one',{serviceDefinition:{...source.serviceDefinition,bookingCode:code}},created.item.catalogToken),'permission_denied');
+  }
+  assert.equal(db.read('services/one').serviceDefinition.bookingCode, '12k_standard_service');
+  const tiered = {version:1, mode:'tiered_btu',currency:'AWG',tiers:[{amount:150}]};
+  const first = await save('two', service({pricingDefinition:tiered}), null, 'admin');
+  await rejects(save('two',{pricingDefinition:{...tiered, tiers:[{amount:0}]}},first.item.catalogToken),'permission_denied');
+  assert.equal((await save('two',{description:'Approved tier untouched'},first.item.catalogToken)).item.pricingDefinition.tiers[0].amount,150);
 });

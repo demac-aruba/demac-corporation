@@ -242,7 +242,10 @@ function paymentTotals(receipts, from, to) {
         !['recorded', 'voided'].includes(receipt.status)) {
       fail('allocation_receipts', 'Revisa la identidad, fecha y estado de los cobros.');
     }
-    unsigned(receipt.amountCents, 'allocation_receipts');
+    if (receipt.kind === 'deposit_refund') {
+      if (!Number.isSafeInteger(receipt.amountCents) || receipt.amountCents >= 0 || !receipt.originalReceiptId ||
+          receipt.status !== 'recorded') fail('allocation_receipts', 'Review the deposit refund.');
+    } else unsigned(receipt.amountCents, 'allocation_receipts');
     if (receipt.amountCents === 0) fail('allocation_receipts', 'El recibo debe indicar un importe positivo.');
     const previous = seen.get(receipt.id);
     if (previous) {
@@ -255,6 +258,17 @@ function paymentTotals(receipts, from, to) {
     if (receipt.status === 'voided' || receipt.date > to) continue;
     if (receipt.date < from) before += BigInt(receipt.amountCents);
     else inPeriod += BigInt(receipt.amountCents);
+  }
+  // Signed outflows must correspond to a real earlier deposit, even after conversion.
+  const returned = new Map();
+  for (const entry of seen.values()) {
+    if (entry.kind !== 'deposit_refund') continue;
+    const origin = seen.get(entry.originalReceiptId);
+    const total = (returned.get(entry.originalReceiptId) || 0) - entry.amountCents;
+    if (!origin || origin.status !== 'recorded' || origin.date > entry.date ||
+        !Number.isSafeInteger(total) || total > origin.amountCents)
+      fail('allocation_receipts', 'Review this deposit and its refunds.');
+    returned.set(entry.originalReceiptId,total);
   }
   return {
     cashBeforeCents: safeNumber(before, 'allocation_receipts'),

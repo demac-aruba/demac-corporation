@@ -247,3 +247,31 @@ test('missing delivery or valuation suppresses profit in the screen and printabl
   assert.equal(reportGroups([credit]).netSales, -12500);
   assert.equal(reportGroups([{ ...row, kind:'refund', amountCents:-1500 }]).operating,0);
 });
+
+test('appointment invoice issues match the movement evidence once, including prior-period costs and fractional cuts', () => {
+  const first = { date:'2026-11-30', movementId:'IM-0', quantity:0.101, workOrderId:'WO-1', priorPeriod:true, costCents:51 };
+  const second = { date:'2026-12-02', movementId:'IM-1', quantity:1.002, workOrderId:'WO-2', priorPeriod:false, costCents:504 };
+  const sale = { ...row, itemKind:'product', catalogItemId:'wire', invoiceId:'doc', appointmentId:'apt', quantity:1.103,
+    workOrderIssues:[first,second] };
+  const issued = { ...row, kind:'work_order', catalogItemId:'wire', itemKind:'product', movementId:'IM-1',
+    reference:'WO-2', date:second.date, amountCents:504, quantity:1.002 };
+  const summary = reportGroups([sale,issued]);
+  assert.equal(summary.pending.size,0);
+  assert.equal(summary.costs,504);
+  assert.equal(summary.gross,11996);
+  assert.equal(summary.operating,11996);
+  assert.deepEqual(summary.workOrderCosts.get(sale),{costCents:555,priorCents:51});
+  assert.equal(summary.matchedIssues.get('IM-1'),sale);
+  const csv = accountantCsv([sale,issued],period);
+  assert.ok(csv.includes('WO-1 / IM-0 / 2026-11-30 / 0.101 / 0.51'));
+  assert.ok(csv.includes('"doc","apt","IM-1"'));
+  assert.equal(reportGroups([sale,issued,{...row,kind:'refund',amountCents:-12500}]).gross,11996);
+  for (const invalid of [
+    [sale], [sale,issued,{...sale,lineId:'other'}], [sale,issued,{...issued,kind:'delivery',invoiceId:'doc',movementId:'duplicate'}],
+    [sale,{...issued,catalogItemId:'other'}], [sale,{...issued,reference:'WO-1'}], [sale,{...issued,amountCents:505}],
+    [{...sale,quantity:1.104},issued], [{...sale,workOrderIssues:[{...first,quantity:1.103,date:sale.date}]},issued],
+  ]) assert.throws(()=>reportGroups(invalid));
+  const problem={...sale,workOrderIssues:undefined,reviewReason:'Check units.'};
+  assert.equal(reportGroups([problem,issued]).pending.get(problem),'Check units.');
+  assert.equal(reportGroups([problem,issued]).gross,null);
+});

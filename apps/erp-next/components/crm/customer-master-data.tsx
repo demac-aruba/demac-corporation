@@ -30,7 +30,7 @@ export type CustomerEditorValue = {
   preferredLanguage: 'Papiamento' | 'English' | 'Spanish' | 'Dutch';
 };
 
-export type ExistingCustomerIdentity = Pick<CustomerEditorValue, 'id' | 'name' | 'phone' | 'whatsapp' | 'email'>;
+export type ExistingCustomerIdentity = Pick<CustomerEditorValue, 'id' | 'name' | 'legalName' | 'phone' | 'whatsapp' | 'email'> & { active?: boolean };
 
 export type ContactCustomerCandidate = {
   id: string;
@@ -66,6 +66,7 @@ type CustomerDrawerProps = {
   mode: 'create' | 'edit';
   initial?: CustomerEditorValue;
   existingCustomers: ExistingCustomerIdentity[];
+  onSelectExisting: (id: string) => void;
   onClose: () => void;
   onSave: (value: CustomerEditorValue) => Promise<void>;
 };
@@ -78,6 +79,10 @@ function normalize(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function normalizeName(value: string) {
+  return normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+}
+
 function normalizePhoneIdentity(value: string) {
   const digits = value.replace(/\D/g, '');
   return digits.length === 7 ? `297${digits}` : digits;
@@ -88,15 +93,17 @@ function errorMessage(error: unknown) {
 }
 
 
-export function CustomerEditorDrawer({ open, mode, initial, existingCustomers, onClose, onSave }: CustomerDrawerProps) {
+export function CustomerEditorDrawer({ open, mode, initial, existingCustomers, onSelectExisting, onClose, onSave }: CustomerDrawerProps) {
   const [form, setForm] = useState<CustomerEditorValue>(initial ?? emptyCustomer);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useDialogFocus(open, onClose, saving);
+  const [reviewed, setReviewed] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setForm(initial ?? emptyCustomer);
+    setReviewed('');
     setSaving(false);
     setError('');
   }, [initial, open]);
@@ -105,25 +112,30 @@ export function CustomerEditorDrawer({ open, mode, initial, existingCustomers, o
     const phone = normalizePhoneIdentity(form.phone);
     const whatsapp = normalizePhoneIdentity(form.whatsapp);
     const email = normalize(form.email);
-    const name = normalize(form.name);
-    if (!phone && !whatsapp && !email && !name) return [];
+    const names = [form.name, form.legalName ?? ''].map(normalizeName).filter(Boolean);
+    if (!phone && !whatsapp && !email && !names.length) return [];
     return existingCustomers.filter((candidate) => {
       if (candidate.id && candidate.id === initial?.id) return false;
       return Boolean(
         (phone && [candidate.phone, candidate.whatsapp].some((value) => normalizePhoneIdentity(value) === phone))
         || (whatsapp && [candidate.phone, candidate.whatsapp].some((value) => normalizePhoneIdentity(value) === whatsapp))
         || (email && normalize(candidate.email) === email)
-        || (name && normalize(candidate.name) === name),
+        || [candidate.name, candidate.legalName ?? ''].some(value => names.includes(normalizeName(value))),
       );
     });
-  }, [existingCustomers, form.email, form.name, form.phone, form.whatsapp, initial?.id]);
+  }, [existingCustomers, form.email, form.name, form.legalName, form.phone, form.whatsapp, initial?.id]);
+
+  // Shared family phones and contacts need an explicit decision. Never merge
+  // records implicitly or apply a previous review to a different identity.
+  const reviewKey = duplicates.length ? JSON.stringify([form.name, form.legalName, form.phone, form.whatsapp, form.email, duplicates]) : '';
+  const needsReview = reviewKey !== '' && reviewed !== reviewKey;
 
   if (!open) return null;
 
   const update = <K extends keyof CustomerEditorValue>(key: K, value: CustomerEditorValue[K]) => setForm((current) => ({ ...current, [key]: value }));
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!form.name.trim() || (!form.phone.trim() && !form.whatsapp.trim()) || saving) return;
+    if (!form.name.trim() || (!form.phone.trim() && !form.whatsapp.trim()) || needsReview || saving) return;
     setSaving(true);
     setError('');
     try {
@@ -173,10 +185,14 @@ export function CustomerEditorDrawer({ open, mode, initial, existingCustomers, o
             </div>
           </section>
 
-          {duplicates.length > 0 ? <section className={styles.duplicateAlert}><div className={styles.duplicateIcon}>!</div><div><strong>Possible duplicate detected</strong><p>Close this form and select the existing relationship unless this is genuinely a different customer.</p>{duplicates.map((item) => <button type="button" disabled key={item.id ?? item.name}>{item.name} · {item.phone || item.whatsapp || item.email}</button>)}</div></section> : null}
+          {duplicates.length > 0 ? <section className={styles.duplicateAlert}><div className={styles.duplicateIcon}>!</div><div><strong>Possible duplicate detected</strong><p>Select an existing customer to open their record, or confirm that this is a separate customer.</p>
+            {duplicates.map((item) => <button type="button" disabled={!item.id || saving} onClick={() => item.id && onSelectExisting(item.id)} key={item.id ?? item.name}>
+              {item.legalName || item.name} · {item.phone || item.whatsapp || item.email}{item.active === false ? ' · Inactive' : ''}
+            </button>)}
+            <label><input type="checkbox" checked={!needsReview} disabled={saving} onChange={event => setReviewed(event.target.checked ? reviewKey : '')} /> I verified this is a different customer.</label></div></section> : null}
           <section className={styles.dataRule}><span>CANONICAL DATA</span><p>Properties and people are separate linked records. Saving here updates the same customer identity used by appointments and Work Orders.</p></section>
           {error ? <div className={styles.dataRule} role="alert"><span>SAVE ERROR</span><p>{error}</p></div> : null}
-          <footer className={styles.drawerFooter}><button type="button" className={styles.secondaryButton} onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className={styles.primaryButton} disabled={!form.name.trim() || (!form.phone.trim() && !form.whatsapp.trim()) || saving}>{saving ? 'Saving…' : mode === 'create' ? 'Create customer' : 'Save changes'}</button></footer>
+          <footer className={styles.drawerFooter}><button type="button" className={styles.secondaryButton} onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className={styles.primaryButton} disabled={!form.name.trim() || (!form.phone.trim() && !form.whatsapp.trim()) || needsReview || saving}>{saving ? 'Saving…' : mode === 'create' ? 'Create customer' : 'Save changes'}</button></footer>
         </form>
       </aside>
     </div>

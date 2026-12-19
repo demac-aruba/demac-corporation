@@ -1,5 +1,7 @@
 import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 
+export { billingName, invoiceDueDate } from '../../../../functions/commercialTerms.js';
+
 export type DocumentType = 'estimate' | 'invoice';
 export type IncomeAccount = {
   id: string;
@@ -27,6 +29,12 @@ export type SaleLine = {
 };
 export type QuotedSale = { lines: SaleLine[]; totalCents: number; quoteToken: string };
 export type SourceReceipt = {
+  paymentGroupId?: string;
+  groupTotalCents?: number;
+  groupSize?: number;
+  reviewCount?: number;
+  kind?: 'deposit_refund';
+  originalReceiptId?: string;
   id: string;
   number?: string;
   estimateId?: string;
@@ -70,8 +78,10 @@ export type CommercialDocument = {
   invoiceId?: string;
   sourceEstimateId?: string;
   sourceAppointmentId?: string;
+  paymentWarning?: boolean | string;
   receivedCents?: number;
   balanceCents?: number;
+  depositRefunds?: {id:string; originalReceiptId:string; number:string; createdBy:string; amountCents:number; reason:string}[];
   adjustments?: InvoiceAdjustment[];
   creditedCents?: number;
   refundedCents?: number;
@@ -132,6 +142,28 @@ export function arubaDate() {
 }
 export const statusLabel = { issued: 'Issued', approved: 'Approved', converted: 'Invoiced' };
 export const documentLabel = { estimate: 'Estimate', invoice: 'Invoice' };
+
+// Lifecycle and settlement are separate. Only current balances can establish
+// payment, especially on appointment invoices whose later receipts live in Booking.
+export function paymentStatus(doc: CommercialDocument, today = arubaDate()) {
+  if (doc.type === 'estimate') return statusLabel[doc.status];
+  const { balanceCents, receivedCents, totalCents, creditedCents = 0, refundedCents = 0, refundDueCents = 0 } = doc;
+  if (doc.paymentWarning || balanceCents == null || receivedCents == null ||
+      ![balanceCents, receivedCents, totalCents, creditedCents, refundedCents, refundDueCents].every(Number.isSafeInteger) ||
+      Math.min(receivedCents, totalCents, creditedCents, refundedCents, refundDueCents) < 0 ||
+      creditedCents > totalCents || refundedCents > receivedCents ||
+      balanceCents - refundDueCents !== totalCents - creditedCents - (receivedCents - refundedCents))
+    return 'Check balance';
+  if (balanceCents < 0) return 'Customer credit';
+  if (refundDueCents > 0) return 'Refund due';
+  if (balanceCents === 0) {
+    if (totalCents === 0) return 'No charge';
+    return creditedCents === totalCents ? 'Fully credited' : 'Paid';
+  }
+  const partial = receivedCents > refundedCents;
+  if (doc.dueDate && doc.dueDate < today) return partial ? 'Overdue · Partially paid' : 'Overdue';
+  return partial ? 'Partially paid' : 'Unpaid';
+}
 
 export function incomeChoices(accounts: IncomeAccount[]) {
   // Only active posting accounts can classify a sale. Display the complete hierarchy.

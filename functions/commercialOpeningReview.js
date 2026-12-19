@@ -57,6 +57,54 @@ async function receivable(db, tx, root, doc, invoicePayments) {
   return amount ? [{ kind:'factura', id:doc.id, owner:invoice.customerId, unit:'AWG', amount }] : [];
 }
 
+// A balance is a read of one authorized snapshot. Never merge customers by
+// address or phone or use a stale CRM balance as a substitute for invoices.
+// Bound each query and concurrency even when a customer has many visits.
+async function readCustomerBalance({ db, tx, root, data, invoicePayments }) {
+  const customerId = data?.customerId;
+  if (!key(customerId) || Object.keys(data).some(k => k !== 'customerId'))
+    throw Object.assign(Error('Select one customer.'), { code:'invalid-argument' });
+  const customer = (await tx.get(db.collection('clients').doc(customerId))).data();
+  if (!customer) throw Object.assign(Error('Customer not found.'), { code:'not-found' });
+  verify(customer.id === undefined || customer.id === customerId, 'Check the customer record.');
+
+  const maxInvoices = 250;
+  let remainingReceipts = 2500;
+  const tooLarge = () => { throw Object.assign(Error('This history exceeds the CRM review limit.'), { code:'resource-exhausted' }); };
+  const readPayments = async (...args) => {
+    const result = await invoicePayments(...args);
+    remainingReceipts -= result.receipts.length;
+    if (remainingReceipts < 0) tooLarge();
+    return result;
+  };
+  let amountDueCents = 0, refundDueCents = 0;
+  let cursor;
+  const seen = new Set();
+  const query = root.collection('documents').where('customerId', '==', customerId)
+    .where('type', '==', 'invoice').orderBy('__name__', 'asc');
+  do {
+    const count = Math.min(20, maxInvoices - seen.size);
+    const next = query.limit(count + 1);
+    const page = await tx.get(cursor ? next.startAfter(cursor) : next);
+    if (seen.size + page.docs.length > maxInvoices) tooLarge();
+    const batch = page.docs.slice(0, count);
+    for (const doc of batch) {
+      verify(!seen.has(doc.id) && doc.data()?.customerId === customerId, 'Check the invoice customer.');
+      seen.add(doc.id);
+    }
+    for (let i = 0; i < batch.length; i += 8) {
+      const results = await Promise.all(batch.slice(i, i + 8).map(doc => receivable(db, tx, root, doc, readPayments)));
+      for (const row of results.flat()) {
+        if (row.amount > 0) amountDueCents += row.amount;
+        else refundDueCents -= row.amount;
+        verify(Number.isSafeInteger(amountDueCents) && Number.isSafeInteger(refundDueCents));
+      }
+    }
+    cursor = page.docs.length > count ? batch.at(-1).id : null;
+  } while (cursor);
+  return { customerId, invoiceCount:seen.size, amountDueCents, refundDueCents };
+}
+
 function stockPositions(id, product, record, catalog) {
   verify(key(id) && (!product || (catalog?.itemType === 'Producto' &&
     (!record.productId || record.productId === id) &&
@@ -170,4 +218,4 @@ async function readOpeningReview({db, root, data, invoicePayments}) {
   }
 }
 
-module.exports = { readOpeningReview, stockPositions };
+module.exports = { readOpeningReview, readCustomerBalance, receivable, stockPositions };

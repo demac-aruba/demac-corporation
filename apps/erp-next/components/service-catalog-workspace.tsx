@@ -6,6 +6,7 @@ import { commercialRequest, commercialWorkspaceEnabled } from '@/lib/commercial-
 import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft } from '@/lib/catalog-allocation';
 import { isMeterUnit, isPieceUnit } from '../../../functions/inventoryUnits.js';
 import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
+import { CatalogIncomeAccount, CatalogIncomeCheck, PresetIncomeAccounts, useIncomeChart } from './catalog-income-account';
 import { CatalogAllocationFields } from './catalog-allocation-fields';
 import { loadFirebasePrincipal } from '@/lib/firebase/principal';
 import {
@@ -146,7 +147,12 @@ export function ServiceCatalogWorkspace() {
     });
   }, [filter, items, query]);
 
-  const selected = items.find((item) => item.id === selectedId) ?? filtered[0];
+  const selected = filtered.find((item) => item.id === selectedId) ?? filtered[0];
+  const { chart, error: chartError } = useIncomeChart(
+    commercialWorkspaceEnabled && !loading && !error && principal && ['finance', 'super_admin'].includes(principal.role)
+      ? principal.userId : undefined,
+  );
+  const canPrice = principal?.role === 'super_admin';
   const editable = canEdit(principal);
   const canonicalServices = items.filter((item) => catalogMigrationState(item) === 'canonical').length;
   const legacyServices = items.filter((item) => catalogMigrationState(item) === 'legacy_service').length;
@@ -234,6 +240,10 @@ export function ServiceCatalogWorkspace() {
     setItems((current) => [...current.filter((candidate) => candidate.id !== saved.id), saved]
       .sort((a, b) => (catalogItemType(a) + a.name).localeCompare(catalogItemType(b) + b.name)));
     setSelectedId(saved.id);
+    if (!editingBase || editingBase.name !== saved.name || query) {
+      setQuery('');
+      setFilter('Todos');
+    }
     closeEditor();
   };
 
@@ -355,7 +365,12 @@ export function ServiceCatalogWorkspace() {
       </div>}
       {error ? <div className={`${styles.notice} ${styles.error}`}>{error}</div> : null}
       {message ? <div className={styles.notice}>{message}</div> : null}
-      {!editable && principal ? <div className={styles.notice}>You have read-only catalog access with role <strong>{principal.role}</strong>. Operations / Office or Super Admin can change canonical definitions.</div> : null}
+      {chartError && <div className={styles.notice} role="alert">{chartError}</div>}
+      {chart && <>
+        <CatalogIncomeCheck chart={chart} items={items} />
+        <PresetIncomeAccounts chart={chart} />
+      </>}
+      {chart && !editable ? <div className={styles.notice}>Finance can assign income accounts here. Administrators manage selling prices.</div> : !editable && principal ? <div className={styles.notice}>You have read-only catalog access with role <strong>{principal.role}</strong>. Operations / Office or Super Admin can change canonical definitions.</div> : null}
       {legacyServices > 0 ? <div className={styles.notice}><strong>{legacyServices} legacy service{legacyServices === 1 ? '' : 's'}</strong> still have price/duration data but no canonical <code>serviceDefinition</code>. Editing and saving one in this workspace migrates it in place — no duplicate service record is created.</div> : null}
 
       <section className={styles.toolbar}>
@@ -397,6 +412,9 @@ export function ServiceCatalogWorkspace() {
                 <div className={styles.fact}><span>Definition</span><strong>{catalogMigrationState(selected) === 'canonical' ? 'Canonical v1' : catalogMigrationState(selected) === 'legacy_service' ? 'Legacy / review required' : 'Commercial product'}</strong></div>
               </div>
 
+              {chart && (selected.active === false
+                ? <p className={styles.notice}>Activate this item to assign an income account.</p>
+                : <CatalogIncomeAccount chart={chart} kind="catalogItemId" id={selected.id} />)}
               {selected.description ? <section className={styles.section}><h3>Description</h3><p>{selected.description}</p></section> : null}
 
               {catalogItemType(selected) === 'Servicio' && selected.serviceDefinition ? (
@@ -471,10 +489,12 @@ export function ServiceCatalogWorkspace() {
                 <header><strong>Sales</strong><span>Customer-facing description and selling price.</span></header>
                 <label className={styles.field}><span>Description</span><textarea className={styles.textarea} value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} /></label>
                 <div className={styles.grid2} style={{ marginTop: 9 }}>
-                  <label className={styles.field}><span>Price (AWG)</span><input className={styles.input} type="number" min="0" step="0.01" value={draft.basePrice} onChange={(event) => setDraft((current) => ({ ...current, basePrice: event.target.value }))} /><small>Leave blank for an estimate. Enter 0 explicitly for a zero price.</small></label>
+                  <label className={styles.field}><span>Price (AWG)</span><input disabled={!canPrice} className={styles.input} type="number" min="0" step="0.01" value={draft.basePrice} onChange={(event) => setDraft((current) => ({ ...current, basePrice: event.target.value }))} />
+                    <small>{canPrice ? 'Set a price before issuing estimates or invoices. Enter 0 for a free item.' : 'Only administrators can assign or change a selling price.'}</small>
+                  </label>
                   {commercialWorkspaceEnabled ? (
                     <div className={styles.field}><span>Income account</span>
-                      <small>Select the income account on an Invoice or Estimate. Finance can save it as the default for this item.</small>
+                      <small>Finance or an administrator assigns the account in the saved item’s details. Sales use that account automatically.</small>
                     </div>
                   ) : (
                     <label className={styles.field}><span>Income account</span><input className={styles.input} value={incomeAccountPlaceholder(draft.itemType)} disabled /><small>For reference only.</small></label>

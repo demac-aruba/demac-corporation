@@ -7,7 +7,7 @@ import { lastCompletedStockWeek } from '../../../../functions/commercialReplenis
 import { money } from './accounting-model';
 import { AccountingShell, errorText } from './accounting-shell';
 import {
-  exportReconciliation, importStatement, reconciliation, signedCents, verifyBankPage,
+  combineCustomerPayments, exportReconciliation, importStatement, reconciliation, signedCents, verifyBankPage,
   type BankLine, type BankPage, type Candidate, type Decisions, type Period, type Statement,
 } from './bank-reconciliation-model';
 import styles from './accounting.module.css';
@@ -43,8 +43,9 @@ async function readEntries(period: Period, uid: string, active: () => boolean) {
     cursor = page.nextCursor;
     if (cursor) seen.add(cursor);
   } while (cursor);
-  erp.sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-  return {erp, asOf};
+  const combined = combineCustomerPayments(erp);
+  combined.sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  return {erp:combined, asOf};
 }
 
 function usePage<T>(rows: T[], scope: string) {

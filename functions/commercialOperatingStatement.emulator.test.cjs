@@ -35,8 +35,9 @@ test('statement matches a discounted sale, actual cost, return, damage, credit, 
     await call('save_allocation_policy', { catalogItemId:'ac', expectedVersion:0, reason:'Prueba',
       unitEquipmentCostCents:60000, unitMaterialsCostCents:0, unitConsumablesCostCents:0,
       profitBps:2000, marketingBps:500, operationsBps:800 });
+    await call('save_item_account', { catalogItemId: 'ac', accountId: 'residential-split', expectedVersion: 0 });
     const input = { customerId:'demo', date:day, lines:[
-      { catalogItemId:'ac', quantity:2, accountId:'residential-split', discountCents:20000 },
+      { catalogItemId:'ac', quantity:2, discountCents:20000 },
     ] };
     const { quote } = await call('quote_document', input);
     const { document:invoice } = await call('create_invoice', { ...input, quoteToken:quote.quoteToken });
@@ -65,7 +66,7 @@ test('statement matches a discounted sale, actual cost, return, damage, credit, 
     assert.equal(Object.values(net.buckets).reduce((n,b) => n + b.throughCents,0), 90000);
     await incident({ type:'stock_damage', expectedOnHand:3 });
     await call('save_expense', { expectedVersion:0, currency:'AWG', date:day, supplier:'Demo', reference:'EXP',
-      lines:[{accountId:'fuel', description:'Fuel', amountCents:10000}, {accountId:'inventory-equipment',description:'Inventario',amountCents:30000}] });
+      lines:[{accountId:'fuel', description:'Fuel', amountCents:10000}, {accountId:'inventory-equipment',description:'Inventario',amountCents:30000,stockOrder:{itemId:'ac',itemKind:'product',quantity:1,locationId}}] });
     const params = { from:day, to:day, limit:1 };
     await assert.rejects(call('get_report', params, 'office'), {code:'permission-denied'});
     async function report(onStart) {

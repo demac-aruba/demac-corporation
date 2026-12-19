@@ -39,7 +39,9 @@ export type Expense = {
   }[];
   lines: {
     lineId: string;
-    purchase?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; unit: string;
+    stockOrder?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; locationId: string;
+      itemName: string; unit: string; sku: string };
+    purchase?: { itemId: string; itemKind: 'product' | 'material'; quantity: number; unit: string; sku?: string;
       packCount?: number; packSize?: number; packLandedCostCents?: number; presentationOf?: number;
       rollCount?: number; rollLength?: number; rollLandedCostCents?: number;
       unitLandedCostCents: number; use: 'equipment' | 'material' | 'consumable' | 'internal' };
@@ -99,6 +101,8 @@ export type ReportRow = {
   invoiceId?: string;
   discountCents?: number;
   appointmentId?: string;
+  workOrderIssues?: { movementId: string; workOrderId: string; date: string; quantity: number;
+    costCents: number; priorPeriod: boolean }[];
   movementId?: string;
   returnMovementId?: string;
   movementType?: string;
@@ -185,12 +189,14 @@ export function reportGroups(rows: ReportRow[]) {
   const pending = new Map<ReportRow, string>();
   let discountCents = 0;
   const credits = new Map<string, number>();
-  const movements = new Set<string>();
+  const movements = new Map<string, ReportRow>();
+  const matchedIssues = new Map<string, ReportRow>();
+  const workOrderCosts = new Map<ReportRow, { costCents: number; priorCents: number }>();
   const deliveries = new Set<string>();
   for (const row of rows) {
     if (row.movementId) {
       if (movements.has(row.movementId)) throw new Error('The report includes a duplicate stock issue.');
-      movements.add(row.movementId);
+      movements.set(row.movementId, row);
     }
     const link = JSON.stringify([row.invoiceId, row.lineId]);
     if (row.kind === 'delivery' || (row.kind === 'review' && row.movementType === 'commercial_reservation_committed' &&
@@ -224,9 +230,36 @@ export function reportGroups(rows: ReportRow[]) {
   for (const row of rows) {
     if (row.kind !== 'invoice' || row.itemKind !== 'product') continue;
     const key = JSON.stringify([row.documentId, row.lineId]);
-    if (deliveries.has(key) || (credits.has(key) && credits.get(key) === row.amountCents)) continue;
-    pending.set(row, row.appointmentId ? 'Match the stock issue to the work order for appointment ' + row.appointmentId + '.'
-      : 'This line has no recorded delivery as of the end of the period.');
+    if (row.appointmentId) {
+      if (deliveries.has(key)) throw new Error('An appointment product has a separate invoice delivery. Check for duplicate stock issues.');
+      if (!row.workOrderIssues?.length || row.reviewReason) {
+        pending.set(row, row.reviewReason || 'Check the product issues for appointment ' + row.appointmentId + '.');
+        continue;
+      }
+      // Corroborate the links against the complete set of paginated stock rows.
+      // Older consumption is displayed for traceability but never deducted again.
+      let quantity = 0, costCents = 0, priorCents = 0;
+      for (const issue of row.workOrderIssues) {
+        const movement = movements.get(issue.movementId);
+        const millis = Math.round(issue.quantity * 1000);
+        if (!issue.movementId || !issue.workOrderId || matchedIssues.has(issue.movementId) ||
+            !Number.isSafeInteger(millis) || millis <= 0 || millis / 1000 !== issue.quantity ||
+            !Number.isSafeInteger(issue.costCents) || issue.costCents < 0 ||
+            (issue.priorPeriod === true ? !!movement || issue.date >= row.date :
+              movement?.kind !== 'work_order' || movement.itemKind !== 'product' || movement.catalogItemId !== row.catalogItemId ||
+              movement.reference !== issue.workOrderId || movement.quantity !== issue.quantity ||
+              movement.date !== issue.date || movement.amountCents !== issue.costCents))
+          throw new Error('The work order cost does not match the stock issue. Review the full period.');
+        quantity = checkedSum(quantity, millis);
+        costCents = checkedSum(costCents, issue.costCents);
+        if (issue.priorPeriod) priorCents = checkedSum(priorCents, issue.costCents);
+        matchedIssues.set(issue.movementId, row);
+      }
+      if (quantity / 1000 !== row.quantity) throw new Error('The billed and issued quantities do not agree.');
+      workOrderCosts.set(row, { costCents, priorCents });
+    } else if (!deliveries.has(key) && !(credits.has(key) && credits.get(key) === row.amountCents)) {
+      pending.set(row, 'This line has no recorded delivery as of the end of the period.');
+    }
   }
   const netSales = checkedSum(totals.invoice, additional.credit_note);
   const netCash = checkedSum(totals.receipt, additional.refund);
@@ -249,7 +282,7 @@ export function reportGroups(rows: ReportRow[]) {
     { label: 'Internal Use', csvLabel: 'Consumo interno', value: -additional.internal_use },
     { label: 'Operating Income', csvLabel: 'Resultado operativo', value: operating, total: true },
   ];
-  return { totals, additional, netSales, netCash, costs, gross, operating, statement, pending };
+  return { totals, additional, netSales, netCash, costs, gross, operating, statement, pending, matchedIssues, workOrderCosts };
 }
 
 function csvText(value: string | number | undefined | null): string {
@@ -261,7 +294,7 @@ function csvText(value: string | number | undefined | null): string {
 export type ReportPeriod = { from: string; to: string; asOf: string };
 
 export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
-  const { pending } = reportGroups(rows);
+  const { pending, matchedIssues } = reportGroups(rows);
   const header = [
     'Desde',
     'Hasta',
@@ -292,11 +325,13 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
     'Rollo',
     'Compra de origen',
     'Línea de compra',
+    'Salidas por orden (orden / movimiento / fecha / cantidad / costo AWG)',
     'Observaciones',
     'Descuento ya aplicado (AWG)',
     'Importe (AWG)',
   ].join(',');
   const lines = rows.map((row) => {
+    const sale = row.movementId ? matchedIssues.get(row.movementId) : undefined;
     const fields = [
       period.from,
       period.to,
@@ -318,8 +353,8 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
       row.reference,
       row.method,
       row.unit,
-      row.invoiceId,
-      row.appointmentId,
+      sale?.documentId || row.invoiceId,
+      sale?.appointmentId || row.appointmentId,
       row.movementId,
       row.returnMovementId,
       row.movementType,
@@ -327,6 +362,7 @@ export function accountantCsv(rows: ReportRow[], period: ReportPeriod): string {
       row.rollId,
       row.sourceExpenseId,
       row.sourceLineId,
+      row.workOrderIssues?.map(i => [i.workOrderId, i.movementId, i.date, i.quantity, decimalCents(i.costCents)].join(' / ')).join(' | '),
       pending.get(row),
     ];
     return [...fields.map(csvText), row.discountCents === undefined ? '' : decimalCents(row.discountCents), row.amountCents === null ? '' : decimalCents(row.amountCents)].join(',');

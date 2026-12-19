@@ -23,7 +23,8 @@ test('opening review rechecks finance permissions and reconciles current balance
     'inventoryTransfers/Test':{status:'in_transit'},
   };
   await Promise.all(Object.entries(seed).map(([path,value]) => db.doc(path).set(value)));
-  const input = {customerId:'demo', date:'2026-12-14', lines:[{catalogItemId:'ac', quantity:1, accountId:'residential-split'}]};
+  await run('save_item_account', { catalogItemId: 'ac', accountId: 'residential-split', expectedVersion: 0 });
+  const input = {customerId:'demo', date:'2026-12-14', lines:[{catalogItemId:'ac', quantity:1}]};
   const {quote} = await run('quote_document', input);
   const {document} = await run('create_invoice', {...input, quoteToken:quote.quoteToken});
   await run('record_invoice_payment', {invoiceId:document.id, expectedVersion:1, receivedDate:input.date, method:'cash', amount:'800'});
