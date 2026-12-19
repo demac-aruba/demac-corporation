@@ -1,0 +1,46 @@
+name: DEMAC finance readiness 666
+on:
+  push:
+    branches: [release/finance-check-666]
+permissions:
+  contents: read
+concurrency:
+  group: demac-commercial-workspace-production
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/finance-check-666'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE: 37551aa9344ba3a153f64e05c9dcd29236e000b4
+      MODE: verify
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin the reviewed source and prepare tracked files before authentication
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 37551aa9344ba3a153f64e05c9dcd29236e000b4
+          test "$(git rev-parse HEAD^^{tree})" = e70ede8ae12be98b01bb2587e31606aee5fb295b
+          test "$(git rev-parse HEAD:functions)" = 18912e269c304440ee59100040c9725886b939de
+          test "$(git rev-parse HEAD:apps/erp-next)" = 14bd23cbf3299dd4fc4f50d83ae2457a0b5c33f2
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = $'.github/workflows/finance-check-666.yml\nscripts/finance-check-666.py'
+          mkdir "$RUNNER_TEMP/source"
+          git archive --format=tar HEAD:functions | tar -xf - -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          test -s package-lock.json
+          test -s commercialWorkspaceFunction.js
+          test -z "$(find . \( -type l -o -name '.env*' -o -name 'gha-creds-*.json' -o -name '*.pem' \) -print -quit)"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Read catalog coverage, active code fingerprints and rules without writes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/finance-check-666.py
