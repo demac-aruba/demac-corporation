@@ -23,6 +23,11 @@ export type OfficeBookingPreset = {
   serviceDefinitionVersion?: number;
 };
 
+export type OfficeAppointmentText = {
+  customerFacingDescription: string;
+  technicianInstructions: string;
+};
+
 export type OfficeBookingWorkLine = {
   id: string;
   presetId: string;
@@ -554,6 +559,7 @@ export async function checkOfficeCreateAvailability(input: {
 }
 
 export async function confirmOfficeAppointment(input: {
+  appointmentText: OfficeAppointmentText;
   charges?: ChargeDraft;
   visitReferences?: VisitReferences;
   requestId: string;
@@ -563,7 +569,7 @@ export async function confirmOfficeAppointment(input: {
   bookingMode?: OfficeBookingMode;
   backdatingAcknowledged?: boolean;
 }) {
-  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_appointment', input, 12_000);
+  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_appointment_with_text', input, 12_000);
   if (!result.success || !result.appointmentId) {
     throw new Error('Booking Authority did not return a verified appointment id. Nothing was marked as confirmed.');
   }
@@ -572,6 +578,7 @@ export async function confirmOfficeAppointment(input: {
 }
 
 export async function createOfficeTemporaryHold(input: {
+  appointmentText: OfficeAppointmentText;
   charges?: ChargeDraft;
   visitReferences?: VisitReferences;
   requestId: string;
@@ -579,7 +586,7 @@ export async function createOfficeTemporaryHold(input: {
   offerVersion: number;
   optionId: string;
 }) {
-  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_temporary_hold', input, 12_000);
+  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_temporary_hold_with_text', input, 12_000);
   if (!result.success || !result.appointmentId || result.createMode !== 'temporary_hold') {
     throw new Error('Booking Authority did not return a verified temporary hold. Nothing was reserved.');
   }

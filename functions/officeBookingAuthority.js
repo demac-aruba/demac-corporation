@@ -66,6 +66,8 @@ const OFFICE_BOOKING_ACTIONS = Object.freeze({
   CHECK_AVAILABILITY: "check_availability",
   CREATE_APPOINTMENT: "create_appointment",
   CREATE_TEMPORARY_HOLD: "create_temporary_hold",
+  CREATE_APPOINTMENT_WITH_TEXT: "create_appointment_with_text",
+  CREATE_TEMPORARY_HOLD_WITH_TEXT: "create_temporary_hold_with_text",
   CONFIRM_TEMPORARY_HOLD: "confirm_temporary_hold",
   GET_APPOINTMENT: "get_appointment",
   UPDATE_APPOINTMENT_TEXT: "update_appointment_text",
@@ -1294,14 +1296,19 @@ function createOfficeBookingApi({
         },
       });
     }
-    if (action === OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT || action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD) {
+    // Explicit commands make an older server reject this save instead of silently dropping the final text.
+    const withText = action === OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT_WITH_TEXT
+      || action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD_WITH_TEXT;
+    if (withText || action === OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT || action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD) {
       const requestId = officeRequestId(data.requestId);
       const offerId = cleanText(data.offerId, 180);
       const optionId = cleanText(data.optionId, 180);
       const offerVersion = positiveInteger(data.offerVersion);
-      const temporaryHold = action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD;
+      const temporaryHold = action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD
+        || action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD_WITH_TEXT;
       const bookingIntent = bookingIntentFromOffice(data);
       const result = await authority.createAppointment({
+        ...(withText ? { appointmentText: data.appointmentText ?? null } : {}),
         offerId,
         offerVersion,
         optionId,

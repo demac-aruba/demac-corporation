@@ -97,8 +97,7 @@ function automaticCustomerFacingDescription(option, request) {
   return entries.length ? `Scheduled work: ${entries.join("; ")}.` : "";
 }
 
-function workOrderCustomerDescription(option, request, fallback) {
-  const explicit = requestCustomerFacingDescription(request);
+function workOrderCustomerDescription(option, request, fallback, explicit = requestCustomerFacingDescription(request)) {
   const automatic = cleanText(automaticCustomerFacingDescription(option, request), 1500);
   return {
     customerFacingDescription: explicit || cleanText(fallback, 1500),
@@ -116,7 +115,7 @@ function backdatedProjection(context, appointment) {
     || appointment?.bookingMode === "backdated";
 }
 
-function buildWorkOrders({ appointment, option, request, customer, property, actor = {}, context = {}, now = new Date() }) {
+function buildWorkOrders({ appointment, option, request, appointmentText, customer, property, actor = {}, context = {}, now = new Date() }) {
   // Lifecycle changes update Scheduling-owned fields on existing Work Orders. They
   // must not replace communication policy, payment state, or creation audit fields.
   // Newly created support Work Orders still receive their normal initialization.
@@ -132,7 +131,7 @@ function buildWorkOrders({ appointment, option, request, customer, property, act
     (recipient.sendConfirmation === true || recipient.sendReminder === true)
     && cleanText(recipient.whatsapp || recipient.phone, 80));
   const supportCount = Math.max(0, option.assignments.length - 1);
-  const technicianInstructions = requestTechnicianInstructions(request);
+  const technicianInstructions = appointmentText?.technicianInstructions ?? requestTechnicianInstructions(request);
 
   return option.assignments.map((assignment, index) => {
     const id = `WO-${appointment.appointmentId}-${index + 1}`;
@@ -154,7 +153,7 @@ function buildWorkOrders({ appointment, option, request, customer, property, act
     const serviceId = singleItem?.serviceId || "";
     const durationMode = singleItem?.durationMode || (workItems.length > 1 ? "mixed" : option.durationMode || "per_unit");
     const problem = workSummary || "Scheduled HVAC work";
-    const customerDescription = workOrderCustomerDescription(option, request, problem);
+    const customerDescription = workOrderCustomerDescription(option, request, problem, appointmentText?.customerFacingDescription);
     const appointmentEndTime = cleanText(assignment.endTime || option.endTime, 20);
     const appointmentCapacityEndTime = cleanText(
       assignment.capacityEndTime
@@ -259,7 +258,9 @@ function buildWorkOrders({ appointment, option, request, customer, property, act
         property, primaryVanId: option.assignments[0].vanId, targetVan: { id: assignment.vanId }, crew: assignment,
         targetDate: option.date, targetTime: assignment.time || option.time, endTime: appointmentEndTime,
         requestedSlots: assignment.slots, reason: technicianInstructions || "Apoyo para completar la carga de esta cita.", actor, now });
+      // The helper's short support reason is separate from the full visit instructions.
       return { ...order, ...snapshot, workloadSupport: true, serviceId: "", appointmentWorkItems: workItems,
+        ...(appointmentText ? { technicianInstructions, ...customerDescription } : {}),
         status: order.status, appointmentCapacityEndTime, ...communicationSnapshot,
         ...(preserveExistingDomainState ? { createdAt: undefined, createdBy: undefined, createdByName: undefined } : initializationSnapshot) };
     }

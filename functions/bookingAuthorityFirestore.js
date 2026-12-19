@@ -1,3 +1,4 @@
+const { initialAppointmentText } = require('./bookingChangeText');
 const { chargeFingerprint, prepareInitialCharges, authorizeInitialCharges } = require('./appointmentCharges');
 const { prepareVisitReferencesCommit, referenceFingerprint } = require('./bookingVisitReferences');
 const crypto = require("node:crypto");
@@ -328,6 +329,7 @@ function createBookingAuthority({
   }
 
   async function createAppointment({
+    appointmentText,
     offerId,
     offerVersion,
     optionId,
@@ -351,18 +353,26 @@ function createBookingAuthority({
     const offerRef = db.collection(collections.offers).doc(canonicalOfferId);
     const idempotencyRef = db.collection(collections.idempotency).doc(identity.idempotencyKeyHash);
 
-    await authorizeInitialCharges({ db, get: ref => ref.get(), input: context.charges, actor });
-    const existingIdempotencySnapshot = await idempotencyRef.get();
-    if (existingIdempotencySnapshot.exists) {
-      const record = existingIdempotencySnapshot.data();
-      const sameRequest = record.offerId === canonicalOfferId
+    // No text argument means a legacy offer with its original per-line descriptions.
+    // An explicit empty pair must remain distinguishable from that on every retry path.
+    const finalText = appointmentText === undefined ? null : initialAppointmentText(appointmentText);
+    const initialTextFingerprint = finalText ? hashKey(JSON.stringify(finalText), 64) : null;
+    function matchesReceipt(record) {
+      return record.offerId === canonicalOfferId
         && Number(record.offerVersion) === Number(offerVersion)
         && record.optionId === cleanText(optionId, 180)
         && record.appointmentId === identity.appointmentId
         && normalizeCreateMode(record.createMode) === normalizedCreateMode
+        && (record.initialTextFingerprint ?? null) === initialTextFingerprint
         && (record.referencesFingerprint || referenceFingerprint(null)) === referenceFingerprint(context.visitReferences)
         && (record.chargesFingerprint || chargeFingerprint(null)) === chargeFingerprint(context.charges);
-      if (!sameRequest) {
+    }
+
+    await authorizeInitialCharges({ db, get: ref => ref.get(), input: context.charges, actor });
+    const existingIdempotencySnapshot = await idempotencyRef.get();
+    if (existingIdempotencySnapshot.exists) {
+      const record = existingIdempotencySnapshot.data();
+      if (!matchesReceipt(record)) {
         throw new BookingAuthorityError(
           BOOKING_ERROR_CODES.IDEMPOTENCY_CONFLICT,
           "This idempotency key was already used for a different booking request.",
@@ -425,14 +435,7 @@ function createBookingAuthority({
       await authorizeInitialCharges({ db, get: ref => transaction.get(ref), input: context.charges, actor });
       if (idempotencySnapshot.exists) {
         const record = idempotencySnapshot.data();
-        const sameRequest = record.offerId === canonicalOfferId
-          && Number(record.offerVersion) === Number(offerVersion)
-          && record.optionId === cleanText(optionId, 180)
-          && record.appointmentId === identity.appointmentId
-          && normalizeCreateMode(record.createMode) === normalizedCreateMode
-          && (record.referencesFingerprint || referenceFingerprint(null)) === referenceFingerprint(context.visitReferences)
-        && (record.chargesFingerprint || chargeFingerprint(null)) === chargeFingerprint(context.charges);
-        if (!sameRequest) {
+        if (!matchesReceipt(record)) {
           throw new BookingAuthorityError(
             BOOKING_ERROR_CODES.IDEMPOTENCY_CONFLICT,
             "This idempotency key was already used for a different booking request.",
@@ -465,6 +468,7 @@ function createBookingAuthority({
         const existing = { id: appointmentSnapshot.id, ...appointmentSnapshot.data() };
         if (existing.projectId && availabilityProvider.authorizeProjectReplay) await availabilityProvider.authorizeProjectReplay({ appointment: existing, actor, transaction });
         if (existing.idempotencyKeyHash !== identity.idempotencyKeyHash
+          || (existing.initialTextFingerprint ?? null) !== initialTextFingerprint
           || (existing.initialChargesFingerprint || chargeFingerprint(null)) !== chargeFingerprint(context.charges)) {
           throw new BookingAuthorityError(
             BOOKING_ERROR_CODES.IDEMPOTENCY_CONFLICT,
@@ -562,6 +566,11 @@ function createBookingAuthority({
         now,
         optionOverride: refreshedOption,
       });
+      // Attach only the validated pair after scheduling normalization, which
+      // would otherwise flatten multiline instructions. Never mutate the offer.
+      if (finalText) {
+        appointment.workLines = appointment.workLines.map(line => ({ ...line, ...finalText }));
+      }
       const projectCommit = availabilityProvider.prepareCommit
         ? await availabilityProvider.prepareCommit({ transaction, now, appointmentId: identity.appointmentId, request, context, option: refreshedOption }) : null;
       if (request.project && !projectCommit) throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, 'Shared Project linkage must be committed with the appointment.');
@@ -575,6 +584,7 @@ function createBookingAuthority({
           appointment: { ...appointment, status: normalizedCreateMode },
           option: refreshedOption,
           request,
+          appointmentText: finalText,
           customer,
           property,
           actor,
@@ -595,6 +605,7 @@ function createBookingAuthority({
       const chargesCommit = await prepareInitialCharges({ db, transaction, input: context.charges, actor, appointmentId: identity.appointmentId,
         appointment: { ...appointment, status: normalizedCreateMode, workOrderIds }, now });
       const appointmentRecord = compactObject({
+        ...(finalText ? { initialTextFingerprint } : {}),
         ...(chargesCommit ? { jobCharges: chargesCommit.value, initialChargesFingerprint: chargeFingerprint(context.charges) } : {}),
         ...(referencesCommit ? { visitReferences: referencesCommit.value } : {}),
         ...appointment,
@@ -673,6 +684,7 @@ function createBookingAuthority({
         optionId: cleanText(optionId, 180),
         createMode: normalizedCreateMode,
         operation: temporaryHold ? "createTemporaryHold" : "createAppointment",
+        ...(finalText ? { initialTextFingerprint } : {}),
         referencesFingerprint: referenceFingerprint(context.visitReferences),
         chargesFingerprint: chargeFingerprint(context.charges),
         ...actorInfo,

@@ -17,7 +17,8 @@ globalThis.window = {
   },
   setTimeout, clearTimeout,
 } as unknown as Window & typeof globalThis;
-const request = { requestId: 'SYNTHETIC-REQUEST', offerId: 'SYNTHETIC-OFFER', offerVersion: 1, optionId: 'SYNTHETIC-OPTION' };
+const request = { appointmentText: { customerFacingDescription: 'Synthetic work', technicianInstructions: 'Synthetic note' },
+  requestId: 'SYNTHETIC-REQUEST', offerId: 'SYNTHETIC-OFFER', offerVersion: 1, optionId: 'SYNTHETIC-OPTION' };
 let cases = 0;
 async function main() {
   try {
@@ -35,7 +36,8 @@ async function main() {
       globalThis.fetch = async (url, init) => {
         assert.equal(String(url), 'https://us-central1-demo-budget-transport.cloudfunctions.net/officeBookingAuthority');
         const payload = JSON.parse(String(init?.body));
-        assert.equal(payload.action, hold ? 'create_temporary_hold' : 'create_appointment');
+        assert.equal(payload.action, hold ? 'create_temporary_hold_with_text' : 'create_appointment_with_text');
+        assert.deepEqual(payload.data.appointmentText, request.appointmentText);
         calls.push(payload);
         if (!records.has(payload.data.requestId)) records.set(payload.data.requestId, {
           success: true, appointmentId: 'SYNTHETIC-APPOINTMENT', workOrderIds: ['SYNTHETIC-WO'],

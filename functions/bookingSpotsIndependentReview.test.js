@@ -112,6 +112,31 @@ test('mixed overflow commits one canonical work scope and nonbillable resource s
   assert.deepEqual([...f.db.store], before);
 });
 
+test('approved support shares complete multiline visit text without changing billable work', async () => {
+  const f = fixture();
+  const offer = await selectedOffer(f);
+  const appointmentText = {
+    customerFacingDescription: 'Two areas\nOne visit',
+    technicianInstructions: 'First floor\n\n' + 'Synthetic notes. '.repeat(35) + 'Last instruction.',
+  };
+  const saved = await f.authority.createAppointment({ ...commitInput(offer), appointmentText });
+  assert.ok(saved.workOrderIds.length > 1);
+  for (const line of saved.appointment.workLines) {
+    assert.equal(line.technicianInstructions, appointmentText.technicianInstructions);
+    assert.equal(line.customerFacingDescription, appointmentText.customerFacingDescription);
+  }
+  for (const id of saved.workOrderIds) {
+    const order = f.db.read('workOrders/' + id);
+    assert.equal(order.technicianInstructions, appointmentText.technicianInstructions);
+    assert.equal(order.customerFacingDescription, appointmentText.customerFacingDescription);
+    if (order.workloadSupport && order.appointmentAssignmentRole === 'support') {
+      assert.equal(order.supportNonBillable, true);
+      assert.deepEqual(order.appointmentWorkItems, []);
+      assert.equal(order.whatsappNotificationsEnabled, false);
+    }
+  }
+});
+
 test('fractional manual work reserves whole spots but preserves exact workload minutes and one customer unit', async () => {
   for (const minutes of [90, 150]) {
     const f = fixture();

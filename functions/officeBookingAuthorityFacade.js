@@ -7,7 +7,7 @@ const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
 const { cleanText } = require("./bookingAuthorityCore");
-const { OFFICE_BOOKING_API_VERSION } = require("./officeBookingAuthority");
+const { OFFICE_BOOKING_API_VERSION, OFFICE_BOOKING_ACTIONS } = require("./officeBookingAuthority");
 const { createOfficeBookingPartialWrapper } = require("./officeBookingAuthorityPartialWrapper");
 const {
   communicationError,
@@ -23,6 +23,12 @@ const COMMUNICATION_ACTIONS = new Set([
   "get_appointment_communication",
   "update_appointment_communication",
   "send_appointment_communication",
+]);
+const CREATE_ACTIONS = new Set([
+  OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT,
+  OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD,
+  OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT_WITH_TEXT,
+  OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD_WITH_TEXT,
 ]);
 const AFTER_HOURS_ACTIONS = new Set([
   "create_after_hours_emergency",
@@ -81,7 +87,7 @@ function createOfficeBookingAuthorityFacade({ db, verifyIdToken } = {}) {
         return { status: error.status || 500, body: { success: false, error: { code: error.code || "charge_internal", message: error.status ? error.message : "No se confirmó el resultado. Reintenta la misma operación o recarga para verificar." } } };
       }
     }
-    if (data.charges != null && ['create_appointment', 'create_temporary_hold', ...AFTER_HOURS_ACTIONS].includes(action)) {
+    if (data.charges != null && (CREATE_ACTIONS.has(action) || AFTER_HOURS_ACTIONS.has(action))) {
       const token = /^Bearer\s+(\S+)$/i.exec(request.headers?.authorization || '')?.[1];
       try { if (!token) throw Error('Missing token'); await verifyIdToken(token, true); }
       catch { return { status: 401, body: { success: false, error: { code: 'unauthenticated', message: 'Inicia sesión de nuevo para registrar importes.' } } }; }

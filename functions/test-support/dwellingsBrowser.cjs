@@ -39,7 +39,7 @@ const output=process.env.PREVIEW_EVIDENCE_DIR; fs.mkdirSync(output,{recursive:tr
  await confirm.waitFor({state:'visible'});
  await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>/^(Save backdated appointment|Confirm appointment)$/.test(b.textContent)&&!b.disabled));
  await page.screenshot({path:output+'/booking-desktop.png',fullPage:true});
- const createdResponse=page.waitForResponse(r=>r.url().includes('/officeBookingAuthority')&&r.request().postData()?.includes('"create_appointment"'));
+ const createdResponse=page.waitForResponse(r=>r.url().includes('/officeBookingAuthority')&&r.request().postDataJSON()?.action==='create_appointment_with_text');
  await confirm.click();
  const created=await (await createdResponse).json();assert.equal(created.success,true,JSON.stringify(created));
  await dialog.waitFor({state:'hidden'});
