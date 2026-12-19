@@ -1,0 +1,81 @@
+name: DEMAC office and commercial release 666
+on:
+  push:
+    branches: [release/finance-erp-666]
+permissions:
+  contents: read
+concurrency:
+  group: field-operations-authority-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/finance-erp-666'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [officeBookingAuthority, commercialWorkspace]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify source update controls
+        run: |
+          node --check scripts/finance-catalog-666.cjs
+          node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/whatsapp-reconnect-source-release.test.cjs scripts/whatsapp-reconnect-source-storage.test.cjs scripts/whatsapp-reconnect-monitor-presence.test.cjs
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Validate exact active source and candidate with synthetic appointments
+        run: node scripts/finance-catalog-666.cjs check "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audited-666-${{ matrix.target }}
+          path: ${{ runner.temp }}/receipt666.json
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: audit
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/release/finance-erp-666'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [officeBookingAuthority, commercialWorkspace]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify source update controls
+        run: |
+          node --check scripts/finance-catalog-666.cjs
+          node --test scripts/appointment-finance-source-update.test.cjs scripts/appointment-finance-transport.test.cjs scripts/whatsapp-reconnect-source-release.test.cjs scripts/whatsapp-reconnect-source-storage.test.cjs scripts/whatsapp-reconnect-monitor-presence.test.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-666-${{ matrix.target }}
+          path: ${{ runner.temp }}/audited
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Publish and verify only the reviewed source
+        run: node scripts/finance-catalog-666.cjs publish "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verified-666-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt666.json
+          if-no-files-found: error
+          retention-days: 30
