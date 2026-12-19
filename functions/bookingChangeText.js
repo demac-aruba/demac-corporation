@@ -23,6 +23,20 @@ function validId(id) {
 function textPatch(data) {
   if (!validId(data.appointmentId) || typeof data.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(data.expectedRevision)
     || Object.keys(data).some(key => !allowed.has(key))) invalid('Solo puedes modificar los textos de esta cita.');
+  return validatedTextFields(data);
+}
+
+// A new booking supplies a complete pair. A later edit may patch just one field.
+function initialAppointmentText(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+    || Object.keys(data).length !== Object.keys(limits).length
+    || !Object.keys(limits).every(field => Object.hasOwn(data, field))) {
+    invalid('Se requieren únicamente la descripción y las instrucciones de la cita.');
+  }
+  return validatedTextFields(data);
+}
+
+function validatedTextFields(data) {
   const patch = {};
   for (const [field, limit] of Object.entries(limits)) {
     if (!Object.hasOwn(data, field)) continue;
@@ -146,4 +160,4 @@ async function updateAppointmentText({ db, data, actor, requestId, requireOffice
   });
 }
 
-module.exports = { readAppointmentText, updateAppointmentText };
+module.exports = { initialAppointmentText, readAppointmentText, updateAppointmentText };

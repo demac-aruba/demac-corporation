@@ -56,13 +56,15 @@ const stubs = {
       {id:'standard',label:'Standard service',active:true,serviceId:'SERVICE-STANDARD',durationMinutesPerUnit:60},
       {id:'deep',label:'Deep cleaning',active:true,serviceId:'SERVICE-DEEP',durationMinutesPerUnit:120},
       {id:'other',label:'Other',active:true,serviceId:'SERVICE-OTHER',durationMode:'manual',durationMinutesPerUnit:60}]};}
-    export async function checkOfficeCreateAvailability(input){
+    export async function checkOfficeCreateAvailability(input,signal){
+      window.__latestCheckSignal=signal;
       window.__checks.push(input);await new Promise(resolve=>setTimeout(resolve,30));
       if(window.__pauseCheck)await new Promise(resolve=>{window.__finishCheck=resolve;});
       if(window.__conflict)return {available:false,options:[],reason:'required-primary-target-unavailable'};
       const minutes=input.workLines.reduce((sum,line)=>sum+(line.manualDurationMinutes||line.quantity*(line.presetId==='deep'?120:60)),0);
       if(window.__overtime)return {available:false,options:[],reason:'ordinary-capacity-exceeded'};
-      if(window.__genericSupport){
+      // These fixtures offer three primary slots. Only request support once the fourth spot is added.
+      if(window.__genericSupport&&minutes>180){
         const candidates=[{id:'SUPPORT-A',vanId:'VAN-A',vanName:'Support Van A',time:'09:30',endTime:'10:30',slots:1,durationMinutes:60},{id:'SUPPORT-B',vanId:'VAN-B',vanName:'Support Van B',time:'10:30',endTime:'11:30',slots:1,durationMinutes:60}];
         const ids=input.supportSlotSelections,valid=ids.length>=1;
         return {available:valid,reason:valid?'available':'support-selection-count',offer:valid?{id:'OFFER-GENERIC',version:window.__checks.length}:null,
@@ -71,7 +73,7 @@ const stubs = {
             {role:'primary',vanId:input.requiredVanId,vanName:'Test Van',time:input.requestedTime,endTime:'11:30',durationMinutes:minutes-ids.length*60,slots:Math.ceil(minutes/60)-ids.length,quantity:3},
             ...candidates.filter(candidate=>ids.includes(candidate.id)).map(candidate=>({...candidate,role:'support',quantity:1}))]}]:[]};
       }
-      if(window.__supportChoices){
+      if(window.__supportChoices&&minutes>180){
         const candidates=[{id:'SUPPORT-A',vanId:'VAN-A',vanName:'Support Van A',time:'08:30',endTime:'09:30',slots:1,durationMinutes:60},{id:'SUPPORT-B',vanId:'VAN-B',vanName:'Support Van B',time:'09:30',endTime:'10:30',slots:1,durationMinutes:60}];
         const ids=input.supportSlotSelections.length?input.supportSlotSelections:['SUPPORT-A'];
         return {available:true,offer:{id:'OFFER-TEST',version:window.__checks.length},metadata:{supportSlotCandidates:candidates,supportMinSlots:1,supportMaxSlots:2,defaultSupportSlotIds:['SUPPORT-A'],selectedSupportSlotIds:ids},options:[{id:'OPTION-'+ids.join('-'),date:input.requestedDate,time:input.requestedTime,endTime:'12:30',assignments:[
@@ -278,9 +280,15 @@ async function main(){
    const checks=await page.evaluate(()=>window.__checks);const latest=checks.at(-1);
    assert.equal(latest.customerId,'CUSTOMER-TEST');assert.equal(latest.propertyId,'PROPERTY-TEST');assert.equal(latest.requesterId,'client:CUSTOMER-TEST');assert.equal(latest.accessContactId,'contact:CONTACT-TEST');
    assert.deepEqual(latest.workLines.map(line=>({presetId:line.presetId,quantity:line.quantity})),[{presetId:'standard',quantity:2},{presetId:'deep',quantity:1}]);
-   assert.equal(latest.customerFacingDescription,'Synthetic mixed work');assert.equal(latest.technicianInstructions,'Synthetic retained technician instructions');
+   assert.equal('customerFacingDescription' in latest,false);assert.equal('technicianInstructions' in latest,false);
    assert.deepEqual(latest.recipientSelections,[{recipientType:'client',sourceId:'CUSTOMER-TEST',sendConfirmation:false,sendReminder:false}]);
-   const hold=scenario.startsWith('hold');await page.getByRole('button',{name:hold?'Temporary hold':'Confirm appointment',exact:true}).click();
+   const hold=scenario.startsWith('hold');
+   const appointmentText={customerFacingDescription:'Synthetic mixed work updated',technicianInstructions:'Synthetic instructions\nLast edit'};
+   await page.getByLabel('Customer-facing work description').fill(appointmentText.customerFacingDescription);
+   await page.getByLabel('Technician instructions').fill(appointmentText.technicianInstructions);
+   const action=page.getByRole('button',{name:hold?'Temporary hold':'Confirm appointment',exact:true});
+   assert.equal(await action.isEnabled(),true,'The last edit must not delay the selected action');
+   await action.click();
    if(scenario.endsWith('recovery')){
     await page.getByRole('button',{name:'Recuperar reserva original'}).waitFor();await page.keyboard.press('Escape');
     assert.equal(await page.locator('[data-booking-modal]').count(),1,'Uncertain booking cannot be abandoned by Escape');
@@ -291,6 +299,7 @@ async function main(){
    await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const result=await page.evaluate(()=>({commits:window.__commits,holds:window.__holds,records:window.__records,created:window.__created,master:window.__masterWrites}));
    const calls=hold?result.holds:result.commits;assert.equal(calls.length,scenario.endsWith('recovery')?2:1);assert.equal((hold?result.commits:result.holds).length,0);assert.equal(Object.keys(result.records).length,1);if(calls.length===2)assert.deepEqual(calls[0],calls[1],'Retry preserves exact original command');
+   assert.deepEqual(calls[0].appointmentText,appointmentText);assert.equal(calls[0].offerVersion,checks.length,'The original capacity offer must be used');
    assert.deepEqual(calls[0].visitReferences,{notes:'Synthetic retained visit note',location:{url:'12.5, -70.0',label:'Synthetic gate'},files:[],version:0});assert.equal(calls[0].offerId,'OFFER-TEST');assert.equal(calls[0].optionId,'OPTION-TEST');assert.equal(result.created.status,hold?'temporary_hold':'confirmed');assert.deepEqual(result.master,[]);
   },{__loseResponse:scenario.endsWith('recovery')});
   await run('upload-protects-close',{width:1366,height:768},async page=>{
@@ -420,12 +429,58 @@ async function main(){
    assert.doesNotMatch(await page.locator('[data-booking-column="details"]').innerText(),/remaining/);
    await assertNoWrites(page);
   },{__availableSlotStarts:['08:30','09:30']});
+  await run('manual-spots-text-keeps-current-and-pending-capacity',{width:1366,height:768},async page=>{
+   await ready(page);await page.getByLabel('Search customer').fill('Synthetic');await page.getByRole('button',{name:/Synthetic customer.*SELECT/i}).click();
+   await page.getByRole('button',{name:/^Other/}).click();
+   const status=page.locator('[data-booking-capacity]'),confirm=page.getByRole('button',{name:'Confirm appointment',exact:true});
+   const description=page.getByLabel('Customer-facing work description'),instructions=page.getByLabel('Technician instructions');
+   await page.waitForFunction(()=>document.querySelector('[data-booking-capacity]')?.dataset.tone==='success');
+   const initial=await page.evaluate(()=>window.__checks.length);
+   await page.evaluate(()=>{window.__pauseCheck=true;});
+   await page.getByLabel('Manual spots').fill('2');
+   await page.waitForFunction(()=>Boolean(window.__finishCheck));
+   assert.equal(await page.evaluate(()=>window.__checks.at(-1).workLines[0].manualDurationMinutes),120);
+   assert.equal(await confirm.isDisabled(),true,'Changing slots requires new approval');
+   await description.fill('Synthetic visit');await instructions.fill('Synthetic note');
+   assert.equal(await page.evaluate(()=>window.__latestCheckSignal.aborted),false,'Typing must not cancel a pending capacity request');
+   await page.evaluate(()=>{window.__pauseCheck=false;window.__finishCheck();});
+   await page.waitForFunction(()=>document.querySelector('[data-booking-capacity]')?.dataset.tone==='success');
+   assert.equal(await description.inputValue(),'Synthetic visit');assert.equal(await instructions.inputValue(),'Synthetic note');
+   await page.clock.install();
+   for(const field of [description,instructions]){
+    await field.press('End');await field.pressSequentially(' updated');await field.press('Backspace');
+    assert.equal(await status.getAttribute('data-tone'),'success');
+    assert.equal(await confirm.isEnabled(),true);
+    assert.equal(await page.getByRole('button',{name:'Temporary hold',exact:true}).isEnabled(),true);
+    await page.clock.fastForward(1500); // Past the offer refresh delay, including pauses between fields.
+    assert.equal(await page.evaluate(()=>window.__checks.length),initial+1,'Only the slot change may recheck availability');
+   }
+   await assertNoWrites(page);
+  });
+  await run('visit-text-limits-stay-local',{width:1366,height:768},async page=>{
+   await setupRegular(page);
+   const count=await page.evaluate(()=>window.__checks.length);
+   for(const [label,limit,button] of [['Customer-facing work description',500,'Temporary hold'],['Technician instructions',1500,'Confirm appointment']]){
+    const field=page.getByLabel(label);
+    await field.fill('x'.repeat(limit+1));
+    if(limit===1500)await page.getByRole('button',{name:'Importes y pagos',exact:true}).click();
+    await page.getByRole('button',{name:button,exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.matches('textarea[aria-invalid="true"]'));
+    assert.equal(await field.evaluate(node=>node===document.activeElement),true);
+    await field.fill('x'.repeat(limit));
+    assert.equal(await field.getAttribute('aria-invalid'),'false');
+   }
+   await page.clock.install();await page.clock.fastForward(1500);
+   assert.equal(await page.evaluate(()=>window.__checks.length),count);
+   assert.equal(await page.locator('[data-booking-capacity]').getAttribute('data-tone'),'success');
+   await assertNoWrites(page);
+  });
   await run('capacity-footer-pending-ready-conflict',{width:1366,height:768},async page=>{
    await ready(page);const status=page.locator('[data-booking-capacity]');assert.equal(await status.getAttribute('data-tone'),'pending','Incomplete form is never green');
    await setupRegular(page);assert.equal(await status.getAttribute('data-tone'),'success','Only complete current authority result is green');
    const positions=await page.evaluate(()=>{const status=document.querySelector('[data-booking-capacity]').getBoundingClientRect(),cancel=[...document.querySelectorAll('footer button')].find(button=>button.textContent==='Cancel').getBoundingClientRect();return {status:{x:status.x,right:status.right,y:status.y},cancel:{x:cancel.x,y:cancel.y}};});
    assert.ok(positions.status.right<=positions.cancel.x+2&&Math.abs(positions.status.y-positions.cancel.y)<3,'Compact status immediately precedes Cancel');
-   await page.evaluate(()=>{window.__pauseCheck=true;});await page.getByLabel('Technician instructions').fill('Metadata changed after approval');
+   await page.evaluate(()=>{window.__pauseCheck=true;});await page.getByLabel('Confirmation').first().check();
    assert.equal(await status.getAttribute('data-tone'),'pending','A stale metadata offer is not presented as green');
    await page.waitForFunction(()=>Boolean(window.__finishCheck));assert.equal(await status.getAttribute('data-tone'),'pending');
    assert.equal(await page.getByRole('button',{name:'Confirm appointment',exact:true}).isDisabled(),true);
@@ -463,8 +518,18 @@ async function main(){
   await run('capacity-overtime-control-retained',{width:1366,height:768},async page=>{
    await ready(page);await page.getByLabel('Search customer').fill('Synthetic');await page.getByRole('button',{name:/Synthetic customer.*SELECT/i}).click();await page.getByRole('button',{name:/^Standard service/}).click();
    const panel=page.locator('[data-booking-capacity]');await page.waitForFunction(()=>document.querySelector('[data-booking-capacity]')?.dataset.tone==='warning');assert.equal(await panel.evaluate(node=>node.open),true);
+   const counts=()=>page.evaluate(()=>[window.__checks.length,window.__specialPrepares.length]);
+   const before=await counts();
+   await page.clock.install();
+   await page.getByLabel('Customer-facing work description').fill('Updated synthetic service');
+   await page.getByLabel('Technician instructions').fill('Updated synthetic overtime instructions');
+   assert.equal(await panel.getAttribute('data-tone'),'warning','Text must preserve the overtime decision');
+   await page.clock.fastForward(1500);
+   assert.deepEqual(await counts(),before,'Typing must not request another offer or overtime preview');
    await panel.getByRole('button',{name:'Continuar sin apoyo · posible overtime',exact:true}).click();await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const writes=await page.evaluate(()=>window.__specialWrites);assert.equal(writes.length,1);assert.equal(writes[0].kind,'capacity');assert.deepEqual(writes[0].input.overtimeConsent,{accepted:true,confirmationToken:'SYNTHETIC-CONSENT'});assert.equal(await page.evaluate(()=>window.__commits.length+window.__holds.length+window.__supportWrites.length),0);
+   assert.equal(writes[0].input.customerFacingDescription,'Updated synthetic service');
+   assert.equal(writes[0].input.technicianInstructions,'Updated synthetic overtime instructions');
   },{__overtime:true});
   for(const mode of ['rest_day_overtime','after_hours'])await run('special-mode-'+mode,{width:1366,height:768},async page=>{
    await ready(page);assert.equal(await page.getByRole('button',{name:/^Send van support/}).count(),0,'Special entry keeps original support availability boundary');

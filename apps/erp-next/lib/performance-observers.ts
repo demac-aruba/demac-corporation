@@ -10,7 +10,7 @@ export function requestMetric(input:RequestInfo|URL,init?:RequestInit):string|nu
     const endpoint=url.pathname.split('/')[1];
     if(endpoint==='officeBookingAuthority'){
       if(typeof init?.body==='string'&&init.body.length<200000){const body=JSON.parse(init.body);
-        if(body.action==='create_appointment')return 'confirm_appointment';
+        if(body.action==='create_appointment'||body.action==='create_appointment_with_text')return 'confirm_appointment';
         if(body.action==='check_availability'&&Array.isArray(body.data?.supportSlotSelections)&&body.data.supportSlotSelections.length)return 'support_slot_validation';
       }return 'office_booking';
     }

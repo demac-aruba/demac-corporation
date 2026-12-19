@@ -76,7 +76,7 @@ async function main() {
         const requestBody = JSON.parse(body.toString());
         actions.push(requestBody);
         const result = await (req.url === '/projects' ? projectApi : facade).handle({ method: req.method, headers: req.headers, body: requestBody });
-        if (loseCreateResponse && requestBody.action === 'create_appointment' && result.status === 200) { loseCreateResponse = false; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); return; }
+        if (loseCreateResponse && requestBody.action === 'create_appointment_with_text' && result.status === 200) { loseCreateResponse = false; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); return; }
         res.writeHead(result.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(result.body)); return;
       }
       if (req.url.startsWith('/firestore/v1/projects/demo-demac-overtime/')) {
@@ -132,12 +132,22 @@ async function main() {
     await drawer.getByLabel('Indicaciones para el técnico y ayudante').fill('Referencia sintética de Proyecto histórico');
     await drawer.getByText('BACKDATED APPOINTMENT', { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(output, 'backdated-project-ready.png'), fullPage: true });
+    const checks = () => actions.filter(item => item.action === 'check_availability');
+    const projectChecks = checks().length;
+    const approved = checks().at(-1).data;
+    assert.ok(approved.project);
+    assert.equal('technicianInstructions' in approved.workLines[0], false);
+    assert.equal('customerFacingDescription' in approved.workLines[0], false);
+    await drawer.getByLabel('Customer-facing work description').fill('Synthetic project visit');
+    await drawer.getByLabel('Technician instructions').fill('Synthetic final note');
+    assert.equal(await drawer.locator('[data-booking-capacity]').getAttribute('data-tone'), 'success');
     loseCreateResponse = true;
     await drawer.getByRole('button', { name: 'Save backdated appointment', exact: true }).click();
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).click();
     await drawer.waitFor({ state: 'detached' });
-    const creates = actions.filter(item => item.action === 'create_appointment');
+    const creates = actions.filter(item => item.action === 'create_appointment_with_text');
     assert.equal(creates.length, 2);
+    assert.equal(checks().length, projectChecks, 'Neither editing nor recovery requests a different offer');
     assert.ok(actions.some(item => item.action === 'match_customer_alerts'), 'Historical booking verifies incidents through the real facade');
     assert.equal((await db.collection('customerAlerts').get()).size, 0, 'No incident is created during booking regression');
     assert.deepEqual(creates[0].data, creates[1].data);
@@ -150,6 +160,12 @@ async function main() {
     assert.equal(saved.assignments[0].scheduledSlots, 2);
     const projectAppointments = (await db.collection('appointments').where('primaryVanId', '==', 'VAN-2').get()).docs;
     assert.equal(projectAppointments.length, 1);
+    const booked = projectAppointments[0].data();
+    const order = (await db.doc('workOrders/' + booked.workOrderIds[0]).get()).data();
+    assert.equal(order.customerFacingDescription, 'Synthetic project visit');
+    assert.match(order.technicianInstructions, /Planned Project capacity: 2 slots.\s+Synthetic final note$/);
+    assert.equal(booked.workLines[0].technicianInstructions, order.technicianInstructions);
+    assert.equal(booked.workLines[0].customerFacingDescription, order.customerFacingDescription);
     assert.equal(projectAppointments[0].data().visitReferences.notes, 'Referencia sintética de Proyecto histórico');
     assert.equal(projectAppointments[0].data().visitReferences.version, 1, 'Lost response must not duplicate reference commitment');
     await page.reload();

@@ -2,6 +2,7 @@
 
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
+import { BookingTextFields, type BookingTextDraft } from './booking-text-fields';
 import { VisitReferenceEditor } from './booking-visit-references';
 import { BookingChargesEditor } from './appointment-charges';
 import { ChargeIcon } from './appointment-charge-icons';
@@ -396,9 +397,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
   const [chargeTab, setChargeTab] = useState(false);
   const [chargeDraft, setChargeDraft] = useState<ChargeDraft | null>(null);
   useEffect(() => { setChargeDraft(null); }, [customerId, propertyId, projectId, projectPhaseId, appointmentSource]);
-  const [description, setDescription] = useState('');
-  const lastAutoDescriptionRef = useRef('');
-  const technicianInstructionsTouchedRef = useRef(false);
+  const textDraftRef = useRef<BookingTextDraft>(null);
   const lastSyncedProjectSiteRef = useRef('');
   const pendingProjectSiteRefreshRef = useRef('');
   const validationEpochRef = useRef(0);
@@ -410,7 +409,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
   const referenceLoadEpochRef = useRef(0);
   const backdatingPromptedRef = useRef(false);
   const [backdatingAcknowledged, setBackdatingAcknowledged] = useState(false);
-  const [technicianInstructions, setTechnicianInstructions] = useState('');
   const [visitReferences, setVisitReferences] = useState<VisitReferences>(emptyVisitReferences);
   const [referencesUploading, setReferencesUploading] = useState(false);
   const [customerEditorOpen, setCustomerEditorOpen] = useState(false);
@@ -637,11 +635,8 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     setPropertyId('');
     setRecipientSelections([]);
     setWorkLines([]);
-    setDescription('');
-    technicianInstructionsTouchedRef.current = false;
     lastSyncedProjectSiteRef.current = '';
     pendingProjectSiteRefreshRef.current = '';
-    setTechnicianInstructions('');
     setCustomerEditorOpen(false);
     setPropertyEditorOpen(false);
     setChecking(false);
@@ -680,8 +675,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
   const projectSourceSelected = !isAfterHours && appointmentSource === 'project';
   const projectMode = projectSourceSelected && canScheduleProjects;
   const projectAccessRevoked = projectSourceSelected && !canScheduleProjects;
-  const authorizedDescription = projectAccessRevoked ? '' : description;
-  const authorizedTechnicianInstructions = projectAccessRevoked ? '' : technicianInstructions;
   const availableProjects: ProjectSchedulingSnapshot[] = canManageProjects ? projectsState.projects : schedulingProjects;
   const selectedProject = projectMode ? availableProjects.find((project) => project.id === projectId) : undefined;
   const projectWriteBlocked = projectSourceSelected && (!canScheduleProjects || Boolean(selectedProject && !selectedProject.serverVersion && (isRestDayOvertime || backdatedTarget || !canManageProjects)));
@@ -731,11 +724,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
   );
 
   useEffect(() => {
-    if (!projectMode || !selectedProjectRecordId || technicianInstructionsTouchedRef.current) return;
-    setTechnicianInstructions(selectedProjectTechnicianInstructions);
-  }, [projectMode, selectedProjectRecordId, selectedProjectTechnicianInstructions]);
-
-  useEffect(() => {
     if (!projectMode || !selectedProjectRecordId || selectedProjectSiteId === lastSyncedProjectSiteRef.current) return;
     const linkedProperty = references.properties.find((property) => property.id === selectedProjectSiteId
       && property.clientId === selectedProjectCustomerId
@@ -763,20 +751,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     setMasterError('');
     setPropertyId(linkedProperty?.id ?? '');
   }, [projectMode, references.properties, refreshReferences, selectedProjectCustomerId, selectedProjectRecordId, selectedProjectSiteId]);
-
-  useEffect(() => {
-    const previousAuto = lastAutoDescriptionRef.current;
-    setDescription((current) => {
-      const currentTrimmed = current.trim();
-      const previousTrimmed = previousAuto.trim();
-      if (!currentTrimmed || currentTrimmed === previousTrimmed) return autoDescription;
-      if (previousAuto && current.startsWith(previousAuto)) {
-        return `${autoDescription}${current.slice(previousAuto.length)}`;
-      }
-      return current;
-    });
-    lastAutoDescriptionRef.current = autoDescription;
-  }, [autoDescription]);
 
   const filteredCustomers = useMemo(() => {
     const needle = normalizeSearch(customerQuery);
@@ -847,7 +821,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     ?? availableSlotStarts?.filter(start => start >= requestTarget.start).length;
   const workloadOverflow = !projectMode && !isSpecialBooking && currentCapacity !== null
     && currentCapacity.requiredSpots > currentCapacity.primarySpots;
-  const offerSignature = [capacitySignature, `support:${supportSelectionSignature}`, recipientSignature, authorizedDescription.trim(), authorizedTechnicianInstructions.trim(),
+  const offerSignature = [capacitySignature, `support:${supportSelectionSignature}`, recipientSignature,
     projectMode && selectedProject?.serverVersion ? `${selectedProject.id}:${selectedProjectPhase?.id || 'GENERAL-PROJECT-WORK'}:${selectedProject.serverVersion}` : '',
   ].join('|');
   offerSignatureRef.current = offerSignature;
@@ -973,11 +947,8 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     setPropertyId('');
     setRecipientSelections([]);
     setWorkLines([]);
-    setDescription('');
-    technicianInstructionsTouchedRef.current = false;
     lastSyncedProjectSiteRef.current = '';
     pendingProjectSiteRefreshRef.current = '';
-    setTechnicianInstructions('');
     setMasterError('');
     setCustomerEditorOpen(false);
     setPropertyEditorOpen(false);
@@ -1011,8 +982,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     setPropertyId(linkedProperty?.id ?? (availableProperties.length === 1 ? availableProperties[0].id : ''));
     setRecipientSelections([]);
     setWorkLines([]);
-    technicianInstructionsTouchedRef.current = false;
-    setTechnicianInstructions(project.technicianInstructions?.trim() ?? '');
     setProjectQuery('');
     setMasterError('');
     setCustomerEditorOpen(false);
@@ -1130,19 +1099,12 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
 
   const workRequestLines = useCallback((): OfficeBookingWorkLine[] => {
     if (projectMode && selectedProject && projectWorkPreset && projectPlan) {
-      const projectInstructions = [
-        projectWorkDescription,
-        `Planned Project capacity: ${projectPlan.scheduledSlots} slot${projectPlan.scheduledSlots === 1 ? '' : 's'}.`,
-        authorizedTechnicianInstructions.trim(),
-      ].filter(Boolean).join('\n');
       return [{
         id: `project-${selectedProject.id}-${selectedProjectPhase?.id || 'general'}`,
         presetId: projectWorkPreset.id,
         serviceId: projectWorkPreset.serviceId,
         quantity: 1,
         manualDurationMinutes: projectPlan.scheduledHours * 60,
-        customerFacingDescription: authorizedDescription.trim() || projectWorkDescription,
-        technicianInstructions: projectInstructions,
       }];
     }
     return workLines.map((line) => {
@@ -1155,7 +1117,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
         ...(isOtherPreset(preset) ? { manualDurationMinutes: line.manualDurationMinutes } : {}),
       };
     });
-  }, [authorizedDescription, authorizedTechnicianInstructions, presetById, projectMode, projectPlan, projectWorkDescription, projectWorkPreset, selectedProject, selectedProjectPhase, workLines]);
+  }, [presetById, projectMode, projectPlan, projectWorkPreset, selectedProject, selectedProjectPhase, workLines]);
 
   const validateTarget = useCallback(async (automatic = false) => {
     if (!automatic && automaticValidationTimerRef.current !== null) {
@@ -1214,8 +1176,6 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
         requestedTime: requestTarget.start,
         requiredVanId: requestTarget.vanId,
         supportSlotSelections: selectedSupportSlotIds,
-        customerFacingDescription: authorizedDescription.trim(),
-        technicianInstructions: authorizedTechnicianInstructions.trim(),
         recipientSelections: effectiveRecipientSelections,
         notes: `${backdatedTarget ? 'Backdated work recorded' : 'Created'} from LIVE Scheduling slot ${requestTarget.vanId} ${requestTarget.dateKey} ${requestTarget.start}.${projectMode && selectedProject ? ` Project preview link: ${selectedProject.projectNumber} (${selectedProject.id})${selectedProjectPhase ? `, phase ${selectedProjectPhase.name} (${selectedProjectPhase.id})` : ', no phase required'}.` : ''}`,
         ...(backdatedTarget ? { bookingMode: 'backdated' as const, backdatingAcknowledged: true } : {}),
@@ -1231,8 +1191,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
             requestId: createOfficeLifecycleRequestId('capacity-overtime-preview'),
             customerId: selectedCustomer.id, propertyId: selectedProperty.id, dwellingId, requesterId, accessContactId,
             workLines: workRequestLines(), requestedDate: requestTarget.dateKey, requestedTime: requestTarget.start,
-            requiredVanId: requestTarget.vanId, customerFacingDescription: authorizedDescription.trim(),
-            technicianInstructions: authorizedTechnicianInstructions.trim(), recipientSelections: effectiveRecipientSelections,
+            requiredVanId: requestTarget.vanId, recipientSelections: effectiveRecipientSelections,
           });
           overtimeProposal = prepared.proposal;
         } catch {
@@ -1304,7 +1263,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
       if (validationAbortRef.current === requestController) validationAbortRef.current = null;
       if (requestEpoch === validationEpochRef.current) setChecking(false);
     }
-  }, [dwellingId, requesterId, accessContactId, locationReady, authorizedDescription, authorizedTechnicianInstructions, backdatedTarget, backdatingAcknowledged, capacitySignature, effectiveRecipientSelections, isSpecialBooking, offerSignature, onAvailabilityConflict, projectMode, projectPlanState.error, requestTarget, selectedCustomer, selectedProject, selectedProjectPhase, selectedProperty, selectedSupportSlotIds, workRequestLines, workValid]);
+  }, [dwellingId, requesterId, accessContactId, locationReady, backdatedTarget, backdatingAcknowledged, capacitySignature, effectiveRecipientSelections, isSpecialBooking, offerSignature, onAvailabilityConflict, projectMode, projectPlanState.error, requestTarget, selectedCustomer, selectedProject, selectedProjectPhase, selectedProperty, selectedSupportSlotIds, workRequestLines, workValid]);
 
   useEffect(() => {
     const capacityChanged = automaticValidationCapacityRef.current !== capacitySignature;
@@ -1405,7 +1364,20 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     scheduledHours: bookingBudgetPlan?.scheduledHours ?? projectPlan.scheduledHours,
   } : undefined;
 
-  const confirmBooking = async (acknowledgedBudget?: string, requestCapacityOvertime = false) => {
+  const readBookingText = () => {
+    const draft = textDraftRef.current;
+    if (!draft?.invalid) return draft;
+    setChargeTab(false);
+    if (capacityDetailsRef.current) capacityDetailsRef.current.open = false;
+    window.requestAnimationFrame(() => {
+      dialogRef.current?.querySelector<HTMLTextAreaElement>('[data-booking-column="details"] textarea[aria-invalid="true"]')?.focus();
+    });
+    return null;
+  };
+
+  // Snapshot before the first await. A lost response must replay these exact strings.
+  const confirmBooking = async (acknowledgedBudget?: string, requestCapacityOvertime = false, draft = readBookingText()) => {
+    if (!draft) return;
     if (!await customerAlerts.checkBeforeBooking()) return;
     if ((chargeDraft || chargeTab) && !chargesInput?.quoteToken) { setAuthorityError('Revisa los importes y espera la tarifa actualizada antes de confirmar.'); setChargeTab(true); return; }
     if (requestCapacityOvertime && !activeCapacityOvertime) return;
@@ -1434,9 +1406,9 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
       const data = {
         ...(projectMode && selectedProject?.serverVersion ? { project: { id: selectedProject.id, phaseId: selectedProjectPhase?.id || 'GENERAL-PROJECT-WORK', version: selectedProject.serverVersion } } : {}),
         customerId: selectedCustomer.id, propertyId: selectedProperty.id, dwellingId, requesterId, accessContactId,
-        workLines: workRequestLines(), requestedDate: requestTarget.dateKey, requestedTime: requestTarget.start,
-        requiredVanId: requestTarget.vanId, customerFacingDescription: authorizedDescription.trim(),
-        technicianInstructions: authorizedTechnicianInstructions.trim(), recipientSelections,
+        workLines: projectMode ? workRequestLines().map(line => ({ ...line, ...draft.workText })) : workRequestLines(),
+        requestedDate: requestTarget.dateKey, requestedTime: requestTarget.start,
+        requiredVanId: requestTarget.vanId, ...draft.fields, recipientSelections,
         ...(hasVisitReferences(visitReferences) ? { visitReferences } : {}),
         ...(chargesInput ? { charges: chargesInput } : {}),
       };
@@ -1510,6 +1482,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     const option = selectedValidatedOption;
     try {
       const result = await confirmOfficeAppointment({
+        appointmentText: draft.workText,
         ...(hasVisitReferences(visitReferences) ? { visitReferences } : {}),
         ...(chargesInput ? { charges: chargesInput } : {}),
         requestId: `schedule-create:${offerId}:${offerVersion}:${option.id}`,
@@ -1542,7 +1515,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
       if (officeBookingOutcomeUnknown(error)) {
         // Keep the original offer, option, acknowledgement and request ID, even if a
         // storage update changes the current forecast while this response is lost.
-        setBookingRecovery({ retry: () => confirmBooking(acknowledgedBudget) });
+        setBookingRecovery({ retry: () => confirmBooking(acknowledgedBudget, false, draft) });
       } else {
         setBookingRecovery(null);
         setValidated(null);
@@ -1554,7 +1527,8 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     }
   };
 
-  const holdBooking = async (acknowledgedBudget?: string) => {
+  const holdBooking = async (acknowledgedBudget?: string, draft = readBookingText()) => {
+    if (!draft) return;
     if (!await customerAlerts.checkBeforeBooking()) return;
     if ((chargeDraft || chargeTab) && !chargesInput?.quoteToken) { setAuthorityError('Revisa la proyección actualizada antes de reservar.'); setChargeTab(true); return; }
     if (chargesInput?.payment) { setAuthorityError("Confirma la cita para registrar el anticipo, o desmarca el anticipo antes de crear la reserva temporal."); setChargeTab(true); return; }
@@ -1578,6 +1552,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     const option = selectedValidatedOption;
     try {
       const result = await createOfficeTemporaryHold({
+        appointmentText: draft.workText,
         ...(hasVisitReferences(visitReferences) ? { visitReferences } : {}),
         ...(chargesInput ? { charges: chargesInput } : {}),
         requestId: `schedule-hold:${offerId}:${offerVersion}:${option.id}`,
@@ -1607,7 +1582,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
       });
     } catch (error) {
       if (officeBookingOutcomeUnknown(error)) {
-        setBookingRecovery({ retry: () => holdBooking(acknowledgedBudget) });
+        setBookingRecovery({ retry: () => holdBooking(acknowledgedBudget, draft) });
       } else {
         setBookingRecovery(null);
         setValidated(null);
@@ -1728,7 +1703,7 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
                     {selectedProject ? (
                       <div className={styles.linkedProject}>
                         <div><span>SELECTED PROJECT</span><strong>{selectedProject.projectNumber} · {selectedProject.name}</strong><small>{selectedProject.customerName} · {selectedProject.location || 'Property to be selected'}</small></div>
-                        <button type="button" onClick={() => { setProjectId(''); setProjectPhaseId(''); setProjectSlots(''); setCustomerId(''); setPropertyId(''); setRecipientSelections([]); technicianInstructionsTouchedRef.current = false; lastSyncedProjectSiteRef.current = ''; pendingProjectSiteRefreshRef.current = ''; setTechnicianInstructions(''); resetCapacityValidation(); }}>Change</button>
+                        <button type="button" onClick={() => { setProjectId(''); setProjectPhaseId(''); setProjectSlots(''); setCustomerId(''); setPropertyId(''); setRecipientSelections([]); lastSyncedProjectSiteRef.current = ''; pendingProjectSiteRefreshRef.current = ''; resetCapacityValidation(); }}>Change</button>
                       </div>
                     ) : null}
                     <div className={styles.previewBoundary} role="note"><strong>{selectedProject?.serverVersion ? 'Shared Project booking:' : 'Preview bridge:'}</strong> The Appointment and its capacity locks are canonical. The selected Project is linked to the generated Work Order. {backdatedTarget ? 'Record the slots worked on this date. No automatic confirmation or reminder will be sent.' : isRestDayOvertime ? 'Review the planned slots and estimated finish, then confirm overtime.' : 'A Temporary Hold blocks the same slots without sending customer confirmation or reminders until it is manually confirmed.'}</div>
@@ -1900,10 +1875,15 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
                 <div><span>{projectMode ? 'Planned Project slots' : 'Estimated workload'}</span><strong>{isRestDayOvertime ? `${Math.ceil(estimatedMinutes / 60)} overtime slots` : projectPlan ? `${projectPlan.scheduledSlots} slot${projectPlan.scheduledSlots === 1 ? '' : 's'}` : workloadLabel}</strong></div>
                 <div><span>{isAfterHours ? 'After-hours execution' : 'Scheduled allocation'}</span><strong>{isAfterHours ? 'Open-ended until field completion' : projectMode ? bookingBudgetPlan && selectedProject ? projectSlotLabel(bookingBudgetPlan.scheduledHours, selectedProject.slotDurationMinutes) : '—' : allocationDurationLabel(selectedValidatedOption ?? selectedCapacityOption, estimatedMinutes)}</strong></div>
               </div>
-              <div className={styles.formGrid}>
-                <label className={styles.fieldWide}><span>Customer-facing work description</span><textarea value={authorizedDescription} onChange={(event) => { setDescription(event.target.value); invalidateOfferValidation(); }} placeholder={projectMode ? 'Project scope for this scheduled visit…' : 'Example: Two standard services and one installation. BTU to be confirmed by technician on site.'} /></label>
-                <label className={styles.fieldWide}><span>Technician instructions</span><textarea value={authorizedTechnicianInstructions} onChange={(event) => { technicianInstructionsTouchedRef.current = true; setTechnicianInstructions(event.target.value); invalidateOfferValidation(); }} placeholder="Access instructions, contact person, equipment location, diagnostic notes…" /></label>
-              </div>
+              {!projectAccessRevoked && <BookingTextFields
+                key={`${appointmentSource}:${projectId}`}
+                ref={textDraftRef}
+                autoDescription={autoDescription}
+                projectMode={projectMode}
+                projectSlots={projectPlan?.scheduledSlots}
+                defaultInstructions={selectedProjectTechnicianInstructions}
+                specialBooking={isSpecialBooking}
+              />}
             </div>
           </section>
 

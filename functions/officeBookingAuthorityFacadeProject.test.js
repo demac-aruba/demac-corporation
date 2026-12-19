@@ -156,6 +156,7 @@ test("production facade offers and books two remaining afternoon slots for a pub
   const appointment = f.db.read(`appointments/${appointmentId}`);
   assert.equal(appointment.projectId, "PROJECT-1");
   assert.equal(appointment.status, "confirmed");
+  assert.equal(appointment.workLines[0].customerFacingDescription, "Test Project work");
   assert.equal(workOrderIds.length, 1);
   assert.equal(f.db.read(`workOrders/${workOrderIds[0]}`).projectId, "PROJECT-1");
   assert.equal(f.db.read(`workOrders/${workOrderIds[0]}`).scheduledSlots, 2);
@@ -185,6 +186,7 @@ test("production facade reserves a linked Project temporary hold through the sam
   const appointment = f.db.read(`appointments/${response.body.appointmentId}`);
   assert.equal(appointment.status, "temporary_hold");
   assert.equal(appointment.projectId, "PROJECT-1");
+  assert.equal(f.db.read(`workOrders/${appointment.workOrderIds[0]}`).customerFacingDescription, "Test Project work");
   assert.equal(appointment.capacityLockIds.length, 2);
   assert.equal(f.db.read("projectRecords/PROJECT-1").assignments[0].bookingStatus, "temporary_hold");
 });
@@ -244,6 +246,124 @@ test("production facade continues to book regular work without a Project link", 
   assert.equal(f.db.read(`appointments/${response.body.appointmentId}`).projectId, undefined);
   assert.equal(f.db.read("projectRecords/PROJECT-1").serverVersion, 1);
   assert.equal(f.db.read("projectRecords/PROJECT-1").assignments.length, 0);
+});
+
+const finalText = { customerFacingDescription: "Visita de prueba", technicianInstructions: "Usar la entrada lateral" };
+
+for (const [action, status] of [["create_appointment_with_text", "confirmed"], ["create_temporary_hold_with_text", "temporary_hold"]]) {
+  test(`${action} saves the final text on all lines and the order without changing the approved allocation`, async () => {
+    const f = fixture();
+    delete f.data.project;
+    f.data.workLines = [{ presetId: "standard_service", quantity: 1 }, { presetId: "other", quantity: 1, manualDurationMinutes: 60 }];
+    const input = { ...await offer(f), appointmentText: finalText };
+    const offered = structuredClone(f.db.read(`bookingOffers/${input.offerId}`).request.workLines);
+    const response = await f.call(action, input);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const { appointmentId, workOrderIds } = response.body;
+    const appointment = f.db.read(`appointments/${appointmentId}`);
+    assert.equal(appointment.status, status);
+    assert.deepEqual(appointment.workLines, offered.map(line => ({ ...line, ...finalText })));
+    assert.deepEqual(f.db.read(`bookingOffers/${input.offerId}`).request.workLines, offered);
+    assert.deepEqual(appointment.capacityLockIds.map(id => f.db.read(`bookingCapacityLocks/${id}`).slot).sort(), ["14:30", "15:30"]);
+    assert.equal(workOrderIds.length, 1);
+    const order = f.db.read(`workOrders/${workOrderIds[0]}`);
+    assert.equal(order.customerFacingDescription, finalText.customerFacingDescription);
+    assert.equal(order.technicianInstructions, finalText.technicianInstructions);
+    assert.equal(order.scheduledSlots, 2);
+
+    const replay = await f.call(action, input);
+    assert.equal(replay.body.replayed, true);
+    assert.equal(replay.body.appointmentId, appointmentId);
+    for (const field of Object.keys(finalText)) {
+      const changed = await f.call(action, { ...input, appointmentText: { ...finalText, [field]: "Changed after commit" } });
+      assert.equal(changed.status, 409);
+      assert.equal(changed.body.error.code, "idempotency_conflict");
+    }
+    assert.equal((await f.db.collection("appointments").get()).docs.length, 1);
+    assert.equal((await f.db.collection("bookingOffers").get()).docs.length, 1);
+  });
+
+  test(`${action} rejects partial, oversized and non-text fields before committing a linked Project`, async () => {
+    const f = fixture();
+    f.data.workLines[0].technicianInstructions = "Draft instructions";
+    const input = await offer(f);
+    for (const appointmentText of [
+      undefined, null, { technicianInstructions: "Missing description" }, { customerFacingDescription: "" },
+      { ...finalText, technicianInstructions: false }, { ...finalText, customerFacingDescription: ["invalid"] },
+      { ...finalText, customerFacingDescription: "x".repeat(501) }, { ...finalText, technicianInstructions: "x".repeat(1501) },
+      { ...finalText, manualDurationMinutes: 30 }, { ...finalText, workLines: [] },
+    ]) {
+      const denied = await f.call(action, { ...input, appointmentText });
+      assert.equal(denied.body.error?.code, "invalid_request");
+      assertNoBooking(f.db);
+    }
+    const response = await f.call(action, { ...input, appointmentText: { customerFacingDescription: "", technicianInstructions: "" } });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const appointment = f.db.read(`appointments/${response.body.appointmentId}`);
+    assert.equal(appointment.projectId, "PROJECT-1");
+    assert.equal(appointment.workLines[0].customerFacingDescription, "");
+    assert.equal(appointment.workLines[0].technicianInstructions, "");
+    const order = f.db.read(`workOrders/${appointment.workOrderIds[0]}`);
+    assert.notEqual(order.customerFacingDescription, "Test Project work");
+    assert.equal(order.technicianInstructions, "");
+    assert.equal(f.db.read("projectRecords/PROJECT-1").assignments.length, 1);
+  });
+
+  test(`${action} refuses expired offers and rechecks revoked sessions for charges`, async () => {
+    const f = fixture();
+    const input = { ...await offer(f), appointmentText: finalText };
+    const facade = createOfficeBookingAuthorityFacade({ db: f.db, verifyIdToken: async (_token, checkRevoked) => {
+      if (checkRevoked) throw Error("Revoked");
+      return { uid: "office-1" };
+    } });
+    const denied = await facade.handle({ method: "POST", headers: { authorization: "Bearer test-token" },
+      body: { action, data: { ...input, charges: { lines: [] } } } });
+    assert.equal(denied.status, 401);
+    assert.equal(denied.body.error.code, "unauthenticated");
+    f.db.read(`bookingOffers/${input.offerId}`).expiresAt = "2000-01-01T00:00:00Z";
+    assert.equal((await f.call(action, input)).body.error.code, "offer_expired");
+    assertNoBooking(f.db);
+  });
+
+  test(`${action} rechecks access and capacity after the operator edits text`, async () => {
+    const f = fixture();
+    const input = { ...await offer(f), appointmentText: finalText };
+    f.db.store.get("users/office-1").active = false;
+    assert.equal((await f.call(action, input)).body.error.code, "permission_denied");
+    assertNoBooking(f.db);
+    f.db.store.get("users/office-1").active = true;
+    f.db.store.set("workOrders/WO-CONFLICT", { ...f.db.read("workOrders/WO-EXISTING"),
+      id: "WO-CONFLICT", appointmentId: "APT-CONFLICT", time: "15:30",
+      appointmentEndTime: "16:30", appointmentCapacityEndTime: "16:30" });
+    assert.equal((await f.call(action, input)).body.error.code, "availability_changed");
+    assertNoBooking(f.db);
+  });
+}
+
+test("a competing commit with different text cannot be replayed from its receipt or appointment alone", async () => {
+  for (const keepReceipt of [true, false]) {
+    const f = fixture();
+    delete f.data.project;
+    const action = "create_appointment_with_text";
+    const input = { ...await offer(f), appointmentText: finalText };
+    const runTransaction = f.db.runTransaction.bind(f.db);
+    // The outer request has read the open offer. Let a competing request commit first.
+    f.db.runTransaction = async callback => {
+      f.db.runTransaction = runTransaction;
+      const winner = await f.call(action, input);
+      assert.equal(winner.status, 200);
+      const receipt = `bookingIdempotency/${winner.body.appointment.idempotencyKeyHash}`;
+      assert.ok(f.db.read(receipt));
+      if (!keepReceipt) f.db.store.delete(receipt);
+      return runTransaction(callback);
+    };
+    const loser = await f.call(action, { ...input, appointmentText: { ...finalText, technicianInstructions: "Different instructions" } });
+    assert.equal(loser.status, 409, JSON.stringify(loser.body));
+    assert.equal(loser.body.error.code, "idempotency_conflict");
+    const appointments = (await f.db.collection("appointments").get()).docs;
+    assert.equal(appointments.length, 1);
+    assert.equal(appointments[0].data().workLines[0].technicianInstructions, finalText.technicianInstructions);
+  }
 });
 
 function restProjectFixture(role = 'office_operator', active = true) {
