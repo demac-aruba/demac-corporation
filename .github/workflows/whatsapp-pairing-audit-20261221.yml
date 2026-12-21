@@ -77,7 +77,9 @@ jobs:
                       if previous: intervals.append((at-previous).total_seconds())
                       previous=last=at
                   if e in ('connection_verified','reconnected') and last:
-                      gaps.append((at-last).total_seconds());last=None
+                      gaps.append((at-last).total_seconds())
+                      if gaps[-1]>60: print('PAIR_OUTAGE',last.isoformat(timespec='seconds'),at.isoformat(timespec='seconds'))
+                      last=None
               def describe(vals):
                   if not vals: return [0]
                   v=sorted(vals)
@@ -207,6 +209,36 @@ jobs:
                   import re
                   print('PAIR_LIMITS',int(spec['containerConcurrency']),*[str(limits[k]) if re.fullmatch('[0-9.mKMGi]+',str(limits[k])) else '?' for k in ['cpu','memory']])
               else: print('PAIR_LIMITS unavailable')
+              def iso(t): return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+              # Only numeric request timings. Compare the last live POST to the first offline POST.
+              q=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") AND '
+                 'resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" AND ('
+                  +' OR '.join('(timestamp>="'+iso(x-40)+'" AND timestamp<"'+iso(x+5)+'")' for x in d)+')')
+              r=subprocess.run(['gcloud','logging','read',q,'--project=demac-corporation','--limit=4000',
+                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,timestamp)'],
+                   capture_output=True,text=True,timeout=105)
+              if r.returncode: print('PAIR_WINDOWS unavailable');exit()
+              data=sorted((stamp(a['timestamp']),float(a['httpRequest']['latency'].removesuffix('s')),int(a['httpRequest'].get('status',0)),int(a['httpRequest'].get('requestSize',0))) for a in json.loads(r.stdout))
+              print('PAIR_WINDOWS',len(data),collections.Counter(b for _,_,_,b in data).most_common(14))
+              groups=collections.Counter()
+              examples={}
+              for x in d:
+                  history=[(t,v,c,b) for t,v,c,b in data if x-38<t<=x+.1]
+                  # Match general size range, never actual payload.
+                  pairs=[(t,v,c,b,t2-t,b2) for (t,v,c,b),(t2,v2,c2,b2) in zip(history,history[1:]) if 630<=b<=660 and b2<610]
+                  if not pairs: g='unmatched'
+                  else:
+                      t,v,c,b,dt,b2=pairs[-1]
+                      if c!=200: g='http'
+                      elif 6.55<=dt<=7.25: g='timer_slow' if v>=6.1 else 'timer_fast'
+                      elif dt<6.55: g='quick'
+                      elif dt>10.8: g='gap'
+                      else: g='other'
+                  groups[g]+=1
+                  if g not in examples:
+                      examples[g]=[(round(t-x,2),round(v,2),c,b) for t,v,c,b in history[-5:]]
+              print('PAIR_CAUSES',dict(groups))
+              for k,v in examples.items(): print('PAIR_EXAMPLE',k,v)
           except Exception: raise SystemExit('PAIR_METRICS unavailable')
           PY
   service:
