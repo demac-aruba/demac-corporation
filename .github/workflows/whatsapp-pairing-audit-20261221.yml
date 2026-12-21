@@ -55,13 +55,39 @@ jobs:
               rows=call(':runQuery',{'structuredQuery':{
                 'from':[{'collectionId':'whatsappReconnectAudit'}],
                 'select':{'fields':[{'fieldPath':'at'},{'fieldPath':'event'}]},
-                'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':10}})
+                'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':3600}})
+              events=[]
               for r in rows:
                   if 'document' not in r: continue
                   f=r['document']['fields']
                   event=safe_event(f.get('event',{}).get('stringValue'),'disconnected connected failed expired requested joined account_rejected reconnected connection_verified enrolled')
                   at=datetime.datetime.fromisoformat(f['at']['timestampValue'].replace('Z','+00:00'))
-                  print('PAIR_EVENT',event,at.isoformat(timespec='seconds'))
+                  if len(events)<6: print('PAIR_EVENT',event,at.isoformat(timespec='seconds'))
+                  events.append((at,event))
+              import collections,statistics
+              events.sort()
+              daily=collections.defaultdict(list)
+              gaps=[]; intervals=[]; previous=None; last=None
+              downs=[]
+              for at,e in events:
+                  if e=='disconnected':
+                      downs.append(at)
+                      day=(at-datetime.timedelta(hours=4)).date().isoformat()
+                      daily[day].append(at)
+                      if previous: intervals.append((at-previous).total_seconds())
+                      previous=last=at
+                  if e in ('connection_verified','reconnected') and last:
+                      gaps.append((at-last).total_seconds());last=None
+              def describe(vals):
+                  if not vals: return [0]
+                  v=sorted(vals)
+                  return [len(v)]+[round(t,2) for t in [v[0],v[len(v)//2],v[int((len(v)-1)*.95)],v[-1]]]
+              print('PAIR_SAMPLE',len(events),events[0][0].isoformat(timespec='seconds') if events else 'none','limited',len(events)>=3600)
+              for day,ds in sorted(daily.items()):
+                  print('PAIR_DAY',day,len(ds),'period',describe([(b-a).total_seconds() for a,b in zip(ds,ds[1:])]))
+              print('PAIR_SPACING',describe(intervals),'within_530_580',sum(530<=v<=580 for v in intervals))
+              print('PAIR_DOWNTIME',describe(gaps),'over60',sum(v>60 for v in gaps),'short_total',round(sum(t for t in gaps if t<=60),1),'unresolved',last is not None)
+              print('PAIR_RECENT',[(t.strftime('%dT%H%M%S')) for t in downs[-17:]])
               def timestamp(v):
                   return datetime.datetime.fromisoformat(v.replace('Z','+00:00')) if v else None
               def ts(f,name): return timestamp(f.get(name,{}).get('timestampValue'))
@@ -119,6 +145,38 @@ jobs:
           except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
           except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
           PY
+      - name: Correlate control delays with interruptions without requesting payloads
+        run: |
+          python3 -I - <<'PY'
+          import subprocess,collections,datetime,json,statistics
+          def stamp(s):
+              return datetime.datetime.fromisoformat(s.replace('Z','+00:00')).timestamp()
+          def metrics(label,start,end,events):
+              query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
+                     'AND resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" '
+                     'AND timestamp>="'+start+'" AND timestamp<"'+end+'"')
+              r=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=1800',
+                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,httpRequest.responseSize,timestamp)'],
+                   capture_output=True,text=True,timeout=55)
+              if r.returncode: print('PAIR_METRICS unavailable');return
+              data=[]
+              for a in json.loads(r.stdout):
+                  h=a['httpRequest']
+                  c=int(h.get('status',0))
+                  d=float(h.get('latency','0s').removesuffix('s'))
+                  data.append((stamp(a['timestamp']),round(d,3),c,int(h.get('requestSize',0)),int(h.get('responseSize',0))))
+              data.sort(); l=sorted(v[1] for v in data)
+              if not data: print('PAIR_METRICS empty',label); return
+              print('PAIR_METRICS',label,len(data),dict(collections.Counter(v[2] for v in data)),'latency',l[0],l[len(l)//2],l[int(len(l)*.95)],l[-1],'over6',sum(d>6 for d in l))
+              for event in events:
+                  base=stamp(event)
+                  cut=[(round(t-base,2),d,c,req,res) for t,d,c,req,res in data if -34<t-base<18]
+                  print('PAIR_EDGE',event,cut)
+          try:
+              metrics('before','2026-12-20T14:46:00Z','2026-12-20T15:29:00Z',['2026-12-20T14:59:43Z','2026-12-20T15:08:55Z','2026-12-20T15:18:15Z','2026-12-20T15:27:38Z'])
+              metrics('after','2026-12-21T20:27:00Z','2026-12-21T20:41:00Z',['2026-12-21T20:35:04Z'])
+          except Exception: raise SystemExit('PAIR_METRICS unavailable')
+          PY
   service:
     if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
     runs-on: ubuntu-24.04
@@ -168,6 +226,11 @@ jobs:
                 sendError=bool(health.get('lastSendError')),waitingAck=bool(health.get('pendingOutboundAcks')))))
               import hashlib
               d=health.get('reconnectDiagnostics',{})
+              import shutil
+              restarts=read('systemctl','show',unit,'--property=NRestarts','--value')
+              print('PAIR_HOST',json.dumps(dict(restarts=int(restarts) if restarts.isdigit() else None,
+                clockSync=read('timedatectl','show','--property=NTPSynchronized','--value')=='yes',
+                lowSpace=shutil.disk_usage('/').free<512*1024*1024)))
               verifiedBuild=hashlib.sha256(open('/opt/demac-whatsapp-bridge/server-v2.mjs','rb').read()).hexdigest()=='57e89a1f97c108f6568e852d234aca9046e14c3bc3545139458760f9b0bede58'
               print('PAIR_DIAG',json.dumps(dict(build=verifiedBuild,worker=d.get('worker'),issue=d.get('issue'),storage=d.get('storage'),
                   verified=d.get('verified') is True,attempting=d.get('attempting') is True)))
@@ -182,11 +245,11 @@ jobs:
               if type(v)==str: return datetime.datetime.fromisoformat(v).isoformat(timespec='seconds')
               if type(v)==list: return [scrub(t) for t in v[:10]]
               raise ValueError()
-          allowed='build worker issue storage verified attempting serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
+          allowed='restarts clockSync lowSpace build worker issue storage verified attempting serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
           try:
               for row in open(sys.argv[1]):
                   name,_,body=row.partition(' ')
-                  if name not in ['PAIR_DIAG','PAIR_HEALTH']: continue
+                  if name not in ['PAIR_DIAG','PAIR_HEALTH','PAIR_HOST']: continue
                   report=json.loads(body)
                   print(name,json.dumps({key:scrub(report[key]) for key in allowed if key in report} if type(report)==dict else scrub(report)))
           except Exception: raise SystemExit('Invalid health report')
