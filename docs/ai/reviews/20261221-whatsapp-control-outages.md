@@ -47,3 +47,23 @@ Operations must verify no active pairing, pending ACK or work before a release.
 The check is a point-in-time observation. The one-use authorization still applies
 during races. Do not restart again on an ambiguous release. Monitor retained
 ACKs, control latency, provider events and forced cancellations on the next shift.
+
+## Follow-up — single control read batch
+
+The first live recheck observed a transient control timeout with no lost
+provider connection. In comparable samples, high latency was concentrated
+in the control function rather than the outbound poll. This establishes a
+reason to reduce round trips, not a definitive infrastructure diagnosis.
+
+Only the bridge-side transaction changes. The Firestore SDK waits for the
+first transaction ID before subsequent independent reads. A single getAll
+reads the same gate and heartbeat in order and under the same transaction.
+No changes to role checks, timeouts, queue policy, documents, secrets, or
+the operator endpoint. The added regression failed against the earlier
+implementation and passes for both read-only and heartbeat-update polls.
+The 122 host and integration cases, 160 transactional cases, 26 store tests,
+origin and Firebase validation passed. The compiled host remains identical.
+
+Release only the existing bridge control function from its verified source,
+then compare request latency and gate freshness. Keep the previous source
+generation available. On failure verify the active revision before any retry.

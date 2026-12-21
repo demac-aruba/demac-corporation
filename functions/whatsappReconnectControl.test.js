@@ -179,3 +179,30 @@ test('HTTPS boundaries reject untrusted origin, bridge secret mismatch and forge
     }
   }
 });
+
+test('live heartbeats read both dispatch documents in one atomic batch without moving the cutoff', async () => {
+  const f = fixture();
+  const id = randomUUID();
+  await f.connected(id);
+  const baseline = structuredClone(f.db.records.get(GATE_PATH));
+  const batches = [];
+  const transaction = f.db.runTransaction.bind(f.db);
+  f.db.runTransaction = callback => transaction(tx => callback({
+    ...tx,
+    get() { assert.fail('Control must not issue separate single-document reads.'); },
+    getAll(...refs) {
+      batches.push(refs.map(ref => ref.path));
+      return tx.getAll(...refs);
+    },
+  }));
+  for (const elapsed of [3000, 12000]) {
+    f.advance(elapsed);
+    const reply = await f.connected(id);
+    assert.equal(reply.paused, false);
+    assert.equal(reply.revision, baseline.revision);
+    assert.equal(reply.connectionId, id);
+    assert.deepEqual(f.db.records.get(GATE_PATH), baseline);
+  }
+  assert.deepEqual(batches, [[GATE_PATH, 'whatsappReconnectControl/bridge'], [GATE_PATH, 'whatsappReconnectControl/bridge']]);
+  assert.equal(f.db.records.get('whatsappReconnectControl/bridge').lastLiveAtMs, f.now());
+});
