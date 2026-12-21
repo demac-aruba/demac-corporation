@@ -77,9 +77,7 @@ jobs:
                       if previous: intervals.append((at-previous).total_seconds())
                       previous=last=at
                   if e in ('connection_verified','reconnected') and last:
-                      gaps.append((at-last).total_seconds())
-                      if gaps[-1]>60: print('PAIR_OUTAGE',last.isoformat(timespec='seconds'),at.isoformat(timespec='seconds'))
-                      last=None
+                      gaps.append((at-last).total_seconds());last=None
               def describe(vals):
                   if not vals: return [0]
                   v=sorted(vals)
@@ -139,11 +137,16 @@ jobs:
                       previous=bool(applicable and ((created and created<applicable) or (declared and declared<applicable) or (source and source<applicable.timestamp()*1000)))
                       status=string(f,'status')
                       if status=='cancelled' and string(f,'cancellationReason')=='before-whatsapp-reconnection': flags.add('excluded')
+                      if status=='cancelled' and string(f,'cancellationReason')=='whatsapp-delivery-unconfirmed': flags.add('unconfirmed')
                       if status in ['queued','processing']:
                           flags.add('waiting')
                           if previous: flags.add('old_waiting')
                       if status=='sent':
                           flags.add('accepted')
+                          if not applicable: flags.add('unverified')
+                          if ts(f,'completedAt') and ts(f,'completedAt')>=cutoff:
+                              flags.add('after_current_cutoff')
+                              if string(f,'notificationType')=='appointment-confirmation': flags.add('recent_confirmation')
                           if previous: flags.add('old_sent')
                           if not previous and applicable and ts(f,'completedAt') and ts(f,'completedAt')>=applicable and f.get('lastAcknowledgedSent',{}).get('booleanValue') is True:
                               flags.add('new_ack')
@@ -151,95 +154,6 @@ jobs:
                   print('PAIR_QUEUE',field,'limited' if len(rows)>=1001 else 'complete',','.join(sorted(flags)) or 'none')
           except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
           except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
-          PY
-      - name: Correlate control delays with interruptions without requesting payloads
-        run: |
-          python3 -I - <<'PY'
-          import subprocess,collections,datetime,json,statistics
-          def stamp(s):
-              return datetime.datetime.fromisoformat(s.replace('Z','+00:00')).timestamp()
-          def metrics(label,start,end,events):
-              query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
-                     'AND resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" '
-                     'AND timestamp>="'+start+'" AND timestamp<"'+end+'"')
-              r=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=1800',
-                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,httpRequest.responseSize,timestamp)'],
-                   capture_output=True,text=True,timeout=55)
-              if r.returncode: print('PAIR_METRICS unavailable');return
-              data=[]
-              for a in json.loads(r.stdout):
-                  h=a['httpRequest']
-                  c=int(h.get('status',0))
-                  d=float(h.get('latency','0s').removesuffix('s'))
-                  data.append((stamp(a['timestamp']),round(d,3),c,int(h.get('requestSize',0)),int(h.get('responseSize',0))))
-              data.sort(); l=sorted(v[1] for v in data)
-              if not data: print('PAIR_METRICS empty',label); return
-              print('PAIR_METRICS',label,len(data),dict(collections.Counter(v[2] for v in data)),'latency',l[0],l[len(l)//2],l[int(len(l)*.95)],l[-1],'over6.5',sum(d>6.5 for d in l),'over9',sum(d>9 for d in l))
-              for event in events:
-                  base=stamp(event)
-                  cut=[(round(t-base,2),d,c,req,res) for t,d,c,req,res in data if -34<t-base<18]
-                  print('PAIR_EDGE',event,cut)
-          try:
-              metrics('before','2026-12-20T14:46:00Z','2026-12-20T15:29:00Z',['2026-12-20T14:59:43Z','2026-12-20T15:08:55Z','2026-12-20T15:18:15Z','2026-12-20T15:27:38Z'])
-              metrics('after','2026-12-21T20:27:00Z','2026-12-21T20:41:00Z',['2026-12-21T20:35:04Z'])
-              d=json.load(open('windows.txt'))
-              query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
-                     'AND resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" '
-                     'AND timestamp>="2026-12-08T16:45:00Z" AND httpRequest.latency>="5.5s"')
-              r=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=10000',
-                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,timestamp)'],
-                   capture_output=True,text=True,timeout=100)
-              if r.returncode: print('PAIR_SLOW unavailable');exit()
-              rows=json.loads(r.stdout)
-              data=[(stamp(a['timestamp']),float(a['httpRequest']['latency'].removesuffix('s')),int(a['httpRequest'].get('status',0)),int(a['httpRequest'].get('requestSize',0))) for a in rows]
-              print('PAIR_SLOW',len(data),'limited',len(data)>=10000,'errors',sum(c!=200 for _,_,c,_ in data))
-              for threshold in [6.2,6.5,9.0,15.0]:
-                  f=[t for t,v,c,b in data if v>=threshold]
-                  live=[t for t,v,c,b in data if v>=threshold and 638<=b<=648]
-                  def covered(x,start,end,times):
-                      return any(start<=x-t<end for t in times)
-                  print('PAIR_MATCH',threshold,'all',len(f),'windows',len(d),'prior25',sum(covered(x,0,25,f) for x in d),
-                     'lag90',sum(covered(x,90,115,f) for x in d),'priorLive',sum(covered(x,5.9,25,live) for x in d),
-                     'nLive',len(live),'followed',sum(covered(t,-25,-5.9,d) for t in live))
-              r=subprocess.run(['gcloud','run','services','describe','waclireconnectbridge','--project=demac-corporation','--region=us-central1',
-                     '--format=json(spec.template.spec.containerConcurrency,spec.template.spec.containers[0].resources.limits)'],capture_output=True,text=True,timeout=20)
-              if not r.returncode:
-                  spec=json.loads(r.stdout)['spec']['template']['spec']
-                  limits=spec['containers'][0]['resources']['limits']
-                  import re
-                  print('PAIR_LIMITS',int(spec['containerConcurrency']),*[str(limits[k]) if re.fullmatch('[0-9.mKMGi]+',str(limits[k])) else '?' for k in ['cpu','memory']])
-              else: print('PAIR_LIMITS unavailable')
-              def iso(t): return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-              # Only numeric request timings. Compare the last live POST to the first offline POST.
-              q=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") AND '
-                 'resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" AND ('
-                  +' OR '.join('(timestamp>="'+iso(x-40)+'" AND timestamp<"'+iso(x+5)+'")' for x in d)+')')
-              r=subprocess.run(['gcloud','logging','read',q,'--project=demac-corporation','--limit=4000',
-                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,timestamp)'],
-                   capture_output=True,text=True,timeout=105)
-              if r.returncode: print('PAIR_WINDOWS unavailable');exit()
-              data=sorted((stamp(a['timestamp']),float(a['httpRequest']['latency'].removesuffix('s')),int(a['httpRequest'].get('status',0)),int(a['httpRequest'].get('requestSize',0))) for a in json.loads(r.stdout))
-              print('PAIR_WINDOWS',len(data),collections.Counter(b for _,_,_,b in data).most_common(14))
-              groups=collections.Counter()
-              examples={}
-              for x in d:
-                  history=[(t,v,c,b) for t,v,c,b in data if x-38<t<=x+.1]
-                  # Match general size range, never actual payload.
-                  pairs=[(t,v,c,b,t2-t,b2) for (t,v,c,b),(t2,v2,c2,b2) in zip(history,history[1:]) if 630<=b<=660 and b2<610]
-                  if not pairs: g='unmatched'
-                  else:
-                      t,v,c,b,dt,b2=pairs[-1]
-                      if c!=200: g='http'
-                      elif 6.55<=dt<=7.25: g='timer_slow' if v>=6.1 else 'timer_fast'
-                      elif dt<6.55: g='quick'
-                      elif dt>10.8: g='gap'
-                      else: g='other'
-                  groups[g]+=1
-                  if g not in examples:
-                      examples[g]=[(round(t-x,2),round(v,2),c,b) for t,v,c,b in history[-5:]]
-              print('PAIR_CAUSES',dict(groups))
-              for k,v in examples.items(): print('PAIR_EXAMPLE',k,v)
-          except Exception: raise SystemExit('PAIR_METRICS unavailable')
           PY
   service:
     if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
@@ -296,6 +210,8 @@ jobs:
                 clockSync=read('timedatectl','show','--property=NTPSynchronized','--value')=='yes',
                 lowSpace=shutil.disk_usage('/').free<512*1024*1024)))
               verifiedBuild=hashlib.sha256(open('/opt/demac-whatsapp-bridge/server-v2.mjs','rb').read()).hexdigest()=='57e89a1f97c108f6568e852d234aca9046e14c3bc3545139458760f9b0bede58'
+              stats={k:d.get(k) for k in 'controlTimeouts controlErrors softRecoveries providerDrops proofTimeouts expiredPermits forcedStops ambiguous slowPolls lastControlMs maxControlMs sending'.split()}
+              print('PAIR_TIMING',json.dumps(dict(outboundReady=health.get('outboundReady'),**stats)))
               print('PAIR_DIAG',json.dumps(dict(build=verifiedBuild,worker=d.get('worker'),issue=d.get('issue'),storage=d.get('storage'),
                   verified=d.get('verified') is True,attempting=d.get('attempting') is True)))
           except Exception: print('PAIR_HEALTH_UNAVAILABLE'); raise SystemExit(1)
@@ -309,11 +225,11 @@ jobs:
               if type(v)==str: return datetime.datetime.fromisoformat(v).isoformat(timespec='seconds')
               if type(v)==list: return [scrub(t) for t in v[:10]]
               raise ValueError()
-          allowed='restarts clockSync lowSpace build worker issue storage verified attempting serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
+          allowed='controlTimeouts controlErrors softRecoveries providerDrops proofTimeouts expiredPermits forcedStops ambiguous slowPolls lastControlMs maxControlMs sending outboundReady restarts clockSync lowSpace build worker issue storage verified attempting serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
           try:
               for row in open(sys.argv[1]):
                   name,_,body=row.partition(' ')
-                  if name not in ['PAIR_DIAG','PAIR_HEALTH','PAIR_HOST']: continue
+                  if name not in ['PAIR_DIAG','PAIR_HEALTH','PAIR_HOST','PAIR_TIMING']: continue
                   report=json.loads(body)
                   print(name,json.dumps({key:scrub(report[key]) for key in allowed if key in report} if type(report)==dict else scrub(report)))
           except Exception: raise SystemExit('Invalid health report')
