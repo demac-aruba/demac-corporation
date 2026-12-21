@@ -166,7 +166,9 @@ function createReconnectControl({ db, now = Date.now, serverTimestamp, expectedA
     const eventId = randomUUID();
     return db.runTransaction(async tx => {
       const at = now();
-      const [snap, pulse] = await Promise.all([tx.get(gateRef), tx.get(heartbeatRef)]);
+      // A single BatchGet starts the transaction and returns both snapshots.
+      // Separate get() calls serialize while the SDK waits for the transaction ID.
+      const [snap, pulse] = await tx.getAll(gateRef, heartbeatRef);
       const gate = snap.data() || {}, heartbeat = pulse.data() || {};
       const response = state => ({
         ok: true, attemptId: activeAttempt(state, at) ? state.attemptId : null,
