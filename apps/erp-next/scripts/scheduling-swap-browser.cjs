@@ -24,6 +24,8 @@ for (const status of ['confirmed', 'temporary_hold']) {
 }
 const stubs = {
   ...base,
+  // The board also supports a document handoff. This offline exchange must never load a document.
+  'commercial-workspace': `export async function commercialRequest(){throw Error('Unexpected offline document read');}`,
   'isolated-preview': `export function firebaseTransportUrl(){return 'demo:office';}`,
   'firestore-rest': `export function listFirestoreCollection(){throw Error('Offline');}`,
   'shared-projects': `export const PROJECTS_CHANGED_EVENT='projects-changed';
