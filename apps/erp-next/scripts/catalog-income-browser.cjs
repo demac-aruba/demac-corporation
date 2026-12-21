@@ -12,6 +12,8 @@ const { createOfficeBookingAuthorityFacade } = require('../../../functions/offic
 const app = path.resolve(__dirname, '..');
 
 async function run() {
+  // Only this process uses the local transaction store and mock identity.
+  process.env.DEMAC_COMMERCIAL_ENABLED = 'true';
   const roles = { finance:'finance', admin:'super_admin', office:'office_operator' };
   const root = 'commercialWorkspaces/DEMAC/';
   const db = new TransactionalFirestore({
@@ -50,7 +52,8 @@ async function run() {
   const browser = await chromium.launch({ executablePath:process.env.BOOKING_MODAL_CHROMIUM });
   const origin = 'https://catalog.invalid';
   const errors = [], requests = [];
-  let drop = true, failBatch = false;
+  let drop = true, failBatch = false, failPolicy = false, holdPolicy, releasePolicy;
+  const pricePanel = page => page.getByRole('region', { name:'Price breakdown' });
   async function open(uid, width) {
     const context = await browser.newContext({ serviceWorkers:'block', viewport:{ width, height:900 } });
     await context.addInitScript(state => Object.assign(window, state), { uid, role:roles[uid] });
@@ -74,6 +77,10 @@ async function run() {
       }
       assert.equal(url.pathname,'/commercialWorkspace');
       requests.push(body);
+      if (body.action === 'get_allocation_policy') {
+        if (failPolicy) return route.abort();
+        if (holdPolicy && body.data.catalogItemId === 'product') await holdPolicy;
+      }
       if (failBatch && body.data?.catalogItemIds?.length === 3) return route.abort();
       try {
         const data = await workspace.execute(uid,body);
@@ -96,6 +103,7 @@ async function run() {
   try {
     const operator = await open('office',1440);
     assert.equal(await item(operator).count(),0);
+    assert.equal(await pricePanel(operator).count(),0);
     assert.equal(await button(operator,'Check income accounts').count(),0);
     await button(operator,'Edit').click();
     assert.equal(await operator.getByLabel('Price (AWG)',{exact:false}).isDisabled(),true);
@@ -165,8 +173,99 @@ async function run() {
     assert.equal(newProduct.name,'New equipment');
     assert.equal(newProduct.basePrice,950);
     assert.equal(db.read(root+'itemAccounts/'+latest.data.catalogItemId).accountId,'residential-split');
+    const summary = pricePanel(admin);
+    await summary.getByText('No allocation rule saved for this item.').waitFor();
+    await button(admin,'+ Service').click();
+    const dialog = admin.getByRole('dialog', { name:'Catalog editor' });
+    await dialog.getByLabel('Name',{exact:true}).fill('Premium Deep Cleaning Service');
+    await dialog.getByLabel('SKU',{exact:true}).fill('12-24kPDC');
+    await dialog.getByLabel('Description',{exact:true}).fill('Indoor and outdoor units cleaned and tested.');
+    await dialog.getByLabel('Price (AWG)',{exact:false}).fill('195');
+    const rate = name => dialog.getByLabel(name,{exact:true});
+    await rate('Profit reserve (%)').fill('25');
+    await rate('Marketing (%)').fill('10');
+    await dialog.getByText('Available for operations · 58%').waitFor();
+    await dialog.getByText('Afl 113.10',{exact:true}).waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /landed|replacement|cost source|equipment and products/i);
+    await button(dialog,'Save canonical item').click();
+    const check = async (panel, fund, percent, amount) => {
+      const row = panel.locator('dl [data-fund="' + fund + '"]');
+      await row.getByText(percent,{exact:true}).waitFor();
+      await row.getByText('Afl ' + amount,{exact:true}).waitFor();
+    };
+    await check(summary,'operations','58%','113.10');
+    await check(summary,'profit','25%','48.75');
+    await check(summary,'tax','7%','13.65');
+    await check(summary,'marketing','10%','19.50');
+    assert.equal(await summary.getByText('Replacement cost').count(),0);
+    await admin.getByText('Indoor and outdoor units cleaned and tested.',{exact:true}).waitFor();
+    const serviceId = requests.filter(r=>r.action==='get_allocation_policy').at(-1).data.catalogItemId;
+    const policyPath = root+'allocationPolicies/item-'+serviceId;
+    const saved = db.read(policyPath);
+    assert.equal(saved.unitEquipmentCostCents + saved.unitMaterialsCostCents + saved.unitConsumablesCostCents,0);
+    assert.equal(saved.version,1);
+    assert.match(saved.reason,/25.00%/);
+    assert.equal(db.read('services/'+serviceId).profitBps,undefined);
+    assert.equal(db.read('services/'+serviceId).allocationPolicy,undefined);
+
+    await button(admin,'Edit').click();
+    await rate('Marketing (%)').fill('12');
+    await button(dialog,'Save canonical item').click();
+    await check(summary,'operations','56%','109.20');
+    assert.equal(db.read(policyPath).version,2);
+    await button(admin,'Edit').click();
+    await rate('Marketing (%)').fill('10');
+    await button(dialog,'Save canonical item').click();
+    await check(summary,'operations','58%','113.10');
+    assert.equal(db.read(policyPath).version,3);
+
+    await filter(admin,'Split equipment');
+    await button(admin,'Edit').click();
+    await dialog.getByLabel('Set up this item’s rule').check();
+    await rate('Profit reserve (%)').fill('10');
+    await rate('Marketing (%)').fill('5');
+    await rate('Equipment and products (Afl)').fill('349.50');
+    await rate('Cost source or reason for change').fill('Synthetic supplier record');
+    await button(dialog,'Save canonical item').click();
+    await check(summary,'replacement','50%','349.50');
+    await check(summary,'operations','28%','195.72');
+    await button(admin,'+ Product').click();
+    await rate('Equipment and products (Afl)').fill('99');
+    await rate('Cost source or reason for change').fill('Private note for a product');
+    const type = dialog.getByRole('combobox',{name:/^Type/});
+    await type.selectOption('Servicio');
+    assert.doesNotMatch(await dialog.innerText(), /landed|cost source|service costs/i);
+    await type.selectOption('Producto');
+    assert.equal(await rate('Equipment and products (Afl)').inputValue(),'0');
+    assert.equal(await rate('Cost source or reason for change').inputValue(),'');
+    await button(dialog,'Cancel').click();
+
+    // No cross-item flash or stale late response after changing selection.
+    await filter(admin,'Premium Deep');
+    await check(summary,'operations','58%','113.10');
+    holdPolicy = new Promise(resolve=>{ releasePolicy=resolve; });
+    const heldRead = admin.waitForRequest(request=>request.url().endsWith('/commercialWorkspace') &&
+      request.postDataJSON()?.action==='get_allocation_policy' && request.postDataJSON()?.data?.catalogItemId==='product');
+    await filter(admin,'Split equipment');
+    await heldRead;
+    await summary.getByText('Loading allocation…').waitFor();
+    assert.equal(await summary.getByText('Afl 113.10').count(),0);
+    await filter(admin,'Premium Deep');
+    await check(summary,'operations','58%','113.10');
+    releasePolicy();
+    holdPolicy=null;
+    failPolicy=true;
+    await filter(admin,'Split equipment');
+    await summary.getByRole('alert').waitFor();
+    failPolicy=false;
+    await button(summary,'Retry').click();
+    await check(summary,'replacement','50%','349.50');
+    await button(finance,'Refresh').click();
+    await filter(finance,'Premium Deep');
+    await check(pricePanel(finance),'operations','58%','113.10');
+    assert.equal(await finance.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
     assert.deepEqual(errors,[]);
-    console.log('PASS catalog pricing protections, new product, preset and item assignments, roles, version conflict, exact retry and paged read-only checks.');
+    console.log('PASS service creation and revision, saved breakdown, product replacement, private allocations, retry, catalog pricing protections, new product, preset and item assignments, roles, version conflict, exact retry and paged read-only checks.');
   } finally { await browser.close(); }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -16,7 +16,7 @@ export type CatalogPolicyWrite = CatalogPolicyValues & { operationsBps: number |
 export type RuleDraft = {
   profit: string; marketing: string; operations: string;
   equipment: string; materials: string; consumables: string;
-  operationsMode: 'target' | 'residual'; reason: string; confirmedZeroCost: boolean;
+  operationsMode: 'target' | 'residual'; reason: string; confirmedZeroCost: boolean; removeServiceCosts?: boolean;
 };
 export function scaledText(value: number) {
   return (value / 100).toFixed(2);
@@ -79,9 +79,25 @@ export function catalogPricePreview(rule: CatalogPolicyValues, finalPrice: strin
 export function buildPolicyWrite(draft: RuleDraft, previous: CatalogPolicy | null, physicalProduct = false): CatalogPolicyWrite | undefined {
   const value = policyValues(draft);
   if (previous && (Object.keys(value) as (keyof typeof value)[]).every(key => value[key] === (previous[key] ?? null))) return;
-  if (physicalProduct && !value.unitEquipmentCostCents && !value.unitMaterialsCostCents && !value.unitConsumablesCostCents && !draft.confirmedZeroCost)
+  const noCosts = !value.unitEquipmentCostCents && !value.unitMaterialsCostCents && !value.unitConsumablesCostCents;
+  if (physicalProduct && noCosts && !draft.confirmedZeroCost)
     throw Error('Enter the product replacement cost or confirm that it is zero.');
-  const reason = draft.reason.trim();
+  let reason = draft.reason.trim();
+  if (!physicalProduct) {
+    const hadCosts = previous && (previous.unitEquipmentCostCents || previous.unitMaterialsCostCents || previous.unitConsumablesCostCents);
+    if (value.unitConsumablesCostCents) throw Error('Remove general supplies before updating this service rule.');
+    if (!noCosts && (value.unitEquipmentCostCents !== previous?.unitEquipmentCostCents ||
+        value.unitMaterialsCostCents !== previous?.unitMaterialsCostCents))
+      throw Error('Review the existing service costs before saving.');
+    if (noCosts && hadCosts && !draft.removeServiceCosts) throw Error('Confirm removal of the previous service costs.');
+    // Keep a factual audit entry even when the service has no supplier cost to document.
+    if (noCosts && !reason) {
+      const operations = value.operationsBps == null ? 'remaining balance' : scaledText(value.operationsBps) + '% target';
+      reason = 'Service allocation. Profit reserve ' + scaledText(value.profitBps) + '%, marketing ' +
+        scaledText(value.marketingBps) + '%, operations ' + operations + '.' +
+        (hadCosts ? ' Removed previous service costs.' : '');
+    }
+  }
   if (!reason || reason.length > 500) throw Error('Enter the cost source or reason for the change (up to 500 characters).');
   return { ...value, expectedVersion: previous?.version ?? 0, reason };
 }

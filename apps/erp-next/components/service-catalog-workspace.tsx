@@ -9,6 +9,8 @@ import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft }
 import { isMeterUnit, isPieceUnit } from '../../../functions/inventoryUnits.js';
 import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
 import { CatalogIncomeAccount, CatalogIncomeCheck, PresetIncomeAccounts, useIncomeChart } from './catalog-income-account';
+import { requiresCompanyPrice } from '@/lib/catalog-price-mode';
+import { CatalogPriceBreakdown } from './catalog-price-breakdown';
 import { CatalogAllocationFields } from './catalog-allocation-fields';
 import { loadFirebasePrincipal } from '@/lib/firebase/principal';
 import {
@@ -57,6 +59,7 @@ function durationLabel(item: CatalogItem) {
 }
 
 function pricingLabel(item: CatalogItem) {
+  if (requiresCompanyPrice(item)) return 'By BTU';
   if (item.pricingDefinition?.mode === 'quote') return 'Estimate required';
   if (item.pricingDefinition?.mode === 'tiered_btu') return 'By BTU';
   return typeof item.basePrice === 'number' ? money(item.basePrice) : 'Estimate required';
@@ -152,6 +155,8 @@ export function ServiceCatalogWorkspace() {
     commercialWorkspaceEnabled && !loading && !error && principal && ['finance', 'super_admin'].includes(principal.role)
       ? principal.userId : undefined,
   );
+  const allocationReader = commercialWorkspaceEnabled && !loading && !error && !pendingCommand && principal &&
+    ['super_admin', 'finance', 'auditor'].includes(principal.role) ? principal.userId : undefined;
   const canPrice = principal?.role === 'super_admin';
   const editable = principal && canCreateCatalogItem(principal.role);
   const canonicalServices = items.filter((item) => catalogMigrationState(item) === 'canonical').length;
@@ -209,6 +214,12 @@ export function ServiceCatalogWorkspace() {
   };
 
   const updateItemType = (itemType: CatalogItemType) => {
+    if (editingId || itemType === draft.itemType) return;
+    // Keep the proposed rates but never transfer costs, approvals or source notes between types.
+    setPolicyEditor(current => current ? { ...current, draft: {
+      ...draftFromPolicy(), profit: current.draft.profit, marketing: current.draft.marketing,
+      operations: current.draft.operations, operationsMode: current.draft.operationsMode,
+    } } : null);
     setDraft((current) => ({
       ...current,
       itemType,
@@ -389,7 +400,7 @@ export function ServiceCatalogWorkspace() {
           <div className={styles.list}>
             {!loading && filtered.length === 0 ? <div className={styles.empty}>No catalog items match this view.</div> : null}
             {filtered.map((item) => (
-              <button key={item.id} className={`${styles.row} ${selected?.id === item.id ? styles.rowActive : ''}`} type="button" onClick={() => setSelectedId(item.id)}>
+              <button key={item.id} className={`${styles.row} ${selected?.id === item.id ? styles.rowActive : ''}`} type="button" aria-pressed={selected?.id === item.id} onClick={() => setSelectedId(item.id)}>
                 <div>
                   <div className={styles.rowTitle}><strong>{item.name}</strong>{item.active === false ? <span className={`${styles.pill} ${styles.inactive}`}>Inactive</span> : null}</div>
                   <div className={styles.rowMeta}>{catalogLabels[catalogItemType(item)]} · {categoryLabel(item.category)}{item.sku ? ` · ${item.sku}` : ''}</div>
@@ -404,23 +415,30 @@ export function ServiceCatalogWorkspace() {
           {selected ? (
             <div className={styles.detail}>
               <div className={styles.detailTop}>
-                <div><div className={styles.eyebrow}>{catalogLabels[catalogItemType(selected)]}</div><h2>{selected.name}</h2><p>{categoryLabel(selected.category)}{selected.sku ? ` · SKU ${selected.sku}` : ''}</p></div>
+                <div className={styles.identity}>
+                  <div className={styles.eyebrow}>{catalogLabels[catalogItemType(selected)]}{selected.sku && ' · SKU ' + selected.sku}</div>
+                  <h2>{selected.name}</h2>
+                </div>
                 <div className={styles.detailActions}>
                   {editable ? <button className={styles.button} type="button" onClick={() => openEdit(selected)}>Edit</button> : null}
                   {editable ? <button className={`${styles.button} ${selected.active === false ? '' : styles.danger}`} type="button" disabled={saving} onClick={() => void toggleActive(selected)}>{selected.active === false ? 'Activate' : 'Deactivate'}</button> : null}
                 </div>
               </div>
 
-              <div className={styles.facts}>
-                <div className={styles.fact}><span>Price</span><strong>{pricingLabel(selected)}</strong></div>
-                <div className={styles.fact}><span>Duration</span><strong>{catalogItemType(selected) === 'Servicio' ? durationLabel(selected) : 'Not applicable'}</strong></div>
-                <div className={styles.fact}><span>Definition</span><strong>{catalogMigrationState(selected) === 'canonical' ? 'Canonical v1' : catalogMigrationState(selected) === 'legacy_service' ? 'Legacy / review required' : 'Commercial product'}</strong></div>
+              <div className={styles.priceLine}>
+                <strong>{pricingLabel(selected)}</strong>
+                {catalogItemType(selected) === 'Servicio' && <span>{durationLabel(selected)}</span>}
+                {catalogItemType(selected) === 'Producto' && selected.inventoryUnit && <span>{selected.inventoryUnit}</span>}
+                {categoryLabel(selected.category) !== catalogLabels[catalogItemType(selected)] && <span>{categoryLabel(selected.category)}</span>}
+                <span>{catalogMigrationState(selected) === 'canonical' ? 'Canonical v1' : catalogMigrationState(selected) === 'legacy_service' ? 'Legacy / review required' : 'Commercial product'}</span>
               </div>
+              {selected.description && <p className={styles.summaryDescription}>{selected.description}</p>}
+              {allocationReader && <CatalogPriceBreakdown key={JSON.stringify([allocationReader, selected.id, selected.catalogToken])}
+                uid={allocationReader} item={selected} />}
 
               {chart && (selected.active === false
                 ? <p className={styles.notice}>Activate this item to assign an income account.</p>
                 : <CatalogIncomeAccount chart={chart} kind="catalogItemId" id={selected.id} />)}
-              {selected.description ? <section className={styles.section}><h3>Description</h3><p>{selected.description}</p></section> : null}
 
               {catalogItemType(selected) === 'Servicio' && selected.serviceDefinition ? (
                 <section className={styles.section}>
@@ -508,7 +526,7 @@ export function ServiceCatalogWorkspace() {
               </section>
 
               {canApprove && policyEditor && policyEditor.owner === principal?.userId && policyEditor.id === (editingId ?? draftId) && <section className={styles.formSection}>
-                <header><strong>Item allocation and pricing</strong><span>Set marketing, profit and operations allocations for this product or service. Record the expense or usage for internal supplies separately.</span></header>
+                <header><strong>Item allocation and pricing</strong><span>{draft.itemType === 'Servicio' ? 'Set your reserves. The remaining balance goes to operations.' : 'Set the replacement cost and reserves for this product.'}</span></header>
                 {policyEditor.status === 'loading' ? <p role="status">Loading the item rule…</p>
                   : policyEditor.status === 'error' ? <div className={styles.notice} role="alert">{policyEditor.error} Saving the item alone preserves the current allocation.
                     <button className={styles.button} onClick={() => preparePolicy(policyEditor.id, true)}>Try again</button></div>
@@ -518,7 +536,8 @@ export function ServiceCatalogWorkspace() {
                       {policyEditor.original ? 'Edit this item’s rule' : 'Set up this item’s rule'}</label>
                     {policyEditor.enabled && <CatalogAllocationFields draft={policyEditor.draft}
                       change={next => setPolicyEditor({ ...policyEditor, draft: next })} price={draft.basePrice}
-                      physicalProduct={draft.itemType === 'Producto'} priceMode={draft.pricingDefinition.mode} setPrice={basePrice => setDraft(current => ({ ...current, basePrice }))} />}
+                      physicalProduct={draft.itemType === 'Producto'}
+                      priceMode={editingBase && requiresCompanyPrice(editingBase) ? 'tiered_btu' : draft.pricingDefinition.mode} setPrice={basePrice => setDraft(current => ({ ...current, basePrice }))} />}
                   </>}
               </section>}
 
