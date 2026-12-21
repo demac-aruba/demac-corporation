@@ -55,7 +55,7 @@ jobs:
               rows=call(':runQuery',{'structuredQuery':{
                 'from':[{'collectionId':'whatsappReconnectAudit'}],
                 'select':{'fields':[{'fieldPath':'at'},{'fieldPath':'event'}]},
-                'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':4}})
+                'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':10}})
               for r in rows:
                   if 'document' not in r: continue
                   f=r['document']['fields']
@@ -69,6 +69,25 @@ jobs:
               cutoff=ts(gate,'effectiveFrom')
               match=bool(string(gate,'attemptId')) and string(gate,'attemptId')==string(gate,'generation')
               print('PAIR_CUTOFF',cutoff.isoformat(timespec='seconds') if cutoff else 'none','generation_matches',match)
+              open_query={'from':[{'collectionId':'whatsappOutboundQueue'}],
+                'select':{'fields':[{'fieldPath':k} for k in 'provider createdAt sourceOccurredAtMs'.split()]},
+                'where':{'fieldFilter':{'field':{'fieldPath':'status'},'op':'IN',
+                  'value':{'arrayValue':{'values':[{'stringValue':'queued'},{'stringValue':'processing'}]}}}},
+                'limit':1001}
+              pending=call(':runQuery',{'structuredQuery':open_query})
+              queue_open=set()
+              for entry in pending:
+                  if 'document' not in entry: continue
+                  doc=entry['document']
+                  f=doc.get('fields',{})
+                  if string(f,'provider')!='wacli': continue
+                  created=timestamp(doc.get('createTime'))
+                  declared=ts(f,'createdAt')
+                  source=num(f,'sourceOccurredAtMs')
+                  if not cutoff or not created or not declared: queue_open.add('incomplete')
+                  elif created<cutoff or declared<cutoff or (source and source<cutoff.timestamp()*1000): queue_open.add('old')
+                  else: queue_open.add('current')
+              print('PAIR_OPEN','limited' if len(pending)>1000 else 'complete',','.join(sorted(queue_open)) or 'none')
               for field in ('createdAt','completedAt','cancelledAt'):
                   rows=call(':runQuery',{'structuredQuery':{
                     'from':[{'collectionId':'whatsappOutboundQueue'}],
