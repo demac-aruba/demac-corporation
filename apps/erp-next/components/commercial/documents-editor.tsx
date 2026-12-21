@@ -4,14 +4,15 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { commercialRequest } from '@/lib/commercial-workspace';
 import type { LiveCrmClient } from '@/lib/live-crm';
 import type { CatalogItem } from '@/lib/service-catalog';
+import { hasCatalogCapacity, needsCapacity } from '../../lib/catalog-price-mode';
 import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 import {
-  arubaDate, discountTotal, documentLabel, billingName, invoiceDueDate, money, parseAfl, saleQuantity,
+  arubaDate, discountTotal, documentLabel, billingName, invoiceDueDate, money, saleQuantity,
   saleUnit, saleRate, type DocumentType, type CommercialDocument, type QuotedSale,
 } from './documents-types';
 import { useDocumentDirectories } from './document-directories';
 import { blankRow, discardDraft, paymentTerms, readDraft, saveDraft, type FormData, type Row, type Term } from './document-drafts';
-import { catalogRateCents, priceLine } from './document-prices';
+import { catalogRateCents, discountValue, priceLine, quotedDiscounts } from './document-prices';
 import { DraftPreview, Icon, Totals, numberText, type DisplayLine } from './document-presentation';
 import { DocumentProperty } from './document-property';
 import { DocumentSearch } from './document-search';
@@ -95,6 +96,8 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       name: confirmed?.label || selectedRows[i]?.name || '', description: confirmed?.description ?? r.description,
       quantity: confirmed ? saleQuantity(confirmed) : [r.quantity, saleUnit(selectedRows[i]?.inventoryUnit)].filter(Boolean).join(' '),
       unitCents: confirmed?.unitCents ?? estimates[i].unitCents, totalCents: confirmed?.totalCents ?? estimates[i].totalCents,
+      discountCents: confirmed ? confirmed.discountCents ?? 0 : estimates[i].discountCents,
+      percent: r.discountMode === 'percent' ? r.discount : undefined,
     };
   });
 
@@ -152,25 +155,36 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       if (propertyId && !property) throw Error('Choose an active property for this customer.');
       const data = {
         customerId, propertyId, date, dueDate, terms,
-        lines: rows.map(({ catalogItemId, quantity, btu, description, discount }, index) => {
-          if (!selectedRows[index]) throw Error('Choose a product or service on line ' + (index + 1) + '.');
-          const cents = discount === '' ? 0 : parseAfl(discount);
-          if (cents === null) throw Error('Check the discount on line ' + (index + 1) + '. Use up to two decimal places.');
+        lines: rows.map((row, index) => {
+          const { catalogItemId, quantity, btu, description } = row;
+          const selected = selectedRows[index];
+          if (!selected) throw Error('Choose a product or service on line ' + (index + 1) + '.');
+          if (discountValue(row) === null) throw Error('Check the discount on line ' + (index + 1) +
+            '. Use up to two decimal places.' + (row.discountMode === 'percent' ? ' Enter 0 to 100%.' : ''));
+          const cents = quote ? quote.lines[index].discountCents : estimates[index].discountCents;
+          // Keep a previous estimate's manually recorded capacity only on its original line.
+          const original = initial?.lines.find(line => line.id === row.key);
+          const retainBtu = original?.catalogItemId === catalogItemId && original.btu === Number(btu) &&
+            !hasCatalogCapacity(selected);
           return { catalogItemId, quantity: Number(quantity), ...(cents ? { discountCents: cents } : {}),
-            ...(btu ? { btu: Number(btu) } : {}), description };
+            ...(btu && (needsCapacity(selected) || retainBtu) ? { btu: Number(btu) } : {}), description };
         }),
       };
-      if (!quote) {
-        const result = await commercialRequest<{ quote: QuotedSale }>('quote_document', data, undefined, uid);
-        if (result.quote.lines.length !== data.lines.length || result.quote.lines.some(
-          (line, i) => (line.discountCents ?? 0) !== (data.lines[i].discountCents ?? 0),
-        )) throw Error('Some discounts are unconfirmed. Review the amounts before issuing the document.');
-        setQuote(result.quote);
-      } else {
-        await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
-          ...data, quoteToken: quote.quoteToken,
-          ...(initial ? { estimateId: initial.id, expectedVersion: initial.version } : {}),
-        });
+      // Use one review for known rates. If a server-only or updated rate changes
+      // a percentage, re-quote the corrected cents once before offering Issue.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reviewed = quote ?? (await commercialRequest<{ quote: QuotedSale }>('quote_document', data, undefined, uid)).quote;
+        const amounts = quotedDiscounts(rows, data.lines, reviewed);
+        if (amounts.every((amount, i) => amount === (data.lines[i].discountCents ?? 0))) {
+          if (!quote) return setQuote(reviewed);
+          await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
+            ...data, quoteToken: quote.quoteToken,
+            ...(initial ? { estimateId: initial.id, expectedVersion: initial.version } : {}),
+          });
+          return;
+        }
+        if (quote || attempt) throw Error('Prices changed. Review the updated discounts before issuing.');
+        data.lines = data.lines.map((line, i) => ({ ...line, discountCents: amounts[i] }));
       }
     } catch (e) {
       setQuote(null);
@@ -276,6 +290,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
             </div>
             {rows.map((row, i) => {
               const selected = selectedRows[i], line = lines[i];
+              const percent = row.discountMode === 'percent';
               const whole = selected?.itemType === 'Producto' && (isPieceUnit(selected.inventoryUnit) ||
                 (selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable'));
               const metered = selected?.itemType === 'Producto' && !whole && isMeterUnit(selected.inventoryUnit);
@@ -289,12 +304,12 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
                     inline autoFocus={focusRow === row.key} loading={loading.catalog}
                     disabled={busy || (!!row.catalogItemId && !selected && loading.catalog)}
                     onSelect={item => updateRow(i, {
-                      catalogItemId: item?.id || '', discount: '', btu: '', description: item?.description || '',
+                      catalogItemId: item?.id || '', discount: '', discountMode: 'amount', btu: '', description: item?.description || '',
                     })} />
                   {row.catalogItemId && !selected && !loading.catalog && <small role="alert">Select an active item.</small>}
-                  {(selected?.pricingDefinition?.mode === 'tiered_btu' || selected?.serviceDefinition) && <label className={s.btu}>
-                    Capacity (BTU)<input type="number" min="1" step="1" value={row.btu}
-                      required={selected.pricingDefinition?.mode === 'tiered_btu'} onChange={e => updateRow(i, { btu: e.target.value })} />
+                  {selected && needsCapacity(selected) && <label className={s.btu}>
+                    Capacity (BTU)<input type="number" min="1" max="10000000" step="1" value={row.btu}
+                      required onChange={e => updateRow(i, { btu: e.target.value })} />
                   </label>}
                   {metered && <small>Price per meter. One line per roll.</small>}
                 </div>
@@ -310,9 +325,17 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
                 </div>
                 <div className={s.value} data-label="Rate (Afl)">{numberText(line.unitCents)}</div>
                 {canDiscount && <div className={s.discount} data-label="Discount">
-                  <input aria-label="Line discount (Afl)" type="number" inputMode="decimal" min="0" step="0.01"
+                  <input aria-label={percent ? 'Line discount (%)' : 'Line discount (Afl)'} type="number"
+                    inputMode="decimal" min="0" max={percent ? 100 : undefined} step="0.01"
                     placeholder="0.00" disabled={!row.catalogItemId} value={row.discount}
                     onChange={e => updateRow(i, { discount: e.target.value })} />
+                  <div className={s.discountMode} role="group" aria-label={'Discount type for line ' + (i + 1)}>
+                    <button type="button" aria-pressed={!percent} disabled={!row.catalogItemId}
+                      onClick={() => percent && updateRow(i, { discountMode: 'amount' })}>Afl</button>
+                    <button type="button" aria-pressed={percent} disabled={!row.catalogItemId}
+                      onClick={() => !percent && updateRow(i, { discountMode: 'percent' })}>%</button>
+                  </div>
+                  {percent && !!line.discountCents && <small>−{money(line.discountCents)}</small>}
                 </div>}
                 <div className={s.amount} data-label="Amount (Afl)">{numberText(line.totalCents)}</div>
                 <div className={s.remove}>
@@ -339,6 +362,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
             {quote.lines.map((l, i) => <p key={l.id || i}>
               {l.label} · {saleQuantity(l)} × {saleRate(l)}
               {!!l.discountCents && ' − ' + money(l.discountCents) + ' discount'}
+              {!!l.discountCents && lines[i].percent && ' (' + lines[i].percent + '%)'}
               {' = ' + money(l.totalCents)}
             </p>)}
             {!!discount && <span>Subtotal {money(quote.totalCents + discount)} · Discounts −{money(discount)}</span>}

@@ -25,7 +25,12 @@ const customers = [
 const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueba' }];
 const catalog = [
   { id: 'maintenance', name: '12K BTU Split Unit Standard Service', active: true, itemType: 'Servicio',
+    serviceDefinition: { version: 1, bookingCode: '12k_standard_service_first_floor', duration: { minutes: 60 } },
     description: 'Standard cleaning and inspection', basePrice: 125 },
+  { id: 'matrix', name: '12K Matrix Service', active: true, itemType: 'Servicio', basePrice: 999,
+    serviceDefinition: { version: 1, bookingCode: '12k_standard', duration: { minutes: 60 } } },
+  { id: 'tiered', name: 'Variable capacity service', active: true, itemType: 'Servicio',
+    pricingDefinition: { version: 1, mode: 'tiered_btu', currency: 'AWG', tiers: [{ minBtu: 9000, maxBtu: 18000, amount: 135 }] } },
   { id: 'service', name: 'Instalación de prueba', active: true, itemType: 'Servicio', basePrice: 250 },
   { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
   { id: 'wire', name: 'Cable de señal', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'm', basePrice: 10 },
@@ -38,8 +43,10 @@ const db = new TransactionalFirestore({
   ),
   ...Object.fromEntries(Object.entries({
     split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
+    matrix:'labor-split', tiered:'labor-split',
   }).map(([catalogItemId,accountId]) => ['commercialWorkspaces/DEMAC/itemAccounts/' + catalogItemId, {catalogItemId,accountId,version:1}])),
   'users/demo-office': { role: 'admin', active: true },
+  'businessSettings/company-service-pricing-rules': { version: 1, standardServiceSplit: [{ btu: 12000, price: 125 }] },
   'vans/VAN-1': { name: 'Van de prueba', active: true },
   'commercialProductStock/wire': {
     productId: 'wire', inventoryUse: 'material', active: true, verifiedAt: day + 'T12:00:00Z',
@@ -487,6 +494,7 @@ async function run() {
     };
     db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-split', policy);
     const discount = page.getByLabel('Line discount (Afl)', { exact: true });
+    const percent = page.getByLabel('Line discount (%)', { exact: true });
     const fillDiscount = async (value) => {
       await chooseClient();
       await chooseItem(1, 'split');
@@ -580,6 +588,8 @@ async function run() {
     await button('New Invoice').click();
     await page.getByLabel('Item 1', { exact: true }).waitFor();
     assert.equal(await discount.count(), 0);
+    assert.equal(await percent.count(), 0);
+    assert.equal(await button('%').count(), 0);
     db.write('users/demo-office', { role: 'admin', active: true });
     await page.reload();
     await button('New Invoice').click();
@@ -699,6 +709,8 @@ async function run() {
     await matches.click();
     const desc = page.getByLabel('Customer-facing description');
     await chooseItem(1, 'maintenance');
+    const capacity = page.getByLabel('Capacity (BTU)', { exact: true });
+    assert.equal(await capacity.count(), 0, 'A fixed-price service can have a service definition without requiring BTU');
     assert.equal(await desc.inputValue(),'Standard cleaning and inspection');
     await desc.fill('Previous item description');
     await chooseItem(1, 'split');
@@ -827,9 +839,118 @@ async function run() {
     await page.getByText(/Deposit refund · /).first().waitFor();
     assert.equal(db.read('commercialWorkspaces/DEMAC/documents/' + newEstimate.id).balanceCents,10000);
     assert.equal(await button('Edit Payment').count(),0);
+
+    // Switching units keeps the typed number. Only the percentage scales with quantity.
+    for (const catalogItemId of ['maintenance', 'matrix']) {
+      db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-' + catalogItemId,
+        { ...policy, catalogItemId, unitEquipmentCostCents: 0 });
+    }
+    await page.goto(origin + '/invoices/');
+    await button('New Invoice').click();
+    await chooseClient();
+    await combo('Property').selectOption('site');
+    await chooseItem(1, 'maintenance');
+    assert.equal(await button('Afl').getAttribute('aria-pressed'), 'true');
+    await discount.fill('10');
+    await checkPreview('Invoice', 'Afl 115.00');
+    await button('Review invoice').click();
+    await page.getByText('Total Afl 115.00', { exact: true }).waitFor();
+    await button('%').click();
+    assert.equal(await button('Issue Invoice').count(), 0, 'Changing discount units invalidates the previous quote');
+    assert.equal(await button('%').getAttribute('aria-pressed'), 'true');
+    assert.equal(await percent.inputValue(), '10');
+    await checkPreview('Invoice', 'Afl 112.50');
+    await percent.fill('100.01');
+    assert.equal(await percent.evaluate(el => el.validity.rangeOverflow), true);
+    await percent.fill('10');
+    const quantity = page.getByLabel('Quantity', { exact: true });
+    await quantity.fill('2');
+    await checkPreview('Invoice', 'Afl 225.00');
+    await button('Afl').click();
+    assert.equal(await discount.inputValue(), '10');
+    await checkPreview('Invoice', 'Afl 240.00');
+    await button('%').click();
+    await button('Save draft').click();
+    await page.getByText('Draft saved in this tab.').waitFor();
+    await button('Close').click();
+    await button('New Invoice').click();
+    await button('Resume draft').click();
+    assert.equal(await percent.inputValue(), '10');
+    assert.equal(await quantity.inputValue(), '2');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await quantity.fill('1');
+    await button('Review invoice').click();
+    await page.getByText('Total Afl 112.50', { exact: true }).waitFor();
+    await button('Issue Invoice').click();
+    await page.getByText('Balance Afl 112.50', { exact: true }).waitFor();
+    const readCurrentDocument = async () => {
+      const number = await page.locator('section h2').first().innerText();
+      return db.read('commercialWorkspaces/DEMAC/documents/' + number);
+    };
+    const discounted = await readCurrentDocument();
+    assert.equal(discounted.lines[0].discountCents, 1250);
+    assert.equal(discounted.totalCents, 11250);
+
+    // A tier needs a capacity. A capacity-specific company code supplies it, and
+    // the percentage must use the server's Afl 125 rate, never the stale Afl 999.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(origin + '/estimates/');
+    await button('New Estimate').click();
+    await chooseClient();
+    await chooseItem(1, 'tiered');
+    await capacity.fill('18000');
+    await button('Review estimate').click();
+    await page.getByText('Total Afl 135.00', { exact: true }).waitFor();
+    await chooseItem(1, 'matrix');
+    assert.equal(await capacity.count(), 0);
+    await button('%').click();
+    await percent.fill('10');
+    await button('Review estimate').click();
+    await page.getByText('Total Afl 112.50', { exact: true }).waitFor();
+    await button('Issue Estimate').click();
+    await button('Edit Estimate').waitFor();
+    const matrixEstimate = await readCurrentDocument();
+    assert.equal(matrixEstimate.lines[0].btu, 12000);
+    assert.equal(matrixEstimate.lines[0].unitCents, 12500);
+    assert.equal(matrixEstimate.lines[0].discountCents, 1250);
+    assert.equal(matrixEstimate.totalCents, 11250);
+    await button('Edit Estimate').click();
+    assert.equal(await discount.inputValue(), '12.50', 'A revision starts from the issued monetary discount');
+    await button('%').click();
+    await percent.fill('5');
+    await button('Review estimate').click();
+    await page.getByText('Total Afl 118.75', { exact: true }).waitFor();
+    await button('Save Revision').click();
+    await button('Record Approval').waitFor();
+    const revised = await readCurrentDocument();
+    assert.equal(revised.id, matrixEstimate.id);
+    assert.equal(revised.lines[0].discountCents, 625);
+    assert.equal(revised.totalCents, 11875);
+
+    // A previously entered capacity on a fixed-rate service remains part of the
+    // original line when the operator revises only its discount.
+    const legacyData = { customerId: 'demo-client', date: day,
+      lines: [{ catalogItemId: 'maintenance', quantity: 1, btu: 12000 }] };
+    const { quote: legacyQuote } = await api.execute('demo-office', { action: 'quote_document', data: legacyData });
+    const { document: legacyEstimate } = await api.execute('demo-office', {
+      action: 'create_estimate', requestId: 'legacy-capacity-qa', data: { ...legacyData, quoteToken: legacyQuote.quoteToken },
+    });
+    assert.equal(legacyEstimate.lines[0].btu, 12000);
+    await page.goto(origin + '/estimates/?id=' + legacyEstimate.id);
+    await button('Edit Estimate').click();
+    await discount.fill('10');
+    assert.equal(await capacity.count(), 0);
+    await button('Review estimate').click();
+    await button('Save Revision').click();
+    await button('Record Approval').waitFor();
+    const updatedLegacy = await readCurrentDocument();
+    assert.equal(updatedLegacy.id, legacyEstimate.id);
+    assert.equal(updatedLegacy.lines[0].btu, 12000);
+    assert.equal(updatedLegacy.lines[0].discountCents, 1000);
+    assert.equal(updatedLegacy.totalCents, 11500);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',
+      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, Afl and percentage discounts and permissions, capacity and matrix pricing, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));
