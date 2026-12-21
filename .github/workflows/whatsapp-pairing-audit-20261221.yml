@@ -87,6 +87,8 @@ jobs:
                   print('PAIR_DAY',day,len(ds),'period',describe([(b-a).total_seconds() for a,b in zip(ds,ds[1:])]))
               print('PAIR_SPACING',describe(intervals),'within_530_580',sum(530<=v<=580 for v in intervals))
               print('PAIR_DOWNTIME',describe(gaps),'over60',sum(v>60 for v in gaps),'short_total',round(sum(t for t in gaps if t<=60),1),'unresolved',last is not None)
+              print('PAIR_LONG',[round(z,1) for z in gaps if z>60])
+              with open('windows.txt','w') as w: json.dump([d.timestamp() for d in downs],w)
               print('PAIR_RECENT',[(t.strftime('%dT%H%M%S')) for t in downs[-17:]])
               def timestamp(v):
                   return datetime.datetime.fromisoformat(v.replace('Z','+00:00')) if v else None
@@ -129,7 +131,10 @@ jobs:
                       created=timestamp(doc.get('createTime'))
                       declared=ts(f,'createdAt')
                       source=num(f,'sourceOccurredAtMs')
-                      previous=bool(cutoff and ((created and created<cutoff) or (declared and declared<cutoff) or (source and source<cutoff.timestamp()*1000)))
+                      if string(f,'status')=='sent' and ts(f,'completedAt'):
+                          applicable=max((at for at,e in events if e in ['reconnected','connection_verified'] and at<=ts(f,'completedAt')),default=None)
+                      else: applicable=cutoff
+                      previous=bool(applicable and ((created and created<applicable) or (declared and declared<applicable) or (source and source<applicable.timestamp()*1000)))
                       status=string(f,'status')
                       if status=='cancelled' and string(f,'cancellationReason')=='before-whatsapp-reconnection': flags.add('excluded')
                       if status in ['queued','processing']:
@@ -138,7 +143,7 @@ jobs:
                       if status=='sent':
                           flags.add('accepted')
                           if previous: flags.add('old_sent')
-                          if not previous and cutoff and ts(f,'completedAt') and ts(f,'completedAt')>=cutoff and f.get('lastAcknowledgedSent',{}).get('booleanValue') is True:
+                          if not previous and applicable and ts(f,'completedAt') and ts(f,'completedAt')>=applicable and f.get('lastAcknowledgedSent',{}).get('booleanValue') is True:
                               flags.add('new_ack')
                               if string(f,'notificationType')=='appointment-confirmation' and source and declared: flags.add('confirmation_ack')
                   print('PAIR_QUEUE',field,'limited' if len(rows)>=1001 else 'complete',','.join(sorted(flags)) or 'none')
@@ -167,7 +172,7 @@ jobs:
                   data.append((stamp(a['timestamp']),round(d,3),c,int(h.get('requestSize',0)),int(h.get('responseSize',0))))
               data.sort(); l=sorted(v[1] for v in data)
               if not data: print('PAIR_METRICS empty',label); return
-              print('PAIR_METRICS',label,len(data),dict(collections.Counter(v[2] for v in data)),'latency',l[0],l[len(l)//2],l[int(len(l)*.95)],l[-1],'over6',sum(d>6 for d in l))
+              print('PAIR_METRICS',label,len(data),dict(collections.Counter(v[2] for v in data)),'latency',l[0],l[len(l)//2],l[int(len(l)*.95)],l[-1],'over6.5',sum(d>6.5 for d in l),'over9',sum(d>9 for d in l))
               for event in events:
                   base=stamp(event)
                   cut=[(round(t-base,2),d,c,req,res) for t,d,c,req,res in data if -34<t-base<18]
@@ -175,6 +180,33 @@ jobs:
           try:
               metrics('before','2026-12-20T14:46:00Z','2026-12-20T15:29:00Z',['2026-12-20T14:59:43Z','2026-12-20T15:08:55Z','2026-12-20T15:18:15Z','2026-12-20T15:27:38Z'])
               metrics('after','2026-12-21T20:27:00Z','2026-12-21T20:41:00Z',['2026-12-21T20:35:04Z'])
+              d=json.load(open('windows.txt'))
+              query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
+                     'AND resource.labels.service_name="waclireconnectbridge" AND httpRequest.requestMethod="POST" '
+                     'AND timestamp>="2026-12-08T16:45:00Z" AND httpRequest.latency>="5.5s"')
+              r=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=10000',
+                   '--format=json(httpRequest.status,httpRequest.latency,httpRequest.requestSize,timestamp)'],
+                   capture_output=True,text=True,timeout=100)
+              if r.returncode: print('PAIR_SLOW unavailable');exit()
+              rows=json.loads(r.stdout)
+              data=[(stamp(a['timestamp']),float(a['httpRequest']['latency'].removesuffix('s')),int(a['httpRequest'].get('status',0)),int(a['httpRequest'].get('requestSize',0))) for a in rows]
+              print('PAIR_SLOW',len(data),'limited',len(data)>=10000,'errors',sum(c!=200 for _,_,c,_ in data))
+              for threshold in [6.2,6.5,9.0,15.0]:
+                  f=[t for t,v,c,b in data if v>=threshold]
+                  live=[t for t,v,c,b in data if v>=threshold and 638<=b<=648]
+                  def covered(x,start,end,times):
+                      return any(start<=x-t<end for t in times)
+                  print('PAIR_MATCH',threshold,'all',len(f),'windows',len(d),'prior25',sum(covered(x,0,25,f) for x in d),
+                     'lag90',sum(covered(x,90,115,f) for x in d),'priorLive',sum(covered(x,5.9,25,live) for x in d),
+                     'nLive',len(live),'followed',sum(covered(t,-25,-5.9,d) for t in live))
+              r=subprocess.run(['gcloud','run','services','describe','waclireconnectbridge','--project=demac-corporation','--region=us-central1',
+                     '--format=json(spec.template.spec.containerConcurrency,spec.template.spec.containers[0].resources.limits)'],capture_output=True,text=True,timeout=20)
+              if not r.returncode:
+                  spec=json.loads(r.stdout)['spec']['template']['spec']
+                  limits=spec['containers'][0]['resources']['limits']
+                  import re
+                  print('PAIR_LIMITS',int(spec['containerConcurrency']),*[str(limits[k]) if re.fullmatch('[0-9.mKMGi]+',str(limits[k])) else '?' for k in ['cpu','memory']])
+              else: print('PAIR_LIMITS unavailable')
           except Exception: raise SystemExit('PAIR_METRICS unavailable')
           PY
   service:
