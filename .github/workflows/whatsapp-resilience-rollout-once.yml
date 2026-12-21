@@ -1,0 +1,316 @@
+name: Supervised WhatsApp resilience rollout (one release)
+on:
+  push:
+    branches: [fix/whatsapp-resilience-rollout-20261221]
+    paths: [.github/workflows/whatsapp-resilience-rollout-once.yml]
+permissions:
+  contents: read
+concurrency:
+  group: digitalocean-remote-ops
+  cancel-in-progress: false
+jobs:
+  bridge:
+    if: >-
+      github.repository == 'demac-aruba/demac-corporation' &&
+      github.ref == 'refs/heads/fix/whatsapp-resilience-rollout-20261221' &&
+      github.run_attempt == 1 && github.event.before == '1f5e75d79194180a4172630708d37bdabb82a637' &&
+      !github.event.forced && !github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify the sole new workflow, tested source and pinned Node bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = '1f5e75d79194180a4172630708d37bdabb82a637'
+          test "$(git diff --name-status HEAD^ HEAD)" = $'A\t.github/workflows/whatsapp-resilience-rollout-once.yml'
+          test "$(date +%s)" -lt 1797888300
+          out="$RUNNER_TEMP/server-v2.mjs"
+          node --test ops/digitalocean/test/reconnect-*.test.mjs ops/digitalocean/test/{ack-resilience,connection-gate,session-resilience}.test.mjs >/dev/null 2>&1
+          python3 -I ops/digitalocean/test/session_check_test.py >/dev/null 2>&1
+          npx --yes esbuild@0.25.12 ops/digitalocean/deploy/server-v2.mjs --bundle --platform=node --target=node22 --format=esm --tsconfig-raw='{}' --outfile="$out" >/dev/null 2>&1
+          test "$(sha256sum "$out" | cut -d' ' -f1)" = '9e10a556e43e653e0c405aa6ddc7a07ee417ef610afd3c1e5501e6f696e3a581'
+          bash ops/digitalocean/run/task.sh --verify-artifact "$out" >/dev/null 2>&1
+          echo BRIDGE_BUILD_VERIFIED
+          cat > "$RUNNER_TEMP/resilient-host.py" <<'PY'
+          import base64, datetime, fcntl, hashlib, json, os, pathlib, select, stat, subprocess, sys, tempfile, time, urllib.request
+          old='57e89a1f97c108f6568e852d234aca9046e14c3bc3545139458760f9b0bede58'
+          new='9e10a556e43e653e0c405aa6ddc7a07ee417ef610afd3c1e5501e6f696e3a581'
+          client_hash='8f1c5fdee821fad9b9c030888a288370fd45356f9c31698a2f05f16ae511df70'
+          target=pathlib.Path('/opt/demac-whatsapp-bridge/server-v2.mjs')
+          client=target.parent/'wacli-0.27.0'/'wacli'
+          stage=pathlib.Path('/home/demac-deploy/stage/server-v2.mjs')
+          unit='demac-whatsapp-bridge-v8-test.service'
+          legacy='demac-wacli-sync-v8-test.service'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          http=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect)
+          def check(ok):
+              if not ok: raise ValueError()
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def trusted(path,limit):
+              s=path.lstat()
+              check(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode & 0o022 and 0<s.st_size<=limit)
+              return sha(path.read_bytes())
+          def cmd(*args):
+              return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=4)
+          def ctl(*args): return cmd('systemctl',*args).stdout.strip()
+          def pid(): return int(ctl('show',unit,'--property=MainPID','--value'))
+          def stamp(value): return datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()
+          def health():
+              with http.open('http://127.0.0.1:8787/health',timeout=3) as f: return json.load(f)
+          def idle(process):
+              check(cmd('pgrep','-P',str(process),'-f','--','--events auth | send ').returncode==1)
+              sync=cmd('pgrep','-P',str(process),'-f','--','--events sync --follow')
+              check(sync.returncode==0 and sync.stdout.strip().isdigit())
+              return int(sync.stdout.strip())
+          def sample(process,digest):
+              check(process>1 and pid()==process and ctl('is-active',unit)=='active' and ctl('is-active',legacy)=='inactive')
+              check(trusted(target,1024*1024)==digest)
+              h=health()
+              d=h['reconnectDiagnostics']
+              check(h['ok'] is True and h['connectorMode']=='outbound-only-v1' and h['bridgeAuth']=='bearer-v1')
+              check(h['operatorReconnect']=='ready' and d['worker']=='sync' and d['verified'] is True and d['attempting'] is False)
+              check(d['issue']=='none' and h['pendingOutboundAcks']==0 and h['lastOutboundError'] is None and h['lastSendError'] is None)
+              check(h['pendingWebhookEvents']==0 and h['lastForwardError'] is None)
+              poll=stamp(h['lastOutboundPollAt'])
+              check(stamp(h['startedAt'])<=poll and 0<=time.time()-poll<=12)
+              if digest==new:
+                  check(h['outboundReady'] is True and d['sending'] is False and d['lastLoss']=='none')
+                  check(all(d[k]==0 for k in ('forcedStops','softRecoveries','controlErrors','expiredPermits','providerDrops','ambiguous')))
+              return (h['startedAt'], idle(process), h['lastSendSuccessAt'], h['lastOutboundAckAt']),poll
+          def wait_for(token,seconds):
+              check(select.select([sys.stdin.buffer],[],[],seconds)[0] and sys.stdin.buffer.readline(32)==token)
+          def apply_once(payload,original,identity,deadline):
+              folder=pathlib.Path(tempfile.mkdtemp(dir=stage.parent,prefix='.connector-slot-'))
+              parked=folder/'prior.mjs'
+              tmp=folder/'new.mjs'
+              try:
+                  if os.path.lexists(stage):
+                      s=stage.lstat()
+                      check(stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid() and s.st_nlink==1)
+                      os.replace(stage,parked)
+                  with tmp.open('xb') as f:
+                      f.write(payload)
+                      f.flush()
+                      os.fsync(f.fileno())
+                  os.link(tmp,stage)
+                  check(sha(stage.read_bytes())==new)
+                  check(sample(original,old)[0]==identity)
+                  check(time.monotonic()<deadline and time.time()<1797888300)
+                  print('INSTALL_BEGIN',flush=True)
+                  # The existing helper alone owns its backup and service restart. Never invoke it twice.
+                  return subprocess.run(['sudo','-n','/usr/local/sbin/demac-deploy-bridge'],
+                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL).returncode
+              finally:
+                  if tmp.exists() and os.path.lexists(stage):
+                      check(not stage.is_symlink() and stage.samefile(tmp))
+                      stage.unlink()
+                  tmp.unlink(missing_ok=True)
+                  if parked.exists():
+                      check(not os.path.lexists(stage))
+                      os.replace(parked,stage)
+                  folder.rmdir()
+          def observe(original,since):
+              process=pid()
+              check(process>1 and process!=original and trusted(target,1024*1024)==new)
+              end=time.monotonic()+90
+              while time.monotonic()<end:
+                  h=health()
+                  check(pid()==process and stamp(h['startedAt'])>=since-1)
+                  d=h['reconnectDiagnostics']
+                  check(d['attempting'] is False and d['worker']!='pair' and d['sending'] is False and h['pendingOutboundAcks']==0)
+                  if h['operatorReconnect']=='ready' and h['outboundReady'] is True: break
+                  time.sleep(1)
+              else: raise ValueError()
+              identity,first=sample(process,new)
+              check(identity[2:]==(None,None))
+              # One local permit lasts 15s. Continuous readiness over 20s requires renewal.
+              polls={first}
+              for _ in range(20):
+                  time.sleep(1)
+                  current,poll=sample(process,new)
+                  check(current==identity)
+                  polls.add(poll)
+              check(len(polls)>=3 and max(polls)>first+10)
+              print('READY_RENEWED',flush=True)
+              wait_for(b'CHECK\n',65)
+              final,poll=sample(process,new)
+              check(final==identity and poll>max(polls))
+              print('FINAL_READY',flush=True)
+          def main():
+              os.umask(0o077)
+              check(os.geteuid()!=0 and old!=new and time.time()<1797888300)
+              payload=base64.b64decode(encoded,validate=True)
+              check(0<len(payload)<=1024*1024 and sha(payload)==new)
+              check(trusted(client,32*1024*1024)==client_hash)
+              lock=os.open(stage.parent,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
+              owner=os.fstat(lock)
+              check(owner.st_uid==os.geteuid() and not owner.st_mode & 0o022)
+              fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              original=pid()
+              identity,initial=sample(original,old)
+              time.sleep(5)
+              later,poll=sample(original,old)
+              check(identity==later and poll>initial)
+              deadline=time.monotonic()+12
+              print('IDLE',flush=True)
+              wait_for(b'RELEASE\n',12)
+              since=time.time()
+              check(apply_once(payload,original,identity,deadline)==0)
+              observe(original,since)
+          try: main()
+          except Exception: raise SystemExit(1)
+          PY
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Check dispatch and replace only the existing Node connector
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/connector.XXXXXXXX")
+          trap 'rm -f -- "$w/id" "$w/hosts" "$RUNNER_TEMP/resilient-host.py"; rmdir "$w"' EXIT
+          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
+          unset DO_SSH_KEY_B64
+          host=159.223.160.239
+          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/hosts"
+          else
+            # Same host discovery as the existing restricted DigitalOcean job.
+            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/hosts" 2>/dev/null
+          fi
+          test -s "$w/hosts"
+          python3 -I - "$w" <<'PY'
+          import base64, datetime, json, os, pathlib, re, subprocess, sys, time, urllib.parse, urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          http=urllib.request.build_opener(NoRedirect)
+          base='https://firestore.googleapis.com/v1/projects/demac-corporation/databases/(default)/documents'
+          def check(ok):
+              if not ok: raise ValueError()
+          def check_main():
+              main=subprocess.check_output(['gh','api','repos/demac-aruba/demac-corporation/git/ref/heads/main','--jq','.object.sha'],
+                  timeout=6,stderr=subprocess.DEVNULL,text=True).strip()
+              check(main=='1f5e75d79194180a4172630708d37bdabb82a637' and time.time()<1797888300)
+          def call(path,query=None):
+              req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},
+                  data=json.dumps({'structuredQuery':query}).encode() if query else None)
+              with http.open(req,timeout=5) as response: return json.load(response)
+          def read(name,fields):
+              mask=urllib.parse.urlencode({'mask.fieldPaths':fields.split()},doseq=True)
+              return call('/whatsappReconnectControl/'+name+'?'+mask)
+          def stamp(value): return datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()
+          def gate():
+              doc=read('dispatch','status paused qrExpiresAtMs expiresAtMs attemptId revision generation connectionId effectiveFrom')
+              fields=doc['fields']
+              check(fields['status']['stringValue']=='connected' and fields['paused']['booleanValue'] is False)
+              check(all(k not in fields or 'nullValue' in fields[k] for k in ('qrExpiresAtMs','attemptId','expiresAtMs')))
+              ids=tuple(fields[k]['stringValue'] for k in ('revision','generation','connectionId'))
+              check(all(re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',v) for v in ids))
+              cutoff=stamp(fields['effectiveFrom']['timestampValue'])
+              check(0<cutoff<=time.time()+1)
+              return doc['updateTime'],ids,cutoff
+          def pulse():
+              fields=read('bridge','lastSeenAtMs lastLiveAtMs')['fields']
+              def number(v): return int(v['integerValue'] if 'integerValue' in v else v['doubleValue'])/1000
+              values=tuple(number(fields[k]) for k in ('lastSeenAtMs','lastLiveAtMs'))
+              now=time.time()
+              check(all(-1<=now-v<=22 for v in values))
+              return values
+          def renewal():
+              baseline=pulse()
+              for _ in range(13):
+                  time.sleep(2)
+                  current=pulse()
+                  if all(x>y for x,y in zip(current,baseline)): return current
+              raise ValueError()
+          def audit():
+              rows=call(':runQuery',{'from':[{'collectionId':'whatsappReconnectAudit'}],
+                  'select':{'fields':[{'fieldPath':'event'},{'fieldPath':'at'}]},
+                  'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':2})
+              return [(r['document']['name'],r['document']['fields']['event']['stringValue'],
+                       stamp(r['document']['fields']['at']['timestampValue'])) for r in rows if 'document' in r]
+          def empty():
+              rows=call(':runQuery',{'from':[{'collectionId':'whatsappOutboundQueue'}],
+                  'select':{'fields':[{'fieldPath':'provider'}]},
+                  'where':{'fieldFilter':{'field':{'fieldPath':'status'},'op':'IN',
+                      'value':{'arrayValue':{'values':[{'stringValue':'queued'},{'stringValue':'processing'}]}}}},
+                  'limit':1001})
+              check(isinstance(rows,list) and 0<len(rows)<=1000 and -1<=time.time()-stamp(rows[-1]['readTime'])<=4)
+              for row in rows:
+                  check(not row.get('skippedResults') and 'error' not in row)
+                  if 'document' in row:
+                      provider=row['document']['fields']['provider']['stringValue'].strip().lower()
+                      check(provider and provider!='wacli')
+          def communicate(proc,message):
+              proc.stdin.write(message)
+              proc.stdin.flush()
+          def expect(proc,message): check(proc.stdout.readline(64)==message)
+          def run():
+              check_main()
+              baseline=gate()
+              history=audit()
+              check(history and history[0][1]=='connection_verified' and abs(history[0][2]-baseline[2])<1)
+              empty()
+              renewal()
+              check(gate()==baseline)
+              print('BRIDGE_DISPATCH_VERIFIED',flush=True)
+              w=pathlib.Path(sys.argv[1])
+              tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
+              script=b"encoded='"+base64.b64encode((tmp/'server-v2.mjs').read_bytes())+b"'\n"+(tmp/'resilient-host.py').read_bytes()
+              # No credentials or queue data cross this channel. Two fixed commands are accepted in order.
+              command="python3 -I -c 'import sys;exec(sys.stdin.buffer.read("+str(len(script))+"))'"
+              ssh=['ssh','-T','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','PasswordAuthentication=no',
+                  '-o','KbdInteractiveAuthentication=no','-i',str(w/'id'),'-o','BatchMode=yes','-o','IdentitiesOnly=yes',
+                  '-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2',
+                  '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(w/'hosts'),'demac-deploy@159.223.160.239',command]
+              with subprocess.Popen(ssh,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={'PATH':'/usr/bin:/bin'}) as proc:
+                  communicate(proc,script)
+                  expect(proc,b'IDLE\n')
+                  check_main()
+                  check(audit()==history)
+                  pulse()
+                  check(gate()==baseline)
+                  empty()
+                  started=time.time()
+                  check(started<1797888300)
+                  communicate(proc,b'RELEASE\n')
+                  expect(proc,b'INSTALL_BEGIN\n')
+                  print('BRIDGE_HELPER_STARTED',flush=True)
+                  expect(proc,b'READY_RENEWED\n')
+                  print('BRIDGE_LOCAL_RENEWED',flush=True)
+                  after=gate()
+                  check(after[0]!=baseline[0] and all(a!=b for a,b in zip(after[1],baseline[1])))
+                  check(after[2]>baseline[2] and started-1<=after[2]<=time.time()+1)
+                  events=audit()
+                  check(len(events)==2 and events[1]==history[0] and events[0][1]=='connection_verified' and abs(events[0][2]-after[2])<1)
+                  fresh=renewal()
+                  check(min(fresh)>after[2] and gate()==after and audit()==events)
+                  empty()
+                  communicate(proc,b'CHECK\n')
+                  expect(proc,b'FINAL_READY\n')
+                  check(proc.wait(timeout=10)==0)
+              print('BRIDGE_LIVE_CUTOFF_VERIFIED',flush=True)
+          try:
+              token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True,timeout=25,stderr=subprocess.DEVNULL).strip()
+              run()
+          except Exception: raise SystemExit('BRIDGE_STOP_REVIEW_REQUIRED')
+          PY
