@@ -98,17 +98,19 @@ export function ServiceCatalogWorkspace() {
   const policyVersion = useRef(0);
   const [policyEditor, setPolicyEditor] = useState<PolicyEditor | null>(null);
   const [pending, setPending] = useState<{ owner: string; command: CatalogPolicyCommand } | null>(null);
+  const [recoveryCheckedFor, setRecoveryCheckedFor] = useState('');
   const submitting = useRef(false);
   const canApprove = commercialWorkspaceEnabled && principal?.role === 'super_admin';
   const pendingCommand = canApprove && pending?.owner === principal?.userId ? pending?.command : null;
 
   useEffect(() => {
-    if (!canApprove || !principal) { setPending(null); return; }
+    if (!canApprove || !principal) { setPending(null); setRecoveryCheckedFor(''); return; }
     try {
       const raw = sessionStorage.getItem(recoveryKey(principal.userId));
       const command = raw ? JSON.parse(raw) as CatalogPolicyCommand : null;
       if (command && (!command.id || command.id !== command.patch?.id || !command.allocationPolicy)) throw Error();
       setPending(command ? { owner: principal.userId, command } : null);
+      setRecoveryCheckedFor(principal.userId);
     } catch {
       setError('Could not recover this operator’s last save. Check the catalog before adding items.');
     }
@@ -336,7 +338,7 @@ export function ServiceCatalogWorkspace() {
 
   return (
     <div className={styles.page}>
-      {editable && !loading && <CreateShortcut onCreate={kind => {
+      {editable && !loading && (!canApprove || recoveryCheckedFor === principal?.userId) && <CreateShortcut onCreate={kind => {
         if (editorOpen || saving || pendingCommand || error) return;
         if (kind === 'product') openNew('Producto');
         if (kind === 'service') openNew('Servicio');

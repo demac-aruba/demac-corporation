@@ -53,9 +53,15 @@ async function compile() {
   const script = compiled.outputFiles.find(file=>file.path.endsWith('.js')).text;
   const css = compiled.outputFiles.find(file=>file.path.endsWith('.css')).text;
   if (/<\/script/i.test(script) || /<\/style/i.test(css)) throw Error('Unexpected HTML tag');
+  const frame = path.join(app, 'public/practice-frame.html');
+  // Keep the isolation checks in every build, but never export a cached preview frame to production.
+  if (process.env.VERCEL_ENV === 'production') {
+    fs.rmSync(frame, { force: true });
+    return;
+  }
   const digest = createHash('sha256').update(script).digest('base64');
   const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; script-src 'sha256-"+digest+"'";
   const html = '<!doctype html><html lang="es" data-theme="light"><head><meta charset="UTF-8"><meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><title>DEMAC · Solo pruebas</title><style>'+css+'</style></head><body><div id="app">Accede a las pruebas comerciales desde el ERP.</div><script>'+script+'</script></body></html>';
-  fs.writeFileSync(path.join(app,'public/practice-frame.html'), html);
+  fs.writeFileSync(frame, html);
 }
 compile().catch(e=>{console.error(e);process.exitCode=1;});

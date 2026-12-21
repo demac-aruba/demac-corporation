@@ -63,6 +63,8 @@ import { ScheduleChangeNotice } from './schedule-change-notice';
 import { LiveAppointmentCreateDrawer, type LiveBookingTarget, type LiveCreatedBooking } from './live-appointment-create-drawer';
 import { LiveAppointmentDetailsDrawer } from './live-appointment-details-drawer';
 import { historyForSlots, type SlotHistoryItem } from '../../lib/scheduling-slot-history';
+import type { BookingDocument } from '../../lib/document-booking';
+import { useDocumentBooking } from './use-document-booking';
 import { useScheduleHistory } from './use-schedule-history';
 import { SlotHistoryNote, SlotHistoryDialog } from './slot-history';
 import laneStyles from './live-scheduling-lane-actions.module.css';
@@ -197,7 +199,7 @@ function bookingBadge(name?: string) {
 
 export function LiveSchedulingOverview() {
   const { principal } = useAuth();
-  const sessionKey = `${principal.userId}:${principal.active}:${[...principal.capabilities].sort().join(',')}`;
+  const sessionKey = `${principal.userId}:${principal.role}:${principal.active}:${[...principal.capabilities].sort().join(',')}`;
   if (!principal.active || !principal.capabilities.has('scheduling.view')) return <p>Scheduling access is unavailable.</p>;
   return <LiveSchedulingSession key={sessionKey} />;
 }
@@ -222,7 +224,8 @@ function LiveSchedulingSession() {
   const [capacityState, setCapacityState] = useState<LiveOperationalCapacityState | null>(null);
   const [capacityError, setCapacityError] = useState('');
   const [selectedAppointmentId, setSelectedAppointmentId] = useState('');
-  const [bookingTarget, setBookingTarget] = useState<LiveBookingTarget | null>(null);
+  const [bookingDrawer, setBookingDrawer] = useState<{ target: LiveBookingTarget; source?: BookingDocument } | null>(null);
+  const bookingTarget = bookingDrawer?.target ?? null;
   const [supportTarget, setSupportTarget] = useState<AdhocSupportTarget | null>(null);
   const [afterHoursTarget, setAfterHoursTarget] = useState<AfterHoursVanTarget | null>(null);
   const [moveArmedJobId, setMoveArmedJobId] = useState('');
@@ -248,6 +251,7 @@ function LiveSchedulingSession() {
     return closureReason ? { ...day, isOpen: false, shiftLabel: closureReason } : day;
   }), [baseWeek, capacityState]);
   const canManage = principal.active && principal.capabilities.has('scheduling.manage');
+  const { request: documentRequest, clear: clearDocument } = useDocumentBooking(principal.userId, principal.role, canManage);
   const canView = principal.active && principal.capabilities.has('scheduling.view');
   const canScheduleProjects = principal.active && principal.capabilities.has('projects.schedule');
   const canManageProjects = principal.active && principal.capabilities.has('projects.view') && principal.capabilities.has('projects.manage');
@@ -386,7 +390,7 @@ function LiveSchedulingSession() {
     setBlockError('');
     setCapacityState(null);
     setSelectedAppointmentId('');
-    setBookingTarget(null);
+    setBookingDrawer(null);
     setSupportTarget(null);
     setAfterHoursTarget(null);
     setPendingDragMove(null);
@@ -435,7 +439,7 @@ function LiveSchedulingSession() {
         return;
       }
       if (bookingTarget) {
-        setBookingTarget(null);
+        setBookingDrawer(null);
         return;
       }
       if (pendingDragMove) {
@@ -558,7 +562,7 @@ function LiveSchedulingSession() {
 
   const openJob = (jobId: string) => {
     const link = jobLinks.get(jobId);
-    if (link) setSelectedAppointmentId(link.appointmentId);
+    if (link) { clearDocument(); setSelectedAppointmentId(link.appointmentId); }
   };
 
   const scheduleOpenJob = (jobId: string) => {
@@ -585,7 +589,12 @@ function LiveSchedulingSession() {
     setSelectedAppointmentId('');
     setMoveNotice('');
     if (restDayOvertime && !window.confirm(`${van.name} tiene libre en este horario. Cualquier trabajo agendado en este bloque será considerado overtime.\n\n¿Deseas continuar?`)) return;
-    setBookingTarget({ dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end, restDayOvertime });
+    if (documentRequest && documentRequest.status !== 'ready') return;
+    setBookingDrawer({
+      target: { dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end, restDayOvertime },
+      source: documentRequest?.source,
+    });
+    clearDocument();
   };
 
   const openSupportAssignment = (vanId: string, start: string, end: string) => {
@@ -616,7 +625,8 @@ function LiveSchedulingSession() {
       setMoveNotice('This support slot is no longer available. Refresh the agenda.');
       return;
     }
-    setBookingTarget(current => current ?? { dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end });
+    clearDocument();
+    setBookingDrawer(current => current ?? { target: { dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end } });
     setSupportTarget({ dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end, durationOptions });
   };
 
@@ -632,11 +642,12 @@ function LiveSchedulingSession() {
     }
     setSelectedAppointmentId('');
     setMoveNotice('');
+    clearDocument();
     setAfterHoursTarget(afterHoursTargetForVan(activeDay.dateKey, van));
   };
 
   const handleCreatedBooking = (booking: LiveCreatedBooking) => {
-    setBookingTarget(null);
+    setBookingDrawer(null);
     setSelectedAppointmentId('');
     const customer = booking.customer.name || booking.customer.company || 'customer';
     const van = booking.option.assignments[0]?.vanName || booking.option.assignments[0]?.vanId || bookingTarget?.vanName || 'van';
@@ -663,7 +674,7 @@ function LiveSchedulingSession() {
   const handleCreatedSupport = async (result: OfficeAdhocSupportResult, appointment: BrowserAppointmentRecord) => {
     const target = supportTarget;
     setSupportTarget(null);
-    setBookingTarget(null);
+    setBookingDrawer(null);
     setSelectedAppointmentId('');
     setMoveNotice(result.supportWorkOrder.backdated === true && target
       ? `${target.vanName} support was recorded for ${target.dateKey} at ${formatTime(target.start)}. The original work remains unchanged. No customer or technician alerts were sent.`
@@ -917,6 +928,12 @@ function LiveSchedulingSession() {
         </div>
       </header>
 
+      {documentRequest && <div role="status" className={styles.notice}>
+        <span>{documentRequest.status === 'loading' ? 'Checking document…'
+          : documentRequest.status === 'unavailable' ? 'Could not verify this document. Reopen it to schedule, or cancel to book without it.'
+          : <><strong>{documentRequest.source.number}</strong> · Choose a date and van, then select BOOK. Check for an existing visit before you confirm.</>}</span>
+        <button type="button" onClick={clearDocument}>Cancel</button>
+      </div>}
       {error ? <div className={styles.notice}><span>Live sync error: {error}</span></div> : null}
       {capacityError ? <div className={styles.notice}><span>Canonical operating-capacity policy could not be loaded: {capacityError}. Appointment data remains visible, but scheduling changes are disabled until capacity refresh succeeds.</span></div> : null}
       {visibleMoveNotice ? <div role="status" className={styles.notice}><span>{visibleMoveNotice}</span>{moveArmedJobId && !moveBusy ? <button type="button" onClick={() => { setMoveArmedJobId(''); setMoveNotice('Move mode cancelled.'); }}>×</button> : null}</div> : null}
@@ -1054,7 +1071,7 @@ function LiveSchedulingSession() {
                     }}
                     moveArmedJobId={moveArmedJobId}
                     moveBusy={moveBusy}
-                    canCreate={canManage && capacityVerified}
+                    canCreate={canManage && capacityVerified && (!documentRequest || documentRequest.status === 'ready')}
                     canSupport={canManage && capacityVerified && canPlanCoworkerSupport(activeDay.dateKey)}
                     validDropTargets={validDropTargets}
                     swapCandidates={swapCandidates}
@@ -1122,8 +1139,8 @@ function LiveSchedulingSession() {
           offerChangeNotice(changes, [selectedAppointment.id]);
         }
       }} /> : null}
-      {bookingTarget ? <LiveAppointmentCreateDrawer availableSlotStarts={capacityVerified ? displaySlotsForVan(activeDay, bookingTarget.vanId, capacityState, activeJobs)
-        .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : []} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && capacityVerified && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingTarget(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
+      {bookingTarget ? <LiveAppointmentCreateDrawer documentSource={bookingDrawer?.source} availableSlotStarts={capacityVerified ? displaySlotsForVan(activeDay, bookingTarget.vanId, capacityState, activeJobs)
+        .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : []} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && capacityVerified && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingDrawer(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
       {canManage && blockTarget && <dialog className={laneStyles.blockDialog} aria-labelledby="internal-block-title" ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); if (!blockBusy) setBlockTarget(null); }}>
         <form onSubmit={async event => {
           event.preventDefault();

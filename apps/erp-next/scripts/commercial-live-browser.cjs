@@ -29,6 +29,8 @@ async function verifyRole(browser, role) {
   });
   const failures = [];
   const actions = [];
+  let interruptReport = false;
+  let dailyQueryCount = 0;
   await context.addInitScript(userId => {
     sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify({
       uid: userId, email: userId + '@example.invalid', idToken: 'synthetic-token',
@@ -64,6 +66,30 @@ async function verifyRole(browser, role) {
           /\/documents\/(clients|properties|services)$/.test(pathname)) {
         return await route.fulfill({ headers, json: { documents: [] } });
       }
+      if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'GET' &&
+          pathname.endsWith('/documents/vans')) {
+        assert.equal(role, 'owner');
+        return await route.fulfill({ headers, json: { documents: [] } });
+      }
+      if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'POST' &&
+          pathname.endsWith('/documents:runQuery')) {
+        assert.equal(role, 'owner');
+        const query = request.postDataJSON().structuredQuery;
+        assert.equal(query.from[0].collectionId, 'workOrders');
+        assert.equal(query.limit, 1001);
+        const [start, end] = query.where.compositeFilter.filters.map(f => f.fieldFilter.value.stringValue);
+        assert.equal(start, end);
+        assert.match(start, /^\d{4}-\d{2}-\d{2}$/);
+        dailyQueryCount++;
+        // One visit with two vans is still one confirmed appointment.
+        const rows = [['a', 'VAN-1', 'confirmed'], ['a', 'VAN-2', 'confirmed'],
+          ['b', 'VAN-3', 'Reserva temporal'], ['c', 'VAN-3', 'cancelled']].map(([appointmentId, vanId, status], i) =>
+          ({ document: { name: 'documents/workOrders/order-' + i, fields: {
+            appointmentId: { stringValue: appointmentId }, vanId: { stringValue: vanId },
+            date: { stringValue: start }, status: { stringValue: status },
+          } } }));
+        return await route.fulfill({ headers, json: rows });
+      }
       assert.equal(url.origin, functions);
       assert.equal(request.method(), 'POST');
       const body = request.postDataJSON();
@@ -77,6 +103,7 @@ async function verifyRole(browser, role) {
       assert.equal(pathname, '/commercialWorkspace');
       assert.ok(reads.has(body.action), 'Unexpected commercial action ' + body.action);
       const data = await api.execute(uid, body);
+      if (interruptReport && body.action === 'get_report' && body.data.cursor) data.asOf = 'invalid';
       actions.push(body.action === 'list_documents' ? body.action + ':' + body.data.type : body.action);
       return await route.fulfill({ headers, json: { ok: true, data } });
     } catch (error) {
@@ -123,6 +150,8 @@ async function verifyRole(browser, role) {
       await page.waitForURL(origin + '/dashboard/');
       await heading('Command Center').waitFor();
       assert.equal(await heading('Payments').count(), 0);
+      await button('Load financial summary').waitFor();
+      assert.equal(dailyQueryCount, 0);
       assert.equal(actions.length, prior, 'Restricted route requested commercial data');
     } else {
       await button('New Invoice').waitFor();
@@ -181,6 +210,39 @@ async function verifyRole(browser, role) {
       await page.getByText('No supplier bills recorded yet.').waitFor();
       await openMenu('/invoices/', 'Invoices');
       await button('New Invoice').waitFor();
+      await menuItem('Command Center').click();
+      await heading('Command Center').waitFor();
+      const metric = name => page.locator('dt').filter({ hasText: name }).locator('..').locator('dd');
+      await metric('Confirmed appointments').waitFor();
+      assert.equal(await metric('Confirmed appointments').innerText(), '1');
+      assert.equal(await metric('Vans with confirmed work').innerText(), '2');
+      assert.equal(await metric('Temporary holds').innerText(), '1');
+      assert.equal(await metric('Cancelled').innerText(), '1');
+      await metric('Net sales').waitFor();
+      assert.equal(await metric('Net sales').innerText(), 'Afl 0.00');
+      assert.doesNotMatch(await page.locator('body').innerText(), /76,500|Browser Test Data|58,240|Test Operations|ABC Hotel/i);
+      assert.ok(dailyQueryCount > 0);
+      interruptReport = true;
+      await button('Refresh live data').click();
+      await page.getByText(/Could not load complete data/).waitFor();
+      assert.equal(await metric('Net sales').count(), 0);
+      await metric('Confirmed appointments').waitFor();
+      interruptReport = false;
+      await menuItem('KPIs').click();
+      await heading('KPIs').waitFor();
+      await metric('Net payments').waitFor();
+      await metric('Active products').waitFor();
+      assert.equal(await metric('Operating income').innerText(), 'Afl 0.00');
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(id => sessionStorage.setItem('demac.erp.catalog-policy.pending.v1.' + id, JSON.stringify({
+        id: 'pending', patch: { id: 'pending', name: 'Unconfirmed' }, allocationPolicy: {},
+      })), uid);
+      await create('Product');
+      await button('Confirm pending save').waitFor();
+      await page.waitForURL(origin + '/catalog/');
+      assert.equal(await dialog.count(), 0, 'Never open an unrelated item while a previous save is pending');
       for (const read of ['list_documents:estimate', 'list_expenses', 'get_report', 'get_stock_replenishment'])
         assert.ok(actions.includes(read), 'Missing read ' + read);
     }

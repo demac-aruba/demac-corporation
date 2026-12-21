@@ -1,3 +1,5 @@
+import { commercialWorkspaceEnabled } from '@/lib/commercial-feature';
+import { LiveOverview } from '@/components/dashboard/live-overview';
 const kpis = [
   { label: 'Monthly Revenue Goal', value: 'Afl. 76,500', sub: 'of Afl. 100,000 target', delta: '+8% ahead of pace', tone: 'good', progress: 76 },
   { label: 'Expense Budget', value: 'Afl. 42,000', sub: 'of Afl. 50,000 budget', delta: '17% ahead of budget pace', tone: 'warn', progress: 84 },
@@ -21,6 +23,7 @@ const alerts = [
 ];
 
 export default function DashboardPage() {
+  if (commercialWorkspaceEnabled || process.env.VERCEL_ENV === 'production') return <LiveOverview />;
   return (
     <>
       <section className="page-head">

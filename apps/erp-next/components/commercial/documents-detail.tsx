@@ -291,7 +291,8 @@ export function DocumentDetail({
   onSubmit,
   reload,
   edit,
-}: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void }) {
+  schedule,
+}: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void; schedule?: () => void }) {
   const doc = result.document;
   const [reference, setReference] = useState(''),
     [invoiceDate, setInvoiceDate] = useState(arubaDate),
@@ -494,6 +495,11 @@ export function DocumentDetail({
         </p>
       )}
       <div className={styles.actions}>
+        {schedule && (
+          <button type="button" className="btn" disabled={locked || !!mode} onClick={schedule}>
+            Schedule Appointment
+          </button>
+        )}
         {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
           <>
             <button
