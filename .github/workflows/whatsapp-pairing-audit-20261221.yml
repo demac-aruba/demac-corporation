@@ -62,22 +62,41 @@ jobs:
                   event=safe_event(f.get('event',{}).get('stringValue'),'disconnected connected failed expired requested joined account_rejected reconnected connection_verified enrolled')
                   at=datetime.datetime.fromisoformat(f['at']['timestampValue'].replace('Z','+00:00'))
                   print('PAIR_EVENT',event,at.isoformat(timespec='seconds'))
+              for field in ('createdAt','completedAt'):
+                  rows=call(':runQuery',{'structuredQuery':{
+                    'from':[{'collectionId':'whatsappOutboundQueue'}],
+                    'select':{'fields':[{'fieldPath':'notificationType'},{'fieldPath':'status'}]},
+                    'where':{'fieldFilter':{'field':{'fieldPath':field},'op':'GREATER_THAN_OR_EQUAL',
+                     'value':{'timestampValue':'2026-12-20T15:27:38Z'}}},'limit':1001}})
+                  seen=set()
+                  for row in rows:
+                      f=row.get('document',{}).get('fields',{})
+                      kind=f.get('notificationType',{}).get('stringValue')
+                      category={'appointment-confirmation':'confirm','appointment-reminder':'remind'}.get(kind,'other')
+                      status=safe_event(f.get('status',{}).get('stringValue'),'queued processing failed sent cancelled')
+                      seen.add((category,status))
+                  print('PAIR_TRANSPORT',field,'limited' if len(rows)>=1001 else 'complete',
+                        'sent',any(s=='sent' for c,s in seen),
+                        'confirmation_sent',('confirm','sent') in seen,
+                        'confirmation_waiting',('confirm','queued') in seen,
+                        'reminder_waiting',('remind','queued') in seen)
           except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
           except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
           PY
-      - name: Count bridge and ERP status codes during the two attempts
+      - name: Count bridge and ERP status codes during the supervised attempt
         run: |
           python3 -I - <<'PY'
-          import subprocess,json,collections
+          import subprocess,json,collections,datetime
           query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
                  'AND (resource.labels.service_name="waclireconnectbridge" OR resource.labels.service_name="whatsappreconnectoperator") '
-                 'AND timestamp>="2026-12-21T19:34:40Z" AND timestamp<"2026-12-21T19:39:24Z" '
+                 'AND timestamp>="2026-12-21T20:12:23Z" AND timestamp<"2026-12-21T20:14:40Z" '
                  'AND httpRequest.requestMethod="POST"')
           try:
               res=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=700',
                   '--format=json(resource.labels.service_name,httpRequest.status,httpRequest.requestSize,timestamp)'],
                   text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45)
               if res.returncode: raise SystemExit('PAIR_HTTP unavailable')
+              times=[]
               counts=collections.Counter()
               sizes=collections.defaultdict(list)
               rows=json.loads(res.stdout)
@@ -86,100 +105,16 @@ jobs:
                   if name not in ['waclireconnectbridge','whatsappreconnectoperator']: continue
                   code=int(r['httpRequest']['status'])
                   if not 100<=code<=599: continue
-                  index='first' if r['timestamp'][:19]<'2026-12-21T19:37:11' else 'second'
+                  index='active' if r['timestamp'][:19]<'2026-12-21T20:14:26' else 'end'
                   k=(index,name,code)
+                  if name=='waclireconnectbridge' and index=='active': times.append(datetime.datetime.fromisoformat(r['timestamp'].replace('Z','+00:00')).timestamp())
                   counts[k]+=1
                   sizes[k].append(int(r['httpRequest'].get('requestSize',0)))
+              times.sort()
+              gaps=[b-a for a,b in zip(times,times[1:])]
+              print('PAIR_INTERVAL under_two',sum(t<2 for t in gaps),'two_to_four',sum(2<=t<4 for t in gaps),'four_or_more',sum(t>=4 for t in gaps))
               print('PAIR_HTTP sample',len(rows))
               for k in sorted(counts):
                   print('PAIR_HTTP',*k,counts[k],'size_range',min(sizes[k]),max(sizes[k]))
           except Exception: raise SystemExit('PAIR_HTTP metadata unavailable')
-          PY
-  service:
-    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    steps:
-      - name: Read service health and worker availability without restarting
-        env:
-          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
-          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
-          trap 'rm -f -- "$w/id" "$w/known_hosts" "$w/summary"; rmdir "$w"' EXIT
-          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
-          unset DO_SSH_KEY_B64
-          host=159.223.160.239
-          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
-            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
-          else
-            # Match the existing DEMAC Remote Ops bootstrap for a new hosted runner.
-            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/known_hosts" 2>/dev/null
-            test -s "$w/known_hosts"
-          fi
-          ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' > "$w/summary" 2>/dev/null <<'PY'
-          import subprocess as sp, urllib.request, time, datetime, json
-          class LocalOnly(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self,*args): return None
-          def read(*args):
-              return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=4).stdout.strip()
-          def instant(v):
-              try: return datetime.datetime.fromisoformat(v.replace('Z','+00:00')).isoformat(timespec='seconds')
-              except Exception: return None
-          try:
-              unit='demac-whatsapp-bridge-v8-test.service'
-              active=read('systemctl','is-active',unit)=='active'
-              pid=read('systemctl','show',unit,'--property=MainPID','--value')
-              http=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly)
-              with http.open('http://127.0.0.1:8787/health',timeout=5) as f: health=json.load(f)
-              mode=health.get('operatorReconnect')
-              print('PAIR_HEALTH',json.dumps(dict(serviceActive=active,healthy=health.get('ok') is True,
-                mode=mode if mode in ('ready','paused','disabled') else 'unknown',
-                started=instant(health.get('startedAt')),lastSend=instant(health.get('lastSendSuccessAt')),
-                lastPoll=instant(health.get('lastOutboundPollAt')),lastAck=instant(health.get('lastOutboundAckAt')),
-                lastInbound=instant(health.get('lastForwardSuccessAt')),pollError=bool(health.get('lastOutboundError')),
-                sendError=bool(health.get('lastSendError')),waitingAck=bool(health.get('pendingOutboundAcks')))))
-              import shutil,os
-              def marker(file):
-                  try: os.stat(file); return True
-                  except FileNotFoundError: return False
-                  except OSError: return None
-              print('PAIR_AGENT',json.dumps(dict(
-                erpClientPresent=marker('/opt/demac-whatsapp-bridge/wacli-0.27.0/wacli'),
-                revokedMarker=marker('/var/lib/demac-wacli-test/SESSION_REVOKED'),
-                sendSocketFile=marker('/var/lib/demac-wacli-test/.send.sock'),
-                lowSpace=shutil.disk_usage('/').free<256*1024*1024)))
-              counts=[]
-              liveModes=set()
-              if active and pid.isdigit() and int(pid)>1:
-                  for i in range(56):
-                      rows=read('ps','--ppid',pid,'-o','comm=,etimes=').splitlines()
-                      counts.append([int(row.split()[1]) for row in rows if row.split()[:1]==['wacli'] and row.split()[1].isdigit()])
-                      for label,query in [('sync','--events sync --follow'),('pair','--events auth --idle-exit'),('check','--read-only auth status')]:
-                          if read('pgrep','-P',pid,'-f','--',query): liveModes.add(label)
-                      if i<55: time.sleep(2)
-              print('PAIR_WORKERS',json.dumps({k:k in liveModes for k in ['sync','pair','check']}))
-              print('PAIR_CHILD_AGES_SECONDS',json.dumps([len(counts),sum(bool(group) for group in counts),max((max(group) for group in counts if group),default=0)]))
-          except Exception: print('PAIR_HEALTH_UNAVAILABLE'); raise SystemExit(1)
-          PY
-          python3 -I - "$w/summary" <<'PY'
-          import json,sys,datetime
-          def scrub(v):
-              if type(v) in [bool,type(None)]: return v
-              if type(v)==int: return min(max(0,v),99999999)
-              if type(v)==str and v in ('ready','paused','disabled','unknown'): return v
-              if type(v)==str: return datetime.datetime.fromisoformat(v).isoformat(timespec='seconds')
-              if type(v)==list: return [scrub(t) for t in v[:10]]
-              raise ValueError()
-          allowed='serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
-          try:
-              for row in open(sys.argv[1]):
-                  name,_,body=row.partition(' ')
-                  if name not in ['PAIR_AGENT','PAIR_HEALTH','PAIR_WORKERS','PAIR_CHILD_AGES_SECONDS']: continue
-                  report=json.loads(body)
-                  print(name,json.dumps({key:scrub(report[key]) for key in allowed if key in report} if type(report)==dict else scrub(report)))
-          except Exception: raise SystemExit('Invalid health report')
           PY
