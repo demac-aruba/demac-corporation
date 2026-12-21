@@ -1,0 +1,186 @@
+name: WhatsApp connector – one supervised recovery
+on:
+  push:
+    branches: [chore/whatsapp-connector-once-20261221]
+    paths: [.github/workflows/whatsapp-connector-once-20261221.yml]
+permissions:
+  contents: read
+concurrency:
+  group: digitalocean-remote-ops
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.run_attempt == 1 && github.event.before == 'd2e106c1d021609d96ec1ded9d6d4009c1cbe285' && github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/chore/whatsapp-connector-once-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Require the observed expired attempt and a paused, idle gate
+        run: |
+          python3 -I - <<'PY'
+          import json, subprocess, datetime, time, urllib.request, urllib.parse, urllib.error
+          base='https://firestore.googleapis.com/v1/projects/demac-corporation/databases/(default)/documents'
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          http=urllib.request.build_opener(LocalOnly)
+          def call(path,query=None):
+              token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True,timeout=30,stderr=subprocess.DEVNULL).strip()
+              request=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},data=json.dumps(query).encode() if query else None)
+              with http.open(request,timeout=12) as f: return json.load(f)
+          def read(name,fields):
+              mask=urllib.parse.urlencode({'mask.fieldPaths':fields.split()},doseq=True)
+              return call('/whatsappReconnectControl/'+name+'?'+mask)['fields']
+          def num(fields,key):
+              v=fields.get(key,{})
+              return int(v.get('integerValue',v.get('doubleValue',0)))
+          try:
+              d=read('dispatch','status paused expiresAtMs seq')
+              p=read('bridge','lastSeenAtMs lastLiveAtMs')
+              now=time.time()
+              if not (now<1797885900 and d['status']['stringValue']=='expired'
+                      and d['paused']['booleanValue'] is True and num(d,'seq')==0
+                      and num(d,'expiresAtMs')//1000==1797881951
+                      and 0<=now-num(p,'lastSeenAtMs')/1000<45
+                      and num(p,'lastLiveAtMs')//1000==1797780439):
+                  raise SystemExit('PAIR_STOP control state changed')
+              print('PAIR_GATE paused expired')
+          except Exception: raise SystemExit('PAIR_STOP unavailable')
+          PY
+      - name: Restart the original paused bridge once, with no install or change to its settings
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
+          trap 'rm -f -- "$w/id" "$w/known_hosts" "$w/summary"; rmdir "$w"' EXIT
+          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
+          unset DO_SSH_KEY_B64
+          host=159.223.160.239
+          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
+          else
+            # Match the existing DEMAC Remote Ops bootstrap for a new hosted runner.
+            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/known_hosts" 2>/dev/null
+            test -s "$w/known_hosts"
+          fi
+          result=0
+          ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' > "$w/summary" 2>/dev/null <<'PY' || result=$?
+          import subprocess as sp, urllib.request, time, datetime, json
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          def read(*args):
+              return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=4).stdout.strip()
+          unit='demac-whatsapp-bridge-v8-test.service'
+          http=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly)
+          def health():
+              with http.open('http://127.0.0.1:8787/health',timeout=3) as f: return json.load(f)
+          def eligible(h):
+              return (h.get('ok') is True and h.get('operatorReconnect')=='paused'
+                       and h.get('pendingOutboundAcks')==0
+                       and h.get('startedAt','')[:19]=='2026-12-13T10:34:40'
+                       and h.get('lastOutboundPollAt','')[:19]=='2026-12-20T15:27:32'
+                       and h.get('lastSendSuccessAt','')[:19]=='2026-12-20T12:00:20')
+          def pid():
+              return int(read('systemctl','show',unit,'--property=MainPID','--value'))
+          try:
+              start=pid()
+              if start<=1 or read('systemctl','is-active',unit)!='active' or not eligible(health()): raise ValueError()
+              if read('systemctl','is-active','demac-wacli-sync-v8-test.service')!='inactive': raise ValueError()
+              if time.time()>=1797885900 or pid()!=start or not eligible(health()): raise ValueError()
+              if sp.run(['pgrep','-P',str(start),'-f','--','--events auth | send '],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode!=1: raise ValueError()
+              print('PAIR_PRECHECK_OK',flush=True)
+              sp.run(['sudo','-n','/usr/local/sbin/demac-service-control','restart','bridge'],check=True,timeout=60,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+              print('PAIR_RESTART_RETURNED',flush=True)
+              for _ in range(24):
+                  time.sleep(1)
+                  try:
+                      h=health()
+                      if pid() not in (0,start) and read('systemctl','is-active',unit)=='active' and h.get('ok') is True and h.get('operatorReconnect') in ('paused','ready') and h.get('startedAt','')[:10]=='2026-12-21':
+                          print('PAIR_ACTIVE',h['operatorReconnect'])
+                          break
+                  except Exception: continue
+              else: raise ValueError()
+          except Exception: print('PAIR_STOP'); raise SystemExit(1)
+          PY
+          grep -Ex 'PAIR_(STOP|PRECHECK_OK|RESTART_RETURNED|ACTIVE (paused|ready))' "$w/summary" || true
+          test "$result" -eq 0
+          grep -Eq '^PAIR_ACTIVE (paused|ready)$' "$w/summary"
+  observe:
+    needs: recover
+    if: github.run_attempt == 1 && github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/chore/whatsapp-connector-once-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Observe worker modes and filtered health for the single ERP request
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
+          trap 'rm -f -- "$w/id" "$w/known_hosts" "$w/summary"; rmdir "$w"' EXIT
+          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
+          unset DO_SSH_KEY_B64
+          host=159.223.160.239
+          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
+          else
+            # Match the existing DEMAC Remote Ops bootstrap for a new hosted runner.
+            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/known_hosts" 2>/dev/null
+            test -s "$w/known_hosts"
+          fi
+          ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' > "$w/summary" 2>/dev/null <<'PY'
+          import subprocess as sp, urllib.request, time, datetime, json
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          def read(*args):
+              return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=4).stdout.strip()
+          import os
+          unit='demac-whatsapp-bridge-v8-test.service'
+          pid=read('systemctl','show',unit,'--property=MainPID','--value')
+          if not pid.isdigit() or int(pid)<2: raise SystemExit(1)
+          http=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly)
+          seen={k:set() for k in ['sync','pair','check','other']}
+          ages={}
+          marks=set()
+          start=time.monotonic()
+          def children():
+              try:
+                  with open('/proc/'+pid+'/task/'+pid+'/children') as f: return f.read().split()
+              except OSError:
+                  return read('pgrep','-P',pid,'-x','wacli').split()
+          def output():
+              with http.open('http://127.0.0.1:8787/health',timeout=3) as f: h=json.load(f)
+              print('PAIR_OBS',int(time.monotonic()-start),*(len(v) for v in seen.values()),int(max(ages.values(),default=0)),
+                    int(h.get('operatorReconnect')=='ready'),int(bool(h.get('lastOutboundPollAt'))),
+                    int(bool(h.get('lastSendSuccessAt'))),int(bool(h.get('lastOutboundAckAt'))),
+                    int(bool(h.get('lastSendError') or h.get('lastOutboundError'))),flush=True)
+          while time.monotonic()-start<175:
+              t=time.monotonic()-start
+              if int(t)//30 not in marks:
+                  marks.add(int(t)//30)
+                  output()
+              for child in children():
+                  if not child.isdigit(): continue
+                  if child not in ages:
+                      ages[child]=0
+                      for label,query in [('sync','--events sync --follow'),('pair','--events auth --idle-exit'),('check','--read-only auth status')]:
+                          if child in read('pgrep','-P',pid,'-f','--',query).split():
+                              seen[label].add(child)
+                              break
+                      else: seen['other'].add(child)
+                  ages[child]+=0.1
+              time.sleep(0.1)
+          output()
+          PY
+          echo 'PAIR_FIELDS seconds sync pair check unknown maxSamplesDiv10 ready polling send ack error'
+          grep -E '^PAIR_OBS( [0-9]{1,6}){11}$' "$w/summary"
