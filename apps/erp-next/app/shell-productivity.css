@@ -15,3 +15,28 @@
   color: #065b42;
 }
 @media print { .commercial-live-note { display: none; } }
+
+.nav-with-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 0;
+}
+.nav-with-create .nav-item { margin: 0; }
+.nav-create {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 1px solid #446689;
+  background: #193759;
+  color: #d6eaff;
+  font-size: 21px;
+  line-height: 1;
+}
+.nav-create:hover, .nav-create:focus-visible {
+  background: #235c9b;
+  border-color: #8cc3ff;
+  color: white;
+}

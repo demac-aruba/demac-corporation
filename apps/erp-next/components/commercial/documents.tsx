@@ -7,6 +7,7 @@ import { loadFirebaseWebSession } from '@/lib/firebase/session';
 import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
 import { DocumentEditor } from './documents-editor';
+import { CreateShortcut } from '../create-shortcut';
 import { CustomerPayment, PaymentSummary, type PaymentGroup } from './customer-payment';
 import { clearPending, readPending, storePending, type PendingCommand } from './documents-recovery';
 import {
@@ -265,6 +266,9 @@ function Workspace({ type, uid, changeCollection }: {
   }
   return (
     <main className={styles.workspace}>
+      {!changeCollection && access?.canSell && <CreateShortcut onCreate={kind => {
+        if (kind === type && !lock && !editor && !reading) start();
+      }} />}
       <header className={styles.head}>
         <div>
           <h1>{changeCollection ? 'Payments' : type === 'invoice' ? 'Invoices' : 'Estimates'}</h1>

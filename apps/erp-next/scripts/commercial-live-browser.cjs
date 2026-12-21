@@ -13,7 +13,7 @@ const { createCommercialWorkspace } = require('../../../functions/commercialWork
 const app = path.resolve(__dirname, '../out');
 const origin = 'https://demac-aruba.com';
 const functions = 'https://us-central1-demac-corporation.cloudfunctions.net';
-const reads = new Set(['list_documents', 'list_accounts', 'list_expenses', 'get_report', 'get_stock_replenishment']);
+const reads = new Set(['list_documents', 'get_item_accounts', 'list_accounts', 'list_expenses', 'get_report', 'get_stock_replenishment']);
 const headers = {
   'Access-Control-Allow-Origin': origin,
   'Access-Control-Allow-Headers': 'authorization,content-type',
@@ -60,6 +60,10 @@ async function verifyRole(browser, role) {
           name: pathname, fields: { role: { stringValue: role }, active: { booleanValue: true } },
         } });
       }
+      if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'GET' &&
+          /\/documents\/(clients|properties|services)$/.test(pathname)) {
+        return await route.fulfill({ headers, json: { documents: [] } });
+      }
       assert.equal(url.origin, functions);
       assert.equal(request.method(), 'POST');
       const body = request.postDataJSON();
@@ -68,6 +72,8 @@ async function verifyRole(browser, role) {
         return await route.fulfill({ headers, json: { success: true, version: 1, enabled: false } });
       if (pathname === '/performanceTelemetry' && body.action === 'policy')
         return await route.fulfill({ headers, json: { success: true, enabled: false } });
+      if (pathname === '/officeBookingAuthority' && body.action === 'list_managed_catalog')
+        return await route.fulfill({ headers, json: { items: [], nextCursor: null } });
       assert.equal(pathname, '/commercialWorkspace');
       assert.ok(reads.has(body.action), 'Unexpected commercial action ' + body.action);
       const data = await api.execute(uid, body);
@@ -110,6 +116,7 @@ async function verifyRole(browser, role) {
     assert.ok(actions.includes('list_accounts') && actions.includes('list_documents:invoice'));
     if (role === 'auditor') {
       assert.equal(await button('New Invoice').count(), 0);
+      assert.equal(await nav.getByRole('link', { name: /^Create / }).count(), 0);
       assert.equal(await menuItem('Payments').count(), 0);
       const prior = actions.length;
       await page.goto(origin + '/payments/');
@@ -119,6 +126,32 @@ async function verifyRole(browser, role) {
       assert.equal(actions.length, prior, 'Restricted route requested commercial data');
     } else {
       await button('New Invoice').waitFor();
+      const daily = nav.locator('.nav-group').first();
+      assert.deepEqual(await daily.locator("a.nav-item > span:last-child").allTextContents(), [
+        'Invoices', 'Estimates', 'Scheduling & Dispatch', 'CRM',
+        'Create Product', 'Create Service', 'Services & Products',
+      ]);
+      if (process.env.DAILY_MENU_SCREENSHOT) await page.screenshot({ path: process.env.DAILY_MENU_SCREENSHOT });
+      const create = name => nav.getByRole('link', { name: 'Create ' + name, exact: true }).click();
+      for (const name of ['Invoice', 'Invoice', 'Estimate']) {
+        await create(name);
+        await page.getByRole('heading', { name: 'New ' + name, exact: true }).waitFor();
+        await page.waitForURL(origin + '/' + name.toLowerCase() + 's/');
+        await button('Close').click();
+      }
+      await create('Product');
+      const dialog = page.getByRole('dialog', { name: 'Catalog editor' });
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('combobox', { name: /^Type\b/ }).inputValue(), 'Producto');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await button('Open navigation').click();
+      await create('Service');
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('combobox', { name: /^Type\b/ }).inputValue(), 'Servicio');
+      assert.equal(await button('Close navigation').count(), 0);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.setViewportSize({ width: 1440, height: 900 });
       await openMenu('/estimates/', 'Estimates');
       await button('New Estimate').waitFor();
       await page.getByText('No documents have been issued yet.').waitFor();
