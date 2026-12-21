@@ -1,0 +1,38 @@
+.card {
+  margin-top: 15px;
+  padding: 15px 16px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.card header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.card h3 { color: var(--text); font-size: 15px; margin: 0; letter-spacing: -.02em; }
+.card header span, .card p { font-size: 12px; color: var(--muted); }
+.card p { margin: 10px 0 4px; }
+.card button { background: transparent; border: 0; font: inherit; font-weight: 700; color: var(--brand); cursor: pointer; }
+.card [data-fund=profit] { --fund: #0cac87; }
+.card [data-fund=tax] { --fund: #ec9b28; }
+.card [data-fund=marketing] { --fund: #8967de; }
+.card [data-fund=replacement] { --fund: #5d7899; }
+.card [data-fund=operations] { --fund: #2475ea; }
+.bar { display: flex; gap: 2px; height: 9px; border-radius: 5px; overflow: hidden; margin: 13px 0 5px; }
+.bar span, .rows i { background: var(--fund); }
+.rows { margin: 6px 0 0; }
+.rows div { display: grid; align-items: baseline; grid-template-columns: minmax(0,1fr) 20% minmax(8.6em,25%); gap: 8px; padding: 8px 4px; }
+.rows div + div { border-top: 1px solid var(--border); }
+.rows dt { display: flex; align-items: center; gap: 9px; font-weight: 550; }
+.rows i { display: inline-block; width: 9px; height: 9px; flex: none; border-radius: 3px; }
+.rows dd { text-align: right; margin: 0; overflow-wrap: anywhere; }
+.rows dd:last-child { font-weight: 650; }
+.rows div:last-child { background: var(--brand-soft); border: 0; border-radius: 7px; margin: 2px -5px 0; padding: 9px; }
+.rows div:last-child > * { font-weight: 750; }
+.card .warning { color: var(--danger); font-weight: 600; }
+@container (max-width: 380px) {
+  .rows div { grid-template-columns: minmax(0,1fr) minmax(42px,20%) minmax(5.8em,34%); gap: 5px; font-size: 12px; }
+  .rows dt { gap: 5px; }
+  .rows i { width: 7px; height: 7px; }
+}
