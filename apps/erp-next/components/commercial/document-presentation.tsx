@@ -21,6 +21,7 @@ export function Icon({ name }: { name: keyof typeof paths }) {
 
 export type DisplayLine = {
   name: string; description: string; quantity: string; unitCents: number | null; totalCents: number | null;
+  discountCents?: number | null; percent?: string;
 };
 type Amounts = { type: DocumentType; total: number | null; discount: number | null; received?: number };
 export const numberText = (value: number | null) => value === null ? '—' : money(value).slice(4);
@@ -55,7 +56,9 @@ export function DraftPreview({ lines, customer, property, date, end, terms, clos
     </div>
     {lines.map((line, i) => <div key={i} className={s.previewLine}>
       <div><strong>{line.name}</strong><div>{line.description}</div></div>
-      <div>{line.quantity} × {numberText(line.unitCents)}</div>
+      <div>{line.quantity} × {numberText(line.unitCents)}
+        {!!line.discountCents && <div>−{money(line.discountCents)}{line.percent && ' (' + line.percent + '%)'}</div>}
+      </div>
       <strong>{numberText(line.totalCents)}</strong>
     </div>)}
     <Totals {...amounts} />
