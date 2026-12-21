@@ -4,10 +4,38 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { connect } from 'node:net';
+import { inspectSessionStore, safeResult } from './session-check.mjs';
 
-const offlineEvents = new Set(['disconnected', 'logged_out', 'stream_replaced']);
+const offlineEvents = new Set(['disconnected', 'logged_out', 'stream_replaced', 'stale', 'reconnecting']);
 const probeDelayMs = 3000;
+const proofDeadlineMs = 90000;
+const permitMs = 15000;
+const gracefulStopMs = 20000;
+const transientCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+function transientControl(error) {
+  return error?.name === 'TimeoutError' || transientCodes.has(error?.cause?.code) ||
+    [429, 502, 503, 504].includes(error?.statusCode);
+}
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+// Never copy provider output into the health response. It can contain a QR, a
+// command line or account identifiers. Only return constants defined here.
+function issueCode(error, fallback) {
+  if (error?.killed || error?.code === 'ETIMEDOUT') return 'timeout';
+  const detail = [error?.code, error?.stderr, error?.message].filter(v => typeof v === 'string').join(' ');
+  if (/readonly database|read.only database/i.test(detail)) return 'database_readonly';
+  if (/database is locked|store is locked|database is busy/i.test(detail)) return 'locked';
+  if (/sync storage limit reached/i.test(detail)) return 'history_limit';
+  if (/no space left|database or disk is full|ENOSPC/i.test(detail)) return 'storage_full';
+  if (/permission denied|EACCES/i.test(detail)) return 'permission';
+  if (/database disk image is malformed|not a database/i.test(detail)) return 'database_invalid';
+  if (/no such table/i.test(detail)) return 'schema';
+  if (/unable to open database|disk I.O error/i.test(detail)) return 'database_access';
+  if (/not authenticated|logged out|session revoked/i.test(detail)) return 'unlinked';
+  if (/connection refused|no such host|network is unreachable|handshake timeout/i.test(detail)) return 'network';
+  return fallback;
+}
 
 export function verifiedAccount(status) {
   if (status?.authenticated !== true) return null;
@@ -54,10 +82,12 @@ export function startWacli({ binary, store, webhookSecret, port, mode, onEvent, 
   child.once('error', () => {}); // 'close' follows either exit or spawn failure.
   listenEvents(child.stderr, onEvent);
   child.once('close', () => { closed = true; onExit(); });
-  return (hard = false) => {
+  return (hard = false, alreadySignalled = false) => {
     if (closed) return;
-    child.kill(hard ? 'SIGKILL' : 'SIGINT');
-    if (!hard) setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, 5000).unref();
+    // systemd KillMode=control-group already sent SIGTERM to the provider.
+    // A second signal makes wacli exit immediately, before SQLite cleanup.
+    if (hard || !alreadySignalled) child.kill(hard ? 'SIGKILL' : 'SIGINT');
+    if (!hard) setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, gracefulStopMs).unref();
   };
 }
 
@@ -125,6 +155,9 @@ export async function createPairingStore(store, expectedAccount) {
   }
   return {
     get path() { return staged; },
+    recoveryPending: await lstat(path.join(store, '.erp-session-recovery-pending'))
+      .then(() => true, error => error?.code !== 'ENOENT'),
+    inspectStore: mode => inspectSessionStore(store, expectedAccount, mode),
     async prepare() {
       await clear();
       staged = await mkdtemp(path.join(store, stagePrefix));
@@ -145,9 +178,23 @@ export async function createPairingStore(store, expectedAccount) {
 }
 
 export class ReconnectSession {
-  constructor({ expectedAccount, post, readStatus, checkSocket, launch, pairing = null, now = Date.now }) {
+  constructor({ expectedAccount, post, readStatus, checkSocket, launch, pairing = null, inspectStore = null, now = Date.now }) {
     if (!/^\d{8,15}$/.test(expectedAccount || '')) throw new Error('Invalid WACLI_EXPECTED_ACCOUNT.');
-    Object.assign(this, { expectedAccount, post, readStatus, checkSocket, launch, pairing, now });
+    Object.assign(this, { expectedAccount, post, readStatus, checkSocket, launch, pairing, inspectStore, now });
+    this.issue = 'none';
+    this.recoveryBlocked = pairing?.recoveryPending === true;
+    this.storageCheck = this.recoveryBlocked ? 'recovery_unverified' : 'unneeded';
+    this.badReads = 0;
+    this.syncExits = 0;
+    this.offlinePending = false;
+    this.inFlight = 0;
+    this.restartDelay = 0;
+    this.providerFailures = 0;
+    this.controlBackoff = 0;
+    this.metrics = { controlTimeouts: 0, controlErrors: 0, softRecoveries: 0, providerDrops: 0,
+      proofTimeouts: 0, expiredPermits: 0, forcedStops: 0, ambiguous: 0, slowPolls: 0,
+      lastControlMs: 0, maxControlMs: 0, lastLoss: 'none', lastLossAtMs: null };
+    this.recoveryTried = false;
     this.revision = null;
     this.nextProbe = 0;
     this.nextPoll = 0;
@@ -165,6 +212,22 @@ export class ReconnectSession {
     this.phase = 'waiting';
   }
 
+  diagnostics() {
+    return {
+      ...this.metrics, sending: this.inFlight > 0,
+      worker: this.child?.mode === 'auth' ? 'pair' : this.child?.mode === 'sync' ? 'sync' : 'idle',
+      issue: this.issue, storage: this.storageCheck,
+      verified: !!this.connection?.verified, attempting: !!this.attempt,
+    };
+  }
+
+  failAttempt() {
+    if (!this.attempt) return;
+    this.failed = true;
+    this.pendingQr = null;
+    this.nextPoll = 0;
+  }
+
   invalidate() {
     this.approved = null;
     this.connection?.abort.abort();
@@ -173,26 +236,55 @@ export class ReconnectSession {
     this.nextPoll = 0;
   }
 
-  stopChild(hard = false) {
-    if (!this.child || this.child.stopping) return;
-    this.child.stopping = true;
-    this.child.stop(hard);
+  newProof() {
+    this.connection = { id: randomUUID(), abort: new AbortController(), verified: false };
+    this.child.proveBy = this.now() + proofDeadlineMs;
+    this.nextProbe = this.nextPoll = 0;
   }
 
-  close() {
+  // Physical writes can outlive their IPC client. Only a positively idle, linked
+  // worker may survive a transient control outage. Never replay an authorization.
+  lose(reason, retainIdle = false) {
+    this.metrics.lastLoss = reason;
+    this.metrics.lastLossAtMs = this.now();
+    const retain = retainIdle && this.now() < this.retainUntil && !this.inFlight && !this.attempt && (this.connection?.verified || this.offlinePending) &&
+      this.child?.mode === 'sync' && !this.child.stopping;
+    this.invalidate();
+    if (retain) {
+      this.child.retained = true;
+      this.metrics.softRecoveries++;
+      this.offlinePending = true;
+      this.newProof();
+    } else {
+      this.stopChild(this.inFlight > 0 && reason !== 'logged_out' && reason !== 'unknown_delivery');
+    }
+  }
+
+  stopChild(hard = false, alreadySignalled = false) {
+    if (!this.child || this.child.stopping) return;
+    this.child.stopping = true;
+    if (hard) this.metrics.forcedStops++;
+    this.child.stop(hard, alreadySignalled);
+  }
+
+  close(alreadySignalled = false) {
     this.closed = true;
     this.invalidate();
-    this.stopChild();
+    this.stopChild(this.inFlight > 0, alreadySignalled);
     this.pendingQr = null;
   }
 
-  // A fresh UUID belongs to a single live provider socket, independent of queue IDs.
+  // Each proof interval has its own UUID, even on a retained live transport.
   start(mode) {
     if (this.closed || this.child) return;
-    const child = { mode, stopping: false, stop: () => {} };
+    const child = { mode, stopping: false, stop: () => {}, proveBy: this.now() + proofDeadlineMs };
     this.child = child;
     child.stop = this.launch(mode, (record) => {
       if (this.closed || this.child !== child || child.stopping) return;
+      if (record.event === 'error') {
+        child.issue = issueCode(record.data, mode === 'auth' ? 'pair_failed' : 'sync_failed');
+        this.issue = child.issue;
+      }
       if (mode === 'auth') {
         if (record.event === 'qr_code' && this.attempt && this.now() < this.attemptExpires) {
           const qr = record.data?.code;
@@ -210,19 +302,31 @@ export class ReconnectSession {
         return;
       }
       if (offlineEvents.has(record.event)) {
-        this.invalidate();
-        // Cancel delegated sends before this daemon can reconnect and retry a write.
-        // Let wacli persist its own revocation marker on logged_out.
-        this.stopChild(record.event !== 'logged_out');
-      } else if (record.event === 'connected' && !this.connection) {
-        this.connection = { id: randomUUID(), abort: new AbortController(), verified: false };
-        this.nextPoll = 0;
+        this.issue = record.event === 'logged_out' ? 'unlinked' : 'offline';
+        this.metrics.providerDrops++;
+        if (record.event !== 'logged_out') {
+          this.providerFailures++;
+          this.restartDelay = Math.min(60000, probeDelayMs * 2 ** Math.min(5, this.providerFailures - 1));
+          if (this.attempt && ++this.syncExits >= 3) this.failAttempt();
+        }
+        this.lose(record.event);
+      } else if (record.event === 'connected') {
+        if (this.connection) {
+          // Some providers can reconnect without an intermediate disconnected event.
+          this.metrics.providerDrops++;
+          this.lose('reconnected', true);
+        } else this.newProof();
       }
     }, () => {
       if (this.child !== child) return;
       this.child = null;
-      this.nextProbe = this.now() + (child.stopping ? 0 : probeDelayMs);
+      this.nextProbe = this.now() + Math.max(child.stopping ? 0 : probeDelayMs, this.restartDelay);
+      if (mode === 'sync') this.offlinePending = false;
       if (mode === 'sync') this.invalidate();
+      if (!child.stopping) {
+        this.issue = child.issue || (mode === 'sync' ? 'sync_exited' : 'pair_failed');
+        if (mode === 'sync' && this.attempt && ++this.syncExits >= 3) this.failAttempt();
+      }
       if (mode === 'auth' && this.phase === 'pairing') {
         this.failed = true; // No live pairing proof was observed.
         this.pendingQr = null;
@@ -231,8 +335,29 @@ export class ReconnectSession {
   }
 
   async advanceLocal() {
+    if (this.recoveryBlocked) {
+      this.failAttempt();
+      return;
+    }
     if (this.closed || this.now() < this.nextProbe || this.child?.stopping) return;
-    if (this.child && (!this.connection || this.connection.verified)) return;
+    if (this.child?.mode === 'sync' && !this.connection?.verified && this.now() >= this.child.proveBy) {
+      this.issue = this.connection ? 'socket_wait' : 'timeout';
+      this.metrics.proofTimeouts++;
+      this.restartDelay = Math.min(60000, this.restartDelay * 2 || probeDelayMs);
+      if (this.attempt) this.failAttempt();
+      this.lose('proof_timeout');
+      return;
+    }
+    if (this.child && !this.connection) return;
+    if (this.connection?.verified) {
+      const live = this.connection;
+      this.nextProbe = this.now() + 30000;
+      if (!await this.checkSocket() && live === this.connection) {
+        this.issue = 'socket_wait';
+        this.lose('socket_lost');
+      }
+      return;
+    }
     if (!this.child && this.pairing) {
       if (this.phase === 'verifying' && this.sawScan && this.attempt && this.now() < this.attemptExpires) {
         this.sawScan = false;
@@ -243,12 +368,41 @@ export class ReconnectSession {
     }
     const connection = this.connection;
     this.nextProbe = this.now() + probeDelayMs;
-    const status = await this.readStatus().catch(() => null);
-    if (!status) return;
+    let status;
+    try {
+      status = await this.readStatus();
+      if (typeof status?.authenticated !== 'boolean') throw new Error('Invalid status');
+    } catch (error) {
+      if (this.closed || this.connection !== connection) return;
+      this.issue = issueCode(error, 'status_unavailable');
+      this.badReads++;
+      // A failed read never means the account is signed out. Diagnose once.
+      // Only an unexpired operator request may initiate a protected recovery.
+      const recover = this.storageCheck === 'readonly_rollback' &&
+        this.attempt && this.revision === this.attempt && this.paused === true &&
+        this.now() - this.lastCommandAt < 15000 &&
+        this.phase === 'requested' && !this.failed && !this.recoveryTried &&
+        this.badReads >= 2 && this.now() + 30000 < this.attemptExpires;
+      if (this.inspectStore && !this.child && !connection && (this.storageCheck === 'unneeded' || recover)) {
+        if (recover) {
+          this.recoveryTried = true;
+          this.recoveryBlocked = true;
+        }
+        this.storageCheck = safeResult(await this.inspectStore(recover ? 'recover' : 'diagnose').catch(() => 'unavailable'));
+        if (recover) {
+          this.recoveryBlocked = !['recovered_linked', 'recovered_empty', 'readable_linked', 'readable_empty'].includes(this.storageCheck);
+          if (this.recoveryBlocked) this.failAttempt();
+        }
+      }
+      if (this.badReads >= 4 && !this.closed) this.failAttempt();
+      return;
+    }
+    this.badReads = 0;
     if (this.closed || this.connection !== connection) return;
     const account = verifiedAccount(status);
     // Unrecognised data, revoked sessions and other company accounts cannot release a send.
     if (account && account !== this.expectedAccount) {
+      this.issue = 'account_mismatch';
       this.invalidate();
       this.stopChild();
       if (this.attempt) this.failed = true;
@@ -256,10 +410,22 @@ export class ReconnectSession {
     }
     if (account === this.expectedAccount) {
       if (!this.child) this.start('sync');
-      else if (connection && await this.checkSocket() && this.connection === connection) connection.verified = true;
+      else if (connection && await this.checkSocket() && this.connection === connection) {
+        connection.verified = true;
+        this.nextProbe = this.now() + 30000;
+        this.issue = 'none';
+        this.syncExits = 0;
+      } else if (connection && this.connection === connection) this.issue = 'socket_wait';
     } else if (!this.child && this.attempt && !this.failed && this.now() < this.attemptExpires) {
       if (this.phase === 'requested' && status?.authenticated === false) {
-        if (this.pairing) await this.pairing.prepare();
+        try { if (this.pairing) await this.pairing.prepare(); }
+        catch (error) {
+          this.issue = issueCode(error, 'pair_storage');
+          this.failAttempt();
+          return;
+        }
+        if (this.closed || this.now() >= this.attemptExpires) return;
+        this.issue = 'none';
         this.sawScan = false;
         this.phase = 'pairing';
         this.start('auth');
@@ -268,6 +434,7 @@ export class ReconnectSession {
       }
     } else if (!this.child && status?.authenticated === false) {
       this.outage = true;
+      this.issue = 'unlinked';
     }
   }
 
@@ -280,12 +447,13 @@ export class ReconnectSession {
     this.failed = false;
     this.sawScan = false;
     this.attempt = id;
+    this.badReads = 0;
+    this.syncExits = 0;
     this.attemptExpires = id ? reply.expiresAtMs : 0;
     this.nextProbe = 0;
     this.phase = id ? 'requested' : 'waiting';
     if (id && this.child?.mode === 'sync') {
-      this.invalidate();
-      this.stopChild(true);
+      this.lose('operator');
     }
   }
 
@@ -300,58 +468,112 @@ export class ReconnectSession {
     // command must remain withheld. Only the verified response permits a physical send.
     const reply = await authorize().catch(() => null);
     if (reply?.ok !== true || reply.authorized !== true || this.permit() !== permit) return null;
-    return handOff(permit.abort.signal);
+    this.inFlight++;
+    try {
+      return await handOff(permit.abort.signal);
+    } catch (error) {
+      this.metrics.ambiguous++;
+      // The IPC client has already returned. Cancel the worker's context, wait
+      // for it to close, and suppress this command even if it may have succeeded.
+      if (this.connection === permit) this.lose('unknown_delivery');
+      throw error;
+    } finally {
+      this.inFlight--;
+    }
   }
 
   async tick() {
-    if (this.loopBusy || this.closed) return;
+    if (this.closed) return;
+    // A retained provider needs another real login event after a long blind interval.
+    if (this.child?.retained && !this.child.stopping && this.now() >= this.retainUntil)
+      this.lose('reproof_timeout');
+    // Enforce expiry even while a previous control request is still awaiting I/O.
+    if (this.approved && this.now() >= this.permitExpires) {
+      this.metrics.expiredPermits++;
+      this.lose('expired', true);
+    }
+    if (this.loopBusy) return;
     this.loopBusy = true;
+    let posted = false;
+    let connection;
+    let started;
     try {
-      if (this.approved && this.now() >= this.permitExpires) {
-        this.invalidate();
-        this.stopChild(true);
-      }
       if (this.attempt && this.now() >= this.attemptExpires) {
         this.pendingQr = null;
         if (this.child?.mode === 'auth') this.stopChild();
       }
       await this.advanceLocal();
       if (this.closed || this.now() < this.nextPoll) return;
-      const connection = this.connection;
+      connection = this.connection;
       const qr = this.pendingQr;
       const attempt = this.attempt;
       let report = { action: 'poll' };
       if (this.failed && attempt) report = { action: 'failed', attemptId: attempt };
       else if (qr && attempt && this.now() < qr.created + 17000 && this.now() < this.attemptExpires)
         report = { action: 'qr', attemptId: attempt, seq: qr.seq, qr: qr.qr };
+      else if (this.offlinePending) report.live = false;
       else if (connection?.verified) {
         report = { action: attempt ? 'connected' : 'poll', account: this.expectedAccount, connectionId: connection.id };
         if (attempt) report.attemptId = attempt;
         else report.live = true;
       } else if (this.outage) report.live = false;
-      const reply = await this.post({ ...report, revision: this.revision });
-      if (this.closed) return;
+      started = this.now();
+      posted = true;
+      // The 4.5 s interval leaves room for a 9 s renewal inside the 15 s lease.
+      // QR, grant and ACK operations have independent deadlines and no send retries.
+      const timeoutMs = report.live === true && this.approved ? 9000 : 6500;
+      const reply = await this.post({ ...report, revision: this.revision }, timeoutMs);
+      if (this.closed || (connection && this.connection !== connection)) return;
+      if (this.child?.retained && this.now() >= this.retainUntil) {
+        this.lose('reproof_timeout');
+        return;
+      }
+      if (this.approved && this.now() >= this.permitExpires) {
+        this.metrics.expiredPermits++;
+        this.lose('expired', true);
+        return;
+      }
       if (reply?.ok !== true || !(reply.revision === null || uuid.test(reply.revision)) || typeof reply.paused !== 'boolean')
         throw new Error('Invalid connector control response.');
+      if (report.live === false && reply.paused) this.offlinePending = false;
+      this.controlBackoff = 0;
       this.revision = reply.revision;
+      this.paused = reply.paused;
+      this.lastCommandAt = this.now();
       if (qr && report.action === 'qr' && this.pendingQr === qr) this.pendingQr = null;
       this.observeAttempt(reply);
+      if (this.approved && (reply.paused || reply.connectionId !== connection?.id)) {
+        this.lose('permission_lost');
+        return;
+      }
       this.approved = (report.live === true || report.action === 'connected') && !reply.paused && !this.attempt && connection?.verified && this.connection === connection &&
         reply.connectionId === connection.id ? connection.id : null;
       if (this.approved) {
         this.outage = false;
-        this.permitExpires = this.now() + 15000;
+        this.permitExpires = this.now() + permitMs;
+        this.retainUntil = this.now() + 60000;
+        this.child.retained = false;
+        this.providerFailures = this.restartDelay = 0;
       }
       this.nextPoll = this.now() + (this.attempt || (connection && !this.approved) ? 750 : 4500);
-    } catch {
-      // Re-prove a fresh connection after a control failure; no commands cross a blind interval.
-      if (this.connection) {
-        this.invalidate();
-        this.stopChild(true);
+    } catch (error) {
+      if (this.closed || (connection && this.connection !== connection)) return;
+      const transient = posted && transientControl(error);
+      if (posted) {
+        this.metrics.controlErrors++;
+        if (error?.name === 'TimeoutError') this.metrics.controlTimeouts++;
       }
+      if (this.connection) this.lose(transient ? 'control_unavailable' : 'invalid_control', transient);
       this.approved = null;
-      this.nextPoll = this.now() + probeDelayMs;
+      this.controlBackoff = this.attempt ? probeDelayMs : Math.min(30000, this.controlBackoff * 2 || probeDelayMs);
+      this.nextPoll = this.now() + this.controlBackoff;
     } finally {
+      if (posted) {
+        const elapsed = Math.max(0, this.now() - started);
+        this.metrics.lastControlMs = elapsed;
+        this.metrics.maxControlMs = Math.max(elapsed, this.metrics.maxControlMs);
+        if (elapsed >= 6000) this.metrics.slowPolls++;
+      }
       this.loopBusy = false;
     }
   }

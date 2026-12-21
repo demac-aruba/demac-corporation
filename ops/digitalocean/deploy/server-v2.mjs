@@ -46,6 +46,8 @@ let lastSendError = null;
 let lastMediaSuccessAt = null;
 let lastMediaError = null;
 let lastOutboundPollAt = null;
+let lastPollPermit = null;
+let verifiedPolls = 0;
 let lastOutboundAckAt = null;
 let lastOutboundError = null;
 let forwarding = false;
@@ -344,7 +346,8 @@ async function sendItem({ to, text, media }, send) {
       if (media.fileName) args.push('--filename', media.fileName);
       if (media.mimeType) args.push('--mime', media.mimeType);
     }
-    return await send(args, SEND_TIMEOUT_MS + 35000);
+    // The delegate inherits the CLI deadline. Let it finish before Node stops waiting.
+    return await send(['--timeout', '90s', ...args], 95000);
   } finally {
     await fs.unlink(source).catch(() => undefined);
     if (converted && converted !== source) await fs.unlink(converted).catch(() => undefined);
@@ -597,7 +600,7 @@ async function pendingJsonCount(directory) {
   try {
     return (await fs.readdir(directory)).filter((name) => name.endsWith('.json')).length;
   } catch {
-    return 0;
+    return null;
   }
 }
 
@@ -631,7 +634,10 @@ async function postFirebaseJson(endpoint, payload, timeout = 30000) {
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(timeout),
   });
-  const body = await response.json().catch(() => ({}));
+  const body = await response.json().catch(error => {
+    if (error?.name === "TimeoutError") throw error;
+    return {};
+  });
   if (!response.ok) {
     const error = new Error(body?.error || `Firebase connector returned HTTP ${response.status}`);
     error.statusCode = response.status;
@@ -646,7 +652,14 @@ async function flushOutboundAcks() {
   for (const filename of files) {
     const filePath = path.join(OUTBOUND_ACK_DIR, filename);
     const payload = JSON.parse(await fs.readFile(filePath, 'utf8'));
-    await postFirebaseJson(OUTBOUND_ACK_URL, payload, 60000);
+    const receipt = await postFirebaseJson(OUTBOUND_ACK_URL, payload, 60000);
+    // A failed send can be acknowledged successfully. The gateway's already-sent
+    // compatibility response omits "sent" but always includes a message ID.
+    const alreadySent = payload.sent === true && receipt?.alreadyAcknowledged === true
+      && !Object.hasOwn(receipt, 'sent') && typeof receipt.messageId === 'string' && receipt.messageId.trim();
+    if (receipt?.ok !== true || typeof payload.sent !== 'boolean' || (receipt.sent !== payload.sent && !alreadySent)) {
+      throw new Error('Firebase did not confirm the outbound acknowledgement.');
+    }
     await fs.unlink(filePath);
     lastOutboundAckAt = new Date().toISOString();
     lastOutboundError = null;
@@ -654,8 +667,13 @@ async function flushOutboundAcks() {
   return true;
 }
 
-async function pollOutboundCommand() {
+async function pollOutboundCommand(permit) {
   const body = await postFirebaseJson(OUTBOUND_POLL_URL, { bridgeId: os.hostname(), ...(session && { dispatchProtocol: 1 }) }, 30000);
+  if (body?.ok !== true || !Object.hasOwn(body, 'command')) throw new Error('Invalid outbound poll result.');
+  if (session && session.permit() !== permit) return null;
+  if (lastPollPermit !== permit || !lastOutboundPollAt || Date.now() - Date.parse(lastOutboundPollAt) > 60000) verifiedPolls = 0;
+  lastPollPermit = permit;
+  verifiedPolls = Math.min(2, verifiedPolls + 1);
   lastOutboundPollAt = new Date().toISOString();
   lastOutboundError = null;
   return body?.command || null;
@@ -668,7 +686,7 @@ async function processOutboundCycle() {
     await flushOutboundAcks();
     const permit = session?.permit();
     if (shuttingDown || (session && !permit)) return;
-    const command = await pollOutboundCommand();
+    const command = await pollOutboundCommand(permit);
     if (!command) return;
 
     const queueId = String(command.queueId || '').trim();
@@ -712,6 +730,7 @@ async function processOutboundCycle() {
     await persistOutboundAck(ack);
     await flushOutboundAcks();
   } catch (error) {
+    verifiedPolls = 0;
     lastOutboundError = compactError(error, 400);
   } finally {
     outboundPolling = false;
@@ -743,20 +762,30 @@ async function handleWacliEvent(request, response) {
 }
 
 async function handleHealth(response) {
+  const counts = {
+    pendingWebhookEvents: await pendingWebhookCount(),
+    pendingDeadLetterEvents: await pendingDeadLetterCount(),
+    pendingOutboundAcks: await pendingOutboundAckCount(),
+  };
+  const permit = session?.permit();
+  const pollAge = Date.now() - Date.parse(lastOutboundPollAt);
+  const outboundReady = !shuttingDown && (!session || !!permit) && lastPollPermit === permit &&
+    verifiedPolls >= 2 && pollAge >= 0 && pollAge <= 60000 && !lastOutboundError && counts.pendingOutboundAcks === 0;
   json(response, 200, {
     ok: true,
     service: 'demac-whatsapp-wacli-bridge-v2',
     bridgeAuth: 'bearer-v1',
     connectorMode: 'outbound-only-v1',
-    operatorReconnect: session ? (session.permit() ? 'ready' : 'paused') : 'disabled',
+    outboundReady,
+    operatorReconnect: session ? (permit ? 'ready' : 'paused') : 'disabled',
+    reconnectDiagnostics: session?.diagnostics(),
     erpWebhookUrl: ERP_WEBHOOK_URL,
     mediaIngestUrl: MEDIA_INGEST_URL,
     outboundPollUrl: OUTBOUND_POLL_URL,
     wacliStoreDir: WACLI_STORE_DIR,
     startedAt,
     hostname: os.hostname(),
-    pendingWebhookEvents: await pendingWebhookCount(),
-    pendingDeadLetterEvents: await pendingDeadLetterCount(),
+    ...counts,
     identityCache: identityCache.size,
     lastForwardSuccessAt,
     lastForwardError,
@@ -766,7 +795,6 @@ async function handleHealth(response) {
     lastSendError,
     lastMediaSuccessAt,
     lastMediaError,
-    pendingOutboundAcks: await pendingOutboundAckCount(),
     lastOutboundPollAt,
     lastOutboundAckAt,
     lastOutboundError,
@@ -786,8 +814,10 @@ if (process.env.WACLI_ERP_RECONNECT === '1') {
   session = new ReconnectSession({
     pairing,
     expectedAccount: process.env.WACLI_EXPECTED_ACCOUNT,
-    post: (payload) => postFirebaseJson(RECONNECT_URL, payload, 6500),
-    readStatus: () => runWacliJson(['auth', 'status'], { readOnly: true, timeout: 4000 }),
+    post: (payload, timeoutMs) => postFirebaseJson(RECONNECT_URL, payload, timeoutMs),
+    // The client's SQLite read can legitimately wait up to five seconds.
+    readStatus: () => runWacliJson(['auth', 'status'], { readOnly: true, timeout: 6500 }),
+    inspectStore: mode => pairing.inspectStore(mode),
     checkSocket: () => hasSendSocket(WACLI_STORE_DIR),
     launch: (mode, onEvent, onExit) => startWacli({
       binary: WACLI_BINARY, store: mode === 'auth' ? pairing.path : WACLI_STORE_DIR, webhookSecret: WEBHOOK_SECRET, port: PORT, mode, onEvent, onExit,
@@ -825,12 +855,15 @@ if (session) void session.tick();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    if (shuttingDown) return;
     shuttingDown = true;
     if (sessionTimer) clearInterval(sessionTimer);
-    session?.close();
+    session?.close(signal === 'SIGTERM' && !!process.env.INVOCATION_ID);
     clearInterval(retryTimer);
     clearInterval(outboundTimer);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(1), 5000).unref();
+    // Leave the event loop running until the worker closes its store and the
+    // current outbound operation has a chance to persist its acknowledgement.
+    server.close();
+    setTimeout(() => process.exit(1), 25000).unref();
   });
 }

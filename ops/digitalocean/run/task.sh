@@ -68,9 +68,14 @@ printf 'time_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 echo '=== PRE-DEPLOY SNAPSHOT ==='
 if pre_health="$(curl -fsS http://127.0.0.1:8787/health 2>/dev/null)"; then
-  printf '%s' "$pre_health" | python3 -m json.tool
+  printf '%s' "$pre_health" | python3 -c 'import json,sys
+h=json.load(sys.stdin)
+print("previously_ready",h.get("outboundReady") is True)
+if h.get("pendingOutboundAcks") != 0 or (h.get("reconnectDiagnostics") or {}).get("sending") or (h.get("reconnectDiagnostics") or {}).get("attempting"):
+    sys.exit("Release deferred during dispatch or operator pairing.")'
 else
   echo 'bridge_health_unavailable'
+  exit 1
 fi
 printf 'bridge_service=%s\n' "$(systemctl is-active demac-whatsapp-bridge-v8-test.service 2>/dev/null || true)"
 printf 'sync_service=%s\n' "$(systemctl is-active demac-wacli-sync-v8-test.service 2>/dev/null || true)"
@@ -82,7 +87,7 @@ fi
 printf 'ffmpeg_version='; ffmpeg -version 2>/dev/null | head -n 1
 
 echo 'staged_bridge_sha256='"$(sha256sum "$STAGED" | awk '{print $1}')"
-sudo -n /usr/local/sbin/demac-deploy-bridge
+sudo -n /usr/local/sbin/demac-deploy-bridge >/dev/null
 node --check "$DEPLOYED"
 echo 'deployed_bridge_sha256='"$(sha256sum "$DEPLOYED" | awk '{print $1}')"
 
@@ -106,6 +111,7 @@ import json,sys
 p=json.load(sys.stdin)
 print("|".join([
  str(p.get("ok",False)).lower(),
+ str(p.get("outboundReady") is True and p.get("operatorReconnect") in ("ready","disabled")).lower(),
  str(p.get("connectorMode") or ""),
  str(p.get("wacliStoreDir") or ""),
  str(p.get("erpWebhookUrl") or ""),
@@ -118,10 +124,10 @@ print("|".join([
  str(p.get("lastOutboundPollAt") or ""),
  str(p.get("lastOutboundError") or ""),
 ]))')"
-    IFS='|' read -r ok mode store webhook media poll_url pending dead_letters acks forward_error poll_at outbound_error <<<"$values"
+    IFS='|' read -r ok ready mode store webhook media poll_url pending dead_letters acks forward_error poll_at outbound_error <<<"$values"
     printf 'attempt=%s ok=%s mode=%s pending=%s dead_letters=%s acks=%s poll=%s outbound_error=%s\n' \
       "$attempt" "$ok" "$mode" "$pending" "$dead_letters" "$acks" "${poll_at:-none}" "$([ -n "$outbound_error" ] && echo yes || echo no)"
-    if [ "$ok" = 'true' ] \
+    if [ "$ok" = 'true' ] && [ "$ready" = 'true' ] \
       && [ "$mode" = 'outbound-only-v1' ] \
       && [ "$store" = "$EXPECTED_STORE" ] \
       && [ "$webhook" = "$EXPECTED_WEBHOOK" ] \
@@ -133,7 +139,6 @@ print("|".join([
       && [ -n "$poll_at" ] \
       && [ -z "$outbound_error" ]; then
       echo 'OUTBOUND_ONLY_BRIDGE_READY'
-      curl -fsS http://127.0.0.1:8787/health | python3 -m json.tool
       exit 0
     fi
   fi
@@ -141,5 +146,4 @@ print("|".join([
 done
 
 echo 'ERROR: outbound-only bridge did not reach a healthy Firebase-connected state.' >&2
-curl -fsS http://127.0.0.1:8787/health | python3 -m json.tool || true
 exit 1
