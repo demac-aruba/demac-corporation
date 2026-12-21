@@ -749,6 +749,7 @@ async function handleHealth(response) {
     bridgeAuth: 'bearer-v1',
     connectorMode: 'outbound-only-v1',
     operatorReconnect: session ? (session.permit() ? 'ready' : 'paused') : 'disabled',
+    reconnectDiagnostics: session?.diagnostics(),
     erpWebhookUrl: ERP_WEBHOOK_URL,
     mediaIngestUrl: MEDIA_INGEST_URL,
     outboundPollUrl: OUTBOUND_POLL_URL,
@@ -787,7 +788,9 @@ if (process.env.WACLI_ERP_RECONNECT === '1') {
     pairing,
     expectedAccount: process.env.WACLI_EXPECTED_ACCOUNT,
     post: (payload) => postFirebaseJson(RECONNECT_URL, payload, 6500),
-    readStatus: () => runWacliJson(['auth', 'status'], { readOnly: true, timeout: 4000 }),
+    // The client's SQLite read can legitimately wait up to five seconds.
+    readStatus: () => runWacliJson(['auth', 'status'], { readOnly: true, timeout: 6500 }),
+    inspectStore: mode => pairing.inspectStore(mode),
     checkSocket: () => hasSendSocket(WACLI_STORE_DIR),
     launch: (mode, onEvent, onExit) => startWacli({
       binary: WACLI_BINARY, store: mode === 'auth' ? pairing.path : WACLI_STORE_DIR, webhookSecret: WEBHOOK_SECRET, port: PORT, mode, onEvent, onExit,

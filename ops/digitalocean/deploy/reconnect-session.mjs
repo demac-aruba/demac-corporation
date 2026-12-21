@@ -4,10 +4,29 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { connect } from 'node:net';
+import { inspectSessionStore, safeResult } from './session-check.mjs';
 
 const offlineEvents = new Set(['disconnected', 'logged_out', 'stream_replaced']);
 const probeDelayMs = 3000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+// Never copy provider output into the health response. It can contain a QR, a
+// command line or account identifiers. Only return constants defined here.
+function issueCode(error, fallback) {
+  if (error?.killed || error?.code === 'ETIMEDOUT') return 'timeout';
+  const detail = [error?.code, error?.stderr, error?.message].filter(v => typeof v === 'string').join(' ');
+  if (/readonly database|read.only database/i.test(detail)) return 'database_readonly';
+  if (/database is locked|store is locked|database is busy/i.test(detail)) return 'locked';
+  if (/sync storage limit reached/i.test(detail)) return 'history_limit';
+  if (/no space left|database or disk is full|ENOSPC/i.test(detail)) return 'storage_full';
+  if (/permission denied|EACCES/i.test(detail)) return 'permission';
+  if (/database disk image is malformed|not a database/i.test(detail)) return 'database_invalid';
+  if (/no such table/i.test(detail)) return 'schema';
+  if (/unable to open database|disk I.O error/i.test(detail)) return 'database_access';
+  if (/not authenticated|logged out|session revoked/i.test(detail)) return 'unlinked';
+  if (/connection refused|no such host|network is unreachable|handshake timeout/i.test(detail)) return 'network';
+  return fallback;
+}
 
 export function verifiedAccount(status) {
   if (status?.authenticated !== true) return null;
@@ -125,6 +144,9 @@ export async function createPairingStore(store, expectedAccount) {
   }
   return {
     get path() { return staged; },
+    recoveryPending: await lstat(path.join(store, '.erp-session-recovery-pending'))
+      .then(() => true, error => error?.code !== 'ENOENT'),
+    inspectStore: mode => inspectSessionStore(store, expectedAccount, mode),
     async prepare() {
       await clear();
       staged = await mkdtemp(path.join(store, stagePrefix));
@@ -145,9 +167,15 @@ export async function createPairingStore(store, expectedAccount) {
 }
 
 export class ReconnectSession {
-  constructor({ expectedAccount, post, readStatus, checkSocket, launch, pairing = null, now = Date.now }) {
+  constructor({ expectedAccount, post, readStatus, checkSocket, launch, pairing = null, inspectStore = null, now = Date.now }) {
     if (!/^\d{8,15}$/.test(expectedAccount || '')) throw new Error('Invalid WACLI_EXPECTED_ACCOUNT.');
-    Object.assign(this, { expectedAccount, post, readStatus, checkSocket, launch, pairing, now });
+    Object.assign(this, { expectedAccount, post, readStatus, checkSocket, launch, pairing, inspectStore, now });
+    this.issue = 'none';
+    this.recoveryBlocked = pairing?.recoveryPending === true;
+    this.storageCheck = this.recoveryBlocked ? 'recovery_unverified' : 'unneeded';
+    this.badReads = 0;
+    this.syncExits = 0;
+    this.recoveryTried = false;
     this.revision = null;
     this.nextProbe = 0;
     this.nextPoll = 0;
@@ -163,6 +191,21 @@ export class ReconnectSession {
     this.pendingQr = null;
     this.failed = false;
     this.phase = 'waiting';
+  }
+
+  diagnostics() {
+    return {
+      worker: this.child?.mode === 'auth' ? 'pair' : this.child?.mode === 'sync' ? 'sync' : 'idle',
+      issue: this.issue, storage: this.storageCheck,
+      verified: !!this.connection?.verified, attempting: !!this.attempt,
+    };
+  }
+
+  failAttempt() {
+    if (!this.attempt) return;
+    this.failed = true;
+    this.pendingQr = null;
+    this.nextPoll = 0;
   }
 
   invalidate() {
@@ -193,6 +236,10 @@ export class ReconnectSession {
     this.child = child;
     child.stop = this.launch(mode, (record) => {
       if (this.closed || this.child !== child || child.stopping) return;
+      if (record.event === 'error') {
+        child.issue = issueCode(record.data, mode === 'auth' ? 'pair_failed' : 'sync_failed');
+        this.issue = child.issue;
+      }
       if (mode === 'auth') {
         if (record.event === 'qr_code' && this.attempt && this.now() < this.attemptExpires) {
           const qr = record.data?.code;
@@ -210,6 +257,7 @@ export class ReconnectSession {
         return;
       }
       if (offlineEvents.has(record.event)) {
+        this.issue = record.event === 'logged_out' ? 'unlinked' : 'offline';
         this.invalidate();
         // Cancel delegated sends before this daemon can reconnect and retry a write.
         // Let wacli persist its own revocation marker on logged_out.
@@ -223,6 +271,10 @@ export class ReconnectSession {
       this.child = null;
       this.nextProbe = this.now() + (child.stopping ? 0 : probeDelayMs);
       if (mode === 'sync') this.invalidate();
+      if (!child.stopping) {
+        this.issue = child.issue || (mode === 'sync' ? 'sync_exited' : 'pair_failed');
+        if (mode === 'sync' && this.attempt && ++this.syncExits >= 3) this.failAttempt();
+      }
       if (mode === 'auth' && this.phase === 'pairing') {
         this.failed = true; // No live pairing proof was observed.
         this.pendingQr = null;
@@ -231,6 +283,10 @@ export class ReconnectSession {
   }
 
   async advanceLocal() {
+    if (this.recoveryBlocked) {
+      this.failAttempt();
+      return;
+    }
     if (this.closed || this.now() < this.nextProbe || this.child?.stopping) return;
     if (this.child && (!this.connection || this.connection.verified)) return;
     if (!this.child && this.pairing) {
@@ -243,12 +299,41 @@ export class ReconnectSession {
     }
     const connection = this.connection;
     this.nextProbe = this.now() + probeDelayMs;
-    const status = await this.readStatus().catch(() => null);
-    if (!status) return;
+    let status;
+    try {
+      status = await this.readStatus();
+      if (typeof status?.authenticated !== 'boolean') throw new Error('Invalid status');
+    } catch (error) {
+      if (this.closed || this.connection !== connection) return;
+      this.issue = issueCode(error, 'status_unavailable');
+      this.badReads++;
+      // A failed read never means the account is signed out. Diagnose once.
+      // Only an unexpired operator request may initiate a protected recovery.
+      const recover = this.storageCheck === 'readonly_rollback' &&
+        this.attempt && this.revision === this.attempt && this.paused === true &&
+        this.now() - this.lastCommandAt < 15000 &&
+        this.phase === 'requested' && !this.failed && !this.recoveryTried &&
+        this.badReads >= 2 && this.now() + 30000 < this.attemptExpires;
+      if (this.inspectStore && !this.child && !connection && (this.storageCheck === 'unneeded' || recover)) {
+        if (recover) {
+          this.recoveryTried = true;
+          this.recoveryBlocked = true;
+        }
+        this.storageCheck = safeResult(await this.inspectStore(recover ? 'recover' : 'diagnose').catch(() => 'unavailable'));
+        if (recover) {
+          this.recoveryBlocked = !['recovered_linked', 'recovered_empty', 'readable_linked', 'readable_empty'].includes(this.storageCheck);
+          if (this.recoveryBlocked) this.failAttempt();
+        }
+      }
+      if (this.badReads >= 4 && !this.closed) this.failAttempt();
+      return;
+    }
+    this.badReads = 0;
     if (this.closed || this.connection !== connection) return;
     const account = verifiedAccount(status);
     // Unrecognised data, revoked sessions and other company accounts cannot release a send.
     if (account && account !== this.expectedAccount) {
+      this.issue = 'account_mismatch';
       this.invalidate();
       this.stopChild();
       if (this.attempt) this.failed = true;
@@ -256,10 +341,21 @@ export class ReconnectSession {
     }
     if (account === this.expectedAccount) {
       if (!this.child) this.start('sync');
-      else if (connection && await this.checkSocket() && this.connection === connection) connection.verified = true;
+      else if (connection && await this.checkSocket() && this.connection === connection) {
+        connection.verified = true;
+        this.issue = 'none';
+        this.syncExits = 0;
+      } else if (connection && this.connection === connection) this.issue = 'socket_wait';
     } else if (!this.child && this.attempt && !this.failed && this.now() < this.attemptExpires) {
       if (this.phase === 'requested' && status?.authenticated === false) {
-        if (this.pairing) await this.pairing.prepare();
+        try { if (this.pairing) await this.pairing.prepare(); }
+        catch (error) {
+          this.issue = issueCode(error, 'pair_storage');
+          this.failAttempt();
+          return;
+        }
+        if (this.closed || this.now() >= this.attemptExpires) return;
+        this.issue = 'none';
         this.sawScan = false;
         this.phase = 'pairing';
         this.start('auth');
@@ -268,6 +364,7 @@ export class ReconnectSession {
       }
     } else if (!this.child && status?.authenticated === false) {
       this.outage = true;
+      this.issue = 'unlinked';
     }
   }
 
@@ -280,6 +377,8 @@ export class ReconnectSession {
     this.failed = false;
     this.sawScan = false;
     this.attempt = id;
+    this.badReads = 0;
+    this.syncExits = 0;
     this.attemptExpires = id ? reply.expiresAtMs : 0;
     this.nextProbe = 0;
     this.phase = id ? 'requested' : 'waiting';
@@ -334,6 +433,8 @@ export class ReconnectSession {
       if (reply?.ok !== true || !(reply.revision === null || uuid.test(reply.revision)) || typeof reply.paused !== 'boolean')
         throw new Error('Invalid connector control response.');
       this.revision = reply.revision;
+      this.paused = reply.paused;
+      this.lastCommandAt = this.now();
       if (qr && report.action === 'qr' && this.pendingQr === qr) this.pendingQr = null;
       this.observeAttempt(reply);
       this.approved = (report.live === true || report.action === 'connected') && !reply.paused && !this.attempt && connection?.verified && this.connection === connection &&
