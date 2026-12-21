@@ -65,6 +65,36 @@ jobs:
           except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
           except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
           PY
+      - name: Count bridge and ERP status codes during the two attempts
+        run: |
+          python3 -I - <<'PY'
+          import subprocess,json,collections
+          query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
+                 'AND (resource.labels.service_name="waclireconnectbridge" OR resource.labels.service_name="whatsappreconnectoperator") '
+                 'AND timestamp>="2026-12-21T19:34:40Z" AND timestamp<"2026-12-21T19:39:24Z" '
+                 'AND httpRequest.requestMethod="POST"')
+          try:
+              res=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=700',
+                  '--format=json(resource.labels.service_name,httpRequest.status,httpRequest.requestSize,timestamp)'],
+                  text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45)
+              if res.returncode: raise SystemExit('PAIR_HTTP unavailable')
+              counts=collections.Counter()
+              sizes=collections.defaultdict(list)
+              rows=json.loads(res.stdout)
+              for r in rows:
+                  name=r['resource']['labels']['service_name']
+                  if name not in ['waclireconnectbridge','whatsappreconnectoperator']: continue
+                  code=int(r['httpRequest']['status'])
+                  if not 100<=code<=599: continue
+                  index='first' if r['timestamp'][:19]<'2026-12-21T19:37:11' else 'second'
+                  k=(index,name,code)
+                  counts[k]+=1
+                  sizes[k].append(int(r['httpRequest'].get('requestSize',0)))
+              print('PAIR_HTTP sample',len(rows))
+              for k in sorted(counts):
+                  print('PAIR_HTTP',*k,counts[k],'size_range',min(sizes[k]),max(sizes[k]))
+          except Exception: raise SystemExit('PAIR_HTTP metadata unavailable')
+          PY
   service:
     if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
     runs-on: ubuntu-24.04
@@ -125,14 +155,14 @@ jobs:
               counts=[]
               liveModes=set()
               if active and pid.isdigit() and int(pid)>1:
-                  for i in range(7):
+                  for i in range(56):
                       rows=read('ps','--ppid',pid,'-o','comm=,etimes=').splitlines()
                       counts.append([int(row.split()[1]) for row in rows if row.split()[:1]==['wacli'] and row.split()[1].isdigit()])
                       for label,query in [('sync','--events sync --follow'),('pair','--events auth --idle-exit'),('check','--read-only auth status')]:
                           if read('pgrep','-P',pid,'-f','--',query): liveModes.add(label)
-                      if i<6: time.sleep(2)
+                      if i<55: time.sleep(2)
               print('PAIR_WORKERS',json.dumps({k:k in liveModes for k in ['sync','pair','check']}))
-              print('PAIR_CHILD_AGES_SECONDS',json.dumps(counts))
+              print('PAIR_CHILD_AGES_SECONDS',json.dumps([len(counts),sum(bool(group) for group in counts),max((max(group) for group in counts if group),default=0)]))
           except Exception: print('PAIR_HEALTH_UNAVAILABLE'); raise SystemExit(1)
           PY
           python3 -I - "$w/summary" <<'PY'
