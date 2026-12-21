@@ -155,62 +155,86 @@ jobs:
           except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
           except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
           PY
-      - name: Measure control renewals since the new build without reading messages
+      - name: Check current control baseline and active permission without changing source
         run: |
           python3 -I - <<'PY'
-          import subprocess,collections,datetime,json,statistics
-          def stamp(s):
-              return datetime.datetime.fromisoformat(s.replace('Z','+00:00')).timestamp()
-          import re, time, urllib.request, urllib.parse
+          import datetime, hashlib, io, json, os, pathlib, re, stat, subprocess, sys, time, urllib.parse as u, urllib.request as req, zipfile
           project='demac-corporation'
-          def iso(t): return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-          def cli(*args):
-              r=subprocess.run(['gcloud',*args,'--project='+project],capture_output=True,text=True,timeout=45)
-              if r.returncode: return None
-              return r.stdout.strip()
-          def metrics(service,start,end,label):
-              query=('resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests") '
-                   'AND resource.labels.service_name="'+service+'" AND httpRequest.requestMethod="POST" '
-                   'AND timestamp>="'+start+'" AND timestamp<"'+end+'"')
-              data=cli('logging','read',query,'--limit=1800',
-                   '--format=json(httpRequest.status,httpRequest.latency,timestamp,labels.instanceId)')
-              if not data: print('PAIR_LATENCY unavailable');return
-              rows=json.loads(data);rows.sort(key=lambda a:a['timestamp'])
-              groups=collections.defaultdict(list)
-              for a in rows:
-                  h=a['httpRequest']
-                  v=round(float(h.get('latency','0s').removesuffix('s')),3)
-                  groups[a.get('labels',{}).get('instanceId','unknown')].append(v)
-              def summary(v):
-                  if not v: return []
-                  v=sorted(v)
-                  return [len(v),v[0],v[len(v)//2],v[int(.95*len(v))],v[-1],sum(z>6.5 for z in v)]
-              print('PAIR_LATENCY',service,label,'instances',len(groups),'identified','unknown' not in groups,
-                  'first',summary([v[0] for v in groups.values()]),'repeat',summary([z for v in groups.values() for z in v[1:]]))
-          def aggregate(service,kind,token):
-              params={'filter':'metric.type="run.googleapis.com/container/'+kind+'" AND resource.type="cloud_run_revision" AND resource.labels.service_name="'+service+'"','interval.startTime':iso(time.time()-3600),'interval.endTime':iso(time.time()),'pageSize':1000}
-              req=urllib.request.Request('https://monitoring.googleapis.com/v3/projects/'+project+'/timeSeries?'+urllib.parse.urlencode(params),headers={'Authorization':'Bearer '+token})
-              try:
-                  with urllib.request.urlopen(req,timeout=10) as f:data=json.load(f)
-                  points=[p['value']['distributionValue'] for r in data.get('timeSeries',[]) for p in r['points'] if 'distributionValue' in p['value']]
-                  vals=sorted(float(v.get('mean',0)) for v in points)
-                  if vals: print('PAIR_RESOURCES',service,kind,len(vals),[round(v,3) for v in (vals[0], vals[len(vals)//2],vals[-1])])
-                  else: print('PAIR_RESOURCES no_points')
-              except Exception: print('PAIR_RESOURCES unavailable')
+          parent='projects/'+project+'/locations/us-central1'
+          name='wacliReconnectBridge'
+          resource=parent+'/functions/'+name
+          cf='https://cloudfunctions.googleapis.com/v2/'
+          target='whatsappReconnectControlService.js'
+          baseline='0889894ac1b3518ca7c44f98b2ad532137dab41b43e87fdc7d380bd23561957c'
+          release='696dacc4eacf361cbf24a9aa7afe6bbaf9ed40736b2c4e230f96fbd9f5a31500'
+          class Direct(req.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          http=req.build_opener(Direct)
+          def check(ok):
+              if not ok: raise ValueError()
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          def command(*args):
+              return subprocess.check_output(args,text=True,timeout=30,stderr=subprocess.DEVNULL).strip()
+          def sync():
+              check(time.time()<1797889500)
+              check(command('gh','api','repos/demac-aruba/demac-corporation/git/ref/heads/main','--jq','.object.sha')=='REPLACEBATCH')
+          def api(url,body=None,method='GET',binary=False):
+              origin=u.urlparse(url)
+              check(origin.scheme=='https' and origin.netloc in ['cloudfunctions.googleapis.com','storage.googleapis.com','firestore.googleapis.com','run.googleapis.com'])
+              q=req.Request(url,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},
+                  data=None if body is None else json.dumps(body).encode(),method=method)
+              with http.open(q,timeout=35) as r: raw=r.read(12582913)
+              check(len(raw)<12582913)
+              return raw if binary else json.loads(raw)
+          def current():
+              fields='name,state,updateTime,environment,buildConfig(entryPoint,runtime,source),serviceConfig(service,revision,availableCpu,availableMemory,timeoutSeconds,maxInstanceCount,minInstanceCount,maxInstanceRequestConcurrency,ingressSettings,serviceAccountEmail,secretEnvironmentVariables,allTrafficOnLatestRevision)'
+              f=api(cf+resource+'?'+u.urlencode({'fields':fields}))
+              check(f['name']==resource and f['environment']=='GEN_2' and f['state']=='ACTIVE')
+              b=f['buildConfig']
+              check(b['entryPoint']==name and b['runtime']=='nodejs22')
+              cfg=f['serviceConfig']
+              check(cfg['service'].endswith('/services/waclireconnectbridge'))
+              rev=cfg.pop('revision')
+              check(rev.startswith('waclireconnectbridge-'))
+              return f['updateTime'],b['source']['storageSource'],rev,cfg
+          def archive(source):
+              bucket=source['bucket']
+              check(bucket=='gcf-v2-sources-1053571783393-us-central1' and int(source['generation'])>0)
+              url='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+u.quote(source['object'],safe='')
+              raw=api(url+'?'+u.urlencode({'generation':source['generation'],'alt':'media'}),binary=True)
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  files={}
+                  check(0<len(z.infolist())<=32 and sum(r.file_size for r in z.infolist())<12582912)
+                  for r in z.infolist():
+                      check(re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',r.filename) and r.filename not in ['.','..'] and r.filename not in files)
+                      check(stat.S_IFMT(r.external_attr>>16) in [0, stat.S_IFREG] and not r.flag_bits&1)
+                      files[r.filename]=z.read(r)
+                  check({'package.json','package-lock.json','bootstrap.js',target,'whatsappReconnectControl.js'}<=files.keys())
+                  return files
+          def build(files):
+              buf=io.BytesIO()
+              with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_DEFLATED) as z:
+                  for k,v in sorted(files.items()):z.writestr(k,v)
+              with zipfile.ZipFile(buf) as z: check({k:z.read(k) for k in z.namelist()}==files)
+              return buf.getvalue()
+          def stable():
+              root='https://firestore.googleapis.com/v1/projects/'+project+'/databases/(default)/documents/whatsappReconnectControl/'
+              gate=api(root+'dispatch?mask.fieldPaths=status&mask.fieldPaths=paused&mask.fieldPaths=attemptId')['fields']
+              check(gate['status']['stringValue']=='connected' and gate['paused']['booleanValue'] is False)
+              check('attemptId' not in gate or 'nullValue' in gate['attemptId'])
+              pulse=api(root+'bridge?mask.fieldPaths=lastLiveAtMs')['fields']['lastLiveAtMs']
+              check(-1<=time.time()-int(pulse['integerValue'])/1000<45)
           try:
-              token=cli('auth','print-access-token')
-              location=cli('firestore','databases','describe','--database=(default)','--format=value(locationId)')
-              print('PAIR_LOCATION',location if location in ['us-central1','nam5','nam7','us-east1','us-east4'] else 'other_or_unknown')
-              for service in ['waclireconnectbridge','waclioutboundpoll']:
-                  conf=cli('run','services','describe',service,'--region=us-central1','--format=json(spec.template.spec.containerConcurrency,spec.template.spec.containers[0].resources.limits)')
-                  if conf:
-                      spec=json.loads(conf)['spec']['template']['spec']
-                      limits=spec['containers'][0]['resources']['limits']
-                      print('PAIR_LIMITS',service,int(spec['containerConcurrency']),*[str(limits[k]) if re.fullmatch('[0-9.mKMGi]+',str(limits[k])) else '?' for k in ['cpu','memory']])
-                  for kind in ('cpu/utilizations','memory/utilizations'): aggregate(service,kind,token)
-                  metrics(service,'2026-12-21T20:27:00Z',iso(time.time()),'today')
-                  metrics(service,'2026-12-19T20:00:00Z','2026-12-19T20:30:00Z','reference')
-          except Exception: raise SystemExit('PAIR_METRICS unavailable')
+              token=command('gcloud','auth','print-access-token')
+              before=current()
+              print('PAIR_BASELINE active',flush=True)
+              files=archive(before[1])
+              print('PAIR_BASELINE comparable',sha(files[target])==baseline,flush=True)
+              stable()
+              print('PAIR_BASELINE session_ready',flush=True)
+          except Exception as error:
+              print('PAIR_BASELINE unavailable',getattr(error,'code',0),sys.exc_info()[2].tb_lineno,flush=True)
+              sys.exit(1)
           PY
   service:
     if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
