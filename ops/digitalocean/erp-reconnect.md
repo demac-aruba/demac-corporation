@@ -64,3 +64,19 @@ La consulta local de salud incluye `reconnectDiagnostics`. Mostrar únicamente l
 - Ante `recovery_unverified` o si existe `.erp-session-recovery-pending`, mantener el servicio en pausa. El marcador bloquea nuevos procesos incluso tras reiniciar. Conservar todos los archivos. Solicitar al administrador una comprobación del respaldo, la cuenta y la integridad bajo acceso exclusivo. Nunca restaurar una versión anterior que ignore el marcador mientras haya dudas sobre el estado de la recuperación.
 
 La reanudación sigue bajo la regla WA-RECONNECT-001. El conector vuelve a consultar la cuenta y exige prueba de conexión viva y permiso del servidor. No cambiar el corte ni reintentar mensajes pendientes. Para probar sin datos reales, ejecutar `node --test ops/digitalocean/test/reconnect-*.test.mjs` y `python3 -I ops/digitalocean/test/session_check_test.py` con una cuenta local sin privilegios.
+
+### Distinguish service status, dispatch readiness and receipt
+
+Use the private health endpoint locally. Never publish its raw contents. Check
+`operatorReconnect`, `outboundReady`, poll freshness and ACK count. The service
+can answer HTTP while dispatch remains paused. Two recent successful polls on
+the current permit are needed for readiness. A confirmed delivery also needs a
+legitimate new queue item and its acknowledged result.
+
+Compare the per-process counters in `reconnectDiagnostics` across samples.
+`controlTimeouts` and `slowPolls` identify slow control responses. Compare
+`providerDrops`, `proofTimeouts`, `expiredPermits`, `forcedStops` and
+`ambiguous` to distinguish provider events, stalled worker startup and uncertain
+writes. These counters reset on restart. An uncertain send stays withheld.
+Do not replay it. On a prolonged pause check control latency, account and socket
+verification and the protected recovery marker before requesting another link.
