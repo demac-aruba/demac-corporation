@@ -7,6 +7,7 @@ import { loadFirebaseWebSession } from '@/lib/firebase/session';
 import { canScheduleDocument, scheduleDocumentHash, startDocumentBooking } from '@/lib/document-booking';
 import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
+import { discardDraft } from './document-drafts';
 import { DocumentEditor } from './documents-editor';
 import { CreateShortcut } from '../create-shortcut';
 import { CustomerPayment, PaymentSummary, type PaymentGroup } from './customer-payment';
@@ -26,7 +27,8 @@ export function CommercialDocuments({ type }: { type: DocumentType }) {
   const { principal } = useAuth();
   const canSchedule = principal.active && principal.capabilities?.has('scheduling.manage') &&
     principal.capabilities.has('scheduling.view') && isAuthenticatedRouteAllowed('/scheduling', principal.role);
-  return <Workspace key={principal.userId + '-' + type} type={type} uid={principal.userId} canSchedule={canSchedule} />;
+  return <Workspace key={principal.userId + '-' + principal.role + '-' + type}
+    allowShell={principal.active && ['super_admin', 'operations', 'office_operator', 'finance'].includes(principal.role)} type={type} uid={principal.userId} canSchedule={canSchedule} />;
 }
 
 export function CommercialPayments() {
@@ -46,12 +48,15 @@ export function CommercialPayments() {
 type Page = { documents: CommercialDocument[]; nextCursor: string | null };
 const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'Could not complete the request.');
 
-function Workspace({ type, uid, changeCollection, canSchedule }: {
+function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
+  allowShell?: boolean;
   canSchedule?: boolean;
   type: DocumentType;
   uid: string;
   changeCollection?: (type: DocumentType) => void;
 }) {
+  const [ready, setReady] = useState(false);
+  const deferredRegister = useRef(false);
   const [access, setAccess] = useState<DocumentAccess | null>(null),
     [records, setRecords] = useState<CommercialDocument[]>([]);
   const [cursor, setCursor] = useState(''),
@@ -125,24 +130,38 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
   const loadPermissions = useCallback(async () => {
     try {
       const { permissions } = await commercialRequest<{ permissions: DocumentAccess }>('list_accounts');
-      if (active()) setAccess(permissions);
+      if (active()) {
+        setAccess(permissions);
+        if (!permissions.canSell) setEditor(false);
+        if (!permissions.canSell && deferredRegister.current) {
+          deferredRegister.current = false;
+          void loadList();
+        }
+      }
     } catch (e) {
       if (active()) setError(fallbackError(e));
     }
-  }, [active]);
+  }, [active, loadList]);
   useEffect(() => {
     alive.current = true;
     const params = new URLSearchParams(window.location.search),
       appointment = params.get('appointmentId'),
       id = params.get('id');
     try {
-      setPending(readPending(window.sessionStorage, uid));
+      const previous = readPending(window.sessionStorage, uid);
+      setPending(previous);
+      // Going straight to a form does not require any invoice or estimate history.
+      deferredRegister.current = !previous && !changeCollection && !params.has('id') && !!(
+        (params.get('create') === type && !params.has('appointmentId')) || (type === 'invoice' && appointment)
+      );
     } catch (e) {
       setError(fallbackError(e));
       setStorageError(true);
     }
+    setReady(true);
     void loadPermissions();
-    void loadList();
+    if (!deferredRegister.current) void loadList();
+    else setLoading(false);
     if (!changeCollection && id) void readDocument(id);
     else if (!changeCollection && type === 'invoice' && appointment) {
       setAppointment(appointment);
@@ -192,6 +211,9 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
         throw e;
       }
       if (!active()) return;
+      if (result.document && (command.action === 'create_invoice' || command.action === 'create_estimate')) {
+        discardDraft(window.sessionStorage, uid, result.document.type);
+      }
       clearPending(window.sessionStorage, command);
       setPending(null);
       if (command.action === 'save_item_account') {
@@ -225,6 +247,7 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
         setEditor(false);
         setEditingDoc(null);
         setAppointment('');
+        deferredRegister.current = false;
         await readDocument(doc.id);
         await loadList();
       } else if (command.action === 'update_invoice_stock') {
@@ -253,7 +276,7 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
     setAppointment('');
     setEditor(true);
     setNotice('');
-    setError('');
+    if (access) setError('');
   }
   function reopen() {
     setError('');
@@ -268,12 +291,16 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
     if (access) setError('');
     void readDocument(id);
   }
+  // Display the empty editor immediately for eligible signed-in staff. The server
+  // still authorizes quotes, discounts, property creation and every write.
+  const canOpen = access ? access.canSell : allowShell && ready && !changeCollection;
+  const showEditor = editor && canOpen;
   return (
-    <main className={styles.workspace}>
-      {!changeCollection && access?.canSell && <CreateShortcut onCreate={kind => {
+    <main className={showEditor ? styles.editorShell : styles.workspace}>
+      {!changeCollection && ready && canOpen && <CreateShortcut onCreate={kind => {
         if (kind === type && !lock && !editor && !reading) start();
       }} />}
-      <header className={styles.head}>
+      {!showEditor && <header className={styles.head}>
         <div>
           <h1>{changeCollection ? 'Payments' : type === 'invoice' ? 'Invoices' : 'Estimates'}</h1>
         </div>
@@ -298,13 +325,13 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
           <button type="button" className="btn" disabled={lock || loading} onClick={reopen}>
             Refresh
           </button>
-          {!changeCollection && access?.canSell && (
+          {!changeCollection && canOpen && (
             <button type="button" className="btn primary" disabled={lock} onClick={start}>
               New {documentLabel[type]}
             </button>
           )}
         </div>
-      </header>
+      </header>}
       {paymentResult && <PaymentSummary payment={paymentResult} />}
       {changeCollection && !editor && type === 'invoice' && access?.canSell &&
         <CustomerPayment key={paymentResult ? paymentResult.id + String(paymentResult.voided) : 'new'} uid={uid} locked={lock} onSubmit={submit} />}
@@ -330,6 +357,7 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
       {error && (
         <p role="alert" className={styles.error}>
           {error}
+          {!access && <button type="button" className="btn" onClick={() => void loadPermissions()}>Retry permissions</button>}
         </p>
       )}
       {notice && (
@@ -350,11 +378,13 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
           </button>
         </div>
       )}
-      {editor && access?.canSell && (
+      {showEditor && (
         <DocumentEditor
           key={editingDoc?.id || appointmentId || 'new'}
           type={type}
-          canDiscount={access.canDiscount}
+          uid={uid}
+          authorized={!!access?.canSell}
+          canDiscount={!!access?.canDiscount}
           initial={editingDoc}
           appointmentId={appointmentId}
           locked={lock}
@@ -363,6 +393,10 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
             setEditor(false);
             setEditingDoc(null);
             setAppointment('');
+            if (deferredRegister.current) {
+              deferredRegister.current = false;
+              void loadList();
+            }
           }}
         />
       )}
@@ -391,7 +425,7 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
           reload={() => void readDocument(selected.document.id)}
         />
       )}
-      <section className={styles.panel}>
+      {!showEditor && !deferredRegister.current && <section className={styles.panel}>
         <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
         {records.length > 0 && (
           <div className={styles.scroll}>
@@ -455,7 +489,7 @@ function Workspace({ type, uid, changeCollection, canSchedule }: {
             Load More Documents
           </button>
         )}
-      </section>
+      </section>}
     </main>
   );
 }

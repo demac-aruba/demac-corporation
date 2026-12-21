@@ -65,6 +65,10 @@ async function run() {
   const button = name=>frame.getByRole('button',{name,exact:true});
   const nav = id=>screen().evaluate(route=>{window.location.hash=route;},id);
   const label = name=>frame.getByLabel(name,{exact:true});
+  const choose = async (name, text) => {
+    await frame.getByRole('combobox',{name,exact:true}).fill(text);
+    await frame.getByRole('option').filter({hasText:text}).click();
+  };
   const home = frame.getByRole('heading',{name:'De la cotización a la entrega'});
   try {
     await page.goto(origin+'/pruebas/');
@@ -73,14 +77,14 @@ async function run() {
     if (process.env.PRACTICE_SCREENSHOT) await page.screenshot({path:process.env.PRACTICE_SCREENSHOT});
     await frame.getByText('Abrir cotizaciones').click();
     await button('New Estimate').click();
-    await label('Customer').selectOption('demo-client');
+    await choose('Customer', 'Casa Azul');
     await label('Property').selectOption('site');
-    await label('Item 1').selectOption('split');
+    await choose('Item 1', 'Split 12.000 BTU');
     assert.equal(await label('Income account').count(), 0);
     await button('Add Line').click();
-    await label('Item 2').selectOption('service');
+    await choose('Item 2', 'Instalación');
     assert.equal(await label('Income account').count(), 0);
-    await button('Review Amounts').click();
+    await button('Review estimate').click();
     await button('Issue Estimate').click();
     await button('Record Approval').click();
     await frame.getByLabel('Customer approval reference').fill('PRUEBA-01');

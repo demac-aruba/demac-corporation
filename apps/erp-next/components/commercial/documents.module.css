@@ -130,3 +130,4 @@
 .workspace :disabled {
   cursor: default;
 }
+.editorShell { display: grid; min-width: 0; gap: .75rem; grid-template-columns: minmax(0, 1fr); }

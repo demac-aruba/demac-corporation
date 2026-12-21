@@ -91,8 +91,9 @@ export function decodeFirestoreFields(fields: Record<string, FirestoreValue>) {
   return result;
 }
 
-async function authenticatedFetch(url: string, init?: RequestInit) {
+async function authenticatedFetch(url: string, init?: RequestInit, expectedUid?: string) {
   const session = await requireFirebaseWebSession();
+  if (expectedUid && session.uid !== expectedUid) throw new Error('The sign-in session changed.');
   const response = await fetchFirebaseResponse(firebaseTransportUrl(url), {
     ...init,
     headers: {
@@ -180,16 +181,55 @@ export async function getFirestoreDocumentReadTime(collectionPath: string, id: s
   return readTimeMs;
 }
 
-export async function listFirestoreCollection<T extends { id: string }>(collectionPath: string, pageSize = 250): Promise<T[]> {
+type ListOptions<T> = {
+  expectedUid?: string;
+  fieldPaths?: string[];
+  whereEqual?: { fieldPath: string; value: string };
+  onFirstPage?: (documents: T[]) => void;
+};
+
+export async function listFirestoreCollection<T extends { id: string }>(
+  collectionPath: string, pageSize = 250, options: ListOptions<T> = {},
+): Promise<T[]> {
+  const { whereEqual, fieldPaths, expectedUid } = options;
   const result: T[] = [];
+  if (whereEqual) {
+    // Read only records for the selected owner. Page by Firestore's stable document name.
+    let after = '';
+    do {
+      const response = await authenticatedFetch(`${baseUrl()}:runQuery`, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery: {
+          from: [{ collectionId: collectionPath }],
+          where: { fieldFilter: { field: { fieldPath: whereEqual.fieldPath }, op: 'EQUAL', value: { stringValue: whereEqual.value } } },
+          ...(fieldPaths?.length ? { select: { fields: fieldPaths.map(fieldPath => ({ fieldPath })) } } : {}),
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+          ...(after ? { startAt: { values: [{ referenceValue: after }], before: false } } : {}),
+          limit: pageSize,
+        } }),
+      }, expectedUid);
+      if (!response.ok) throw await firebaseResponseError(response, 'Unable to load matching records.');
+      const rows = await readFirebaseJson<FirestoreRunQueryRow[]>(response);
+      const docs = rows.flatMap(row => row.document ? [row.document] : []);
+      for (const doc of docs) result.push(decodeDocument<T>(doc));
+      if (docs.length < pageSize) break;
+      const next = docs.at(-1)?.name;
+      if (!next || next === after) throw new Error('Invalid directory cursor.');
+      if (!after) options.onFirstPage?.([...result]);
+      after = next;
+    } while (after);
+    return result;
+  }
   let pageToken = '';
   do {
     const query = new URLSearchParams({ pageSize: String(pageSize) });
+    for (const field of fieldPaths ?? []) query.append('mask.fieldPaths', field);
     if (pageToken) query.set('pageToken', pageToken);
-    const response = await authenticatedFetch(`${baseUrl()}/${collectionPath}?${query.toString()}`);
+    const response = await authenticatedFetch(`${baseUrl()}/${collectionPath}?${query.toString()}`, undefined, expectedUid);
     if (!response.ok) throw new Error(await readError(response, `Unable to list ${collectionPath}.`));
     const payload = await response.json() as FirestoreListResponse;
     for (const document of payload.documents ?? []) result.push(decodeDocument<T>(document));
+    if (!pageToken && payload.nextPageToken) options.onFirstPage?.([...result]);
     pageToken = payload.nextPageToken ?? '';
   } while (pageToken);
   return result;
