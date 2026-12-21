@@ -29,7 +29,7 @@ const catalog = [
   { id: 'service', name: 'Instalación de prueba', active: true, itemType: 'Servicio', basePrice: 250 },
   { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
   { id: 'wire', name: 'Cable de señal', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'm', basePrice: 10 },
-  { id: 'mount', name: 'Bracket', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'unidad', basePrice: 20 },
+  { id: 'mount', name: 'Bracket', sku: 'DEMO-BRACKET-67', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'unidad', basePrice: 20 },
 ];
 const directory = { clients: customers, properties, services: catalog };
 const db = new TransactionalFirestore({
@@ -106,15 +106,21 @@ async function run() {
         setup(b) {
           const source = {
             'auth-provider':
-              "export const useAuth=()=>({principal:{userId:'demo-office',role:new URLSearchParams(location.search).get('role')||'super_admin'}});",
+              "export const useAuth=()=>({status:'ready',mode:'firebase',principal:{active:true,userId:'demo-office',role:new URLSearchParams(location.search).get('role')||'super_admin',capabilities:new Set(['crm.manage'])}});",
             session:
               "export const loadFirebaseWebSession=()=>({uid:'demo-office',idToken:'fake-office'});export const requireFirebaseWebSession=async()=>loadFirebaseWebSession();",
             'isolated-preview': "export const firebaseTransportUrl=()=>'/api';",
             'client-config': "export const firebaseClientConfig={projectId:'synthetic'};",
             'firestore-rest':
-              'const records=' +
-              JSON.stringify(directory) +
-              ';export const listFirestoreCollection=async c=>records[c];export const getFirestoreDocument=async(c,id)=>records[c].find(v=>v.id===id);',
+              `const records = ${JSON.stringify(directory)};
+              window.directoryReads = [];
+              export const listFirestoreCollection = async (name, size, options) => {
+                window.directoryReads.push({name, options});
+                await window.directoryGate;
+                const filter = options?.whereEqual;
+                return filter ? records[name].filter(row => row[filter.fieldPath] === filter.value) : records[name];
+              };
+              export const getFirestoreDocument = async (c,id) => records[c].find(v => v.id === id);`,
             'inventory-authority':
               "export const getInventorySnapshot=async()=>fetch('/inventory-snapshot').then(r=>r.json());",
           };
@@ -192,7 +198,7 @@ async function run() {
     const bundleName = req.url.includes('?legacy') ? 'legacy' : 'app';
     res.setHeader('Content-Type', 'text/html');
     res.end(
-      `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/${bundleName}.css"></head><body><div id="app"></div><script src="/${bundleName}.js"></script></body></html>`,
+      `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/${bundleName}.css"></head><body><div id="app" class="erp-content"></div><script src="/${bundleName}.js"></script></body></html>`,
     );
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -217,6 +223,28 @@ async function run() {
     const errors = [];
     page.on('pageerror', (err) => { console.error(err); errors.push(err.message); });
     const button = (name) => page.getByRole('button', { name, exact: true });
+    const combo = name => page.getByRole('combobox', { name, exact: true });
+    const option = name => page.getByRole('option').filter({ hasText: name });
+    const pick = async (field, text, expected = text) => {
+      await combo(field).fill(text);
+      await option(expected).click();
+      assert.ok((await combo(field).inputValue()).includes(expected), 'Expected selected ' + expected);
+    };
+    const chooseClient = () => pick('Customer', 'Cliente', 'Cliente de prueba');
+    const chooseItem = (index, id, query) => {
+      const name = catalog.find(item => item.id === id).name;
+      return pick('Item ' + index, query || name, name);
+    };
+    const checkPreview = async (type, total) => {
+      await button('Preview').click();
+      const preview = page.getByRole('dialog', { name: 'Draft preview' });
+      await preview.getByRole('heading', { name: type, exact: true }).waitFor();
+      await preview.getByText('Cliente de prueba', { exact: true }).waitFor();
+      await preview.getByText('Sitio de prueba', { exact: true }).waitFor();
+      const label = preview.getByText(type + ' total', { exact: true });
+      assert.equal(await label.locator('..').locator('dd').innerText(), total);
+      await preview.getByRole('button', { name: 'Back to editor' }).click();
+    };
     for (const [route, heading] of [['finance', 'Finance Center'], ['banking', 'Banking Monitor'], ['payments', 'Payments & Allocation']]) {
       await page.goto(origin + '/' + route + '/?legacy');
       await page.getByRole('heading', { name: heading, exact: true }).waitFor();
@@ -236,20 +264,61 @@ async function run() {
     await page.goto(origin + '/payments/?role=auditor');
     await page.getByText('You need access to payments and deposits.').waitFor();
     await page.goto(origin + '/estimates/');
+    // Even with pending CRM and catalog reads, the editor accepts typing and keeps it.
+    await page.evaluate(() => { window.directoryGate = new Promise(resolve => { window.releaseDirectories = resolve; }); });
     await button('New Estimate').click();
-    await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
+    await combo('Customer').fill('Cliente');
+    assert.equal(await page.getByRole('heading', {name: 'Estimate Register'}).count(), 0);
+    assert.equal(await page.getByLabel('Find customer').count(), 0);
+    assert.equal(await page.getByLabel('Search catalog').count(), 0);
+    assert.equal(await page.getByLabel('Issue date', {exact: true}).inputValue(), day);
+    assert.equal(await page.getByLabel('Valid until', {exact: true}).count(), 1);
+    assert.equal(await page.getByLabel('Due date', {exact: true}).count(), 0);
+    assert.equal(await page.evaluate(() => window.directoryReads.some(r => r.name === 'properties')), false);
+    await page.evaluate(() => window.releaseDirectories());
+    await option('Cliente de prueba').waitFor();
+    assert.equal(await combo('Customer').inputValue(), 'Cliente');
+    await combo('Customer').press('ArrowDown');
+    await combo('Customer').press('Enter');
     await page.getByLabel('Property', { exact: true }).selectOption('site');
-    await page.getByLabel('Item 1', { exact: true }).selectOption('split');
+    assert.equal(await page.evaluate(() => window.directoryReads.find(r => r.name === 'properties')?.options?.whereEqual?.value), 'demo-client');
+    await button('+ New property').click();
+    const propertyDialog = page.getByRole('dialog', { name: 'New property' });
+    await propertyDialog.getByLabel(/Calle \/ barrio/).waitFor();
+    await propertyDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(await combo('Property').inputValue(), 'site');
+    await chooseItem(1, 'split');
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     assert.equal(await button('Use this account for future sales of this item').count(), 0);
     await button('Add Line').click();
-    await page.getByLabel('Item 2', { exact: true }).selectOption('service');
+    await chooseItem(2, 'service');
+    assert.ok((await combo('Item 1').inputValue()).includes('Split de prueba'));
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
-    await button('Review Amounts').click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await checkPreview('Estimate', 'Afl 1,250.00');
+    await button('Review estimate').click();
+    await button('Issue Estimate').waitFor();
+    await button('Issue Estimate').dispatchEvent('click', { detail: 2 });
+    assert.equal(await button('Issue Estimate').count(), 1, 'Repeated review click must not issue');
+    await page.getByLabel('Quantity', { exact: true }).first().press('Enter');
+    assert.equal(await button('Issue Estimate').count(), 1, 'Enter must not issue a reviewed estimate');
+    await button('Save draft').click();
+    await page.getByText('Draft saved in this tab.').waitFor();
+    assert.equal([...db.store.keys()].filter(key => key.includes('/documents/')).length, 0);
+    await button('Close').click();
+    await button('New Estimate').click();
+    await button('Resume draft').click();
+    assert.equal(await page.getByLabel('Property', { exact: true }).inputValue(), 'site');
+    assert.ok((await combo('Item 1').inputValue()).includes('Split de prueba'));
+    assert.ok((await combo('Item 2').inputValue()).includes('Instalación de prueba'));
+    assert.equal(await button('Issue Estimate').count(), 0);
+    await button('Review estimate').click();
     await button('Issue Estimate').click();
     await button('Edit Estimate').click();
+    assert.equal(await button('Save draft').count(), 0);
+    await page.getByText('Terms & notes', { exact: true }).click();
     await page.getByLabel('Terms', { exact: true }).fill('Instalación en planta baja');
-    await button('Review Amounts').click();
+    await button('Review estimate').click();
     await button('Save Revision').click();
     await button('Record Approval').click();
     await page.getByLabel('Customer approval reference').fill('FIRMA-001');
@@ -379,9 +448,14 @@ async function run() {
       receivedDate: day,
     });
     await page.goto(origin + '/invoices/?appointmentId=visit');
+    await page.getByRole('heading', { name: 'Invoice Appointment', exact: true, level: 1 }).waitFor();
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
+    assert.equal(await button('Save draft').count(), 0);
+    await checkPreview('Invoice', 'Afl 125.00');
+    await button('Refresh appointment').click();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 75.00', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.directoryReads), []);
     assert.equal(await button('New Credit Note').count(), 0);
     assert.equal(await button('Record Payment').count(), 0);
     assert.equal([...db.store.keys()].filter((k) => k.startsWith('payments/')).length, 2);
@@ -414,21 +488,22 @@ async function run() {
     db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-split', policy);
     const discount = page.getByLabel('Line discount (Afl)', { exact: true });
     const fillDiscount = async (value) => {
-      await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
-      await page.getByLabel('Item 1', { exact: true }).selectOption('split');
+      await chooseClient();
+      await chooseItem(1, 'split');
       assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
       await discount.fill(value);
     };
     await page.goto(origin + '/estimates/');
     await button('New Estimate').click();
     await fillDiscount('99.99');
+    assert.equal(await button('Resume draft').count(), 0, 'Issuing the estimate clears the draft');
     await page.getByLabel('Quantity', { exact: true }).fill('2');
-    await button('Review Amounts').click();
+    await button('Review estimate').click();
     await button('Issue Estimate').click();
     await button('Edit Estimate').click();
     assert.equal(await discount.inputValue(), '99.99');
     await discount.fill('100.25');
-    await button('Review Amounts').click();
+    await button('Review estimate').click();
     await button('Save Revision').click();
     await button('Record Approval').waitFor();
     assert.equal(await button('Record Deposit').count(), 0);
@@ -509,7 +584,7 @@ async function run() {
     await page.reload();
     await button('New Invoice').click();
     await fillDiscount('10.50');
-    await button('Review Amounts').click();
+    await button('Review invoice').click();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 989.50', { exact: true }).waitFor();
 
@@ -527,25 +602,31 @@ async function run() {
     // Price per metre and chargeable quantity stay separate from the size of the roll.
     await page.goto(origin + '/invoices/');
     await button('New Invoice').click();
-    await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
+    await chooseClient();
     await page.getByLabel('Property', { exact: true }).selectOption('site');
-    await page.getByLabel('Item 1', { exact: true }).selectOption('wire');
+    await chooseItem(1, 'wire');
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     const metres = page.getByLabel('Meters used');
     await metres.fill('10.125');
     assert.equal(await metres.evaluate((el) => el.validity.valid), true);
     await metres.fill('10');
     await button('Add Line').click();
-    await page.getByLabel('Item 2', { exact: true }).selectOption('mount');
+    await chooseItem(2, 'mount', 'DEMO-BRACKET-67');
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     const pieces = page.getByLabel('Quantity (unit)');
     await pieces.fill('0.5');
     assert.equal(await pieces.evaluate((el) => el.validity.stepMismatch), true);
     await pieces.fill('1');
-    await button('Review Amounts').click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await checkPreview('Invoice', 'Afl 120.00');
+    await button('Review invoice').click();
     await page.getByText('Cable de señal · 10 m × Afl 10.00 / m = Afl 100.00', { exact: true }).waitFor();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 120.00', { exact: true }).waitFor();
+    const issuedId = await page.locator('section h2').first().innerText();
+    const issuedDocument = db.read('commercialWorkspaces/DEMAC/documents/' + issuedId);
+    assert.equal(issuedDocument.terms, 'Due on delivery');
+    assert.equal(issuedDocument.dueDate, '');
     await button('Reserve Stock').first().click();
     const location = page.getByLabel('Location with 10 m available');
     await location.selectOption('VAN-1');
@@ -596,11 +677,11 @@ async function run() {
     // A quote can predict fractional lengths without reserving any roll.
     await page.goto(origin + '/estimates/');
     await button('New Estimate').click();
-    await page.getByLabel('Customer', { exact: true }).selectOption('demo-client');
-    await page.getByLabel('Item 1', { exact: true }).selectOption('wire');
+    await chooseClient();
+    await chooseItem(1, 'wire');
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     await page.getByLabel('Estimated meters').fill('1.25');
-    await button('Review Amounts').click();
+    await button('Review estimate').click();
     await page.getByText('Cable de señal · 1.25 m × Afl 10.00 / m = Afl 12.50', { exact: true }).waitFor();
     await button('Issue Estimate').click();
     await button('Record Approval').waitFor();
@@ -611,33 +692,41 @@ async function run() {
     await page.goto(origin + '/invoices/?role=office_operator');
     await page.getByText('Paid', { exact: true }).first().waitFor();
     await button('New Invoice').click();
-    await page.getByLabel('Find customer').fill('0000001');
-    assert.equal(await page.getByRole('option', {name:/Example Services · Test Contact/}).count(),1);
-    await page.getByLabel('Customer', { exact:true }).selectOption('company');
-    const item = page.getByLabel('Item 1', { exact:true });
+    await combo('Customer').fill('0000001');
+    const matches = page.getByRole('option', {name:/Example Services.*Test Contact/});
+    await matches.first().waitFor();
+    assert.equal(await matches.count(), 1);
+    await matches.click();
     const desc = page.getByLabel('Customer-facing description');
-    await item.selectOption('maintenance');
+    await chooseItem(1, 'maintenance');
     assert.equal(await desc.inputValue(),'Standard cleaning and inspection');
     await desc.fill('Previous item description');
-    await item.selectOption('split');
+    await chooseItem(1, 'split');
     assert.equal(await desc.inputValue(),'');
-    await item.selectOption('maintenance');
+    await chooseItem(1, 'maintenance');
     assert.equal(await page.getByLabel('Income account', {exact:true}).count(),0);
-    await page.getByLabel('Terms',{exact:true}).fill('Net 30');
+    const terms = combo('Terms');
+    assert.equal(await terms.locator('option:checked').innerText(), 'Due on delivery');
+    assert.equal(await page.getByLabel('Due date',{exact:true}).count(),0);
+    await terms.selectOption({label:'Net 30'});
     const due = page.getByLabel('Due date',{exact:true});
     const plusDays = (n) => new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
     assert.equal(await due.inputValue(), plusDays(30));
+    const issued = page.getByLabel('Issue date', {exact:true});
+    await issued.fill(plusDays(-1));
+    assert.equal(await due.inputValue(), plusDays(29));
+    await issued.fill(day);
     await due.fill(plusDays(14));
-    await page.getByLabel('Terms',{exact:true}).fill('Net 15');
+    await terms.selectOption({label:'Net 15'});
     assert.equal(await due.inputValue(), plusDays(14));
     await due.fill('');
     assert.equal(await due.inputValue(), plusDays(15));
-    await button('Review Amounts').click();
+    await button('Review invoice').click();
     await page.getByText(/Ask Finance to set an active income account for “12K/).waitFor();
     assert.equal(await button('Issue Invoice').count(),0);
     db.write('commercialWorkspaces/DEMAC/itemAccounts/maintenance',
       {catalogItemId:'maintenance',accountId:'labor-split',version:1});
-    await button('Review Amounts').click();
+    await button('Review invoice').click();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 125.00',{exact:true}).waitFor();
     const id = await page.locator('section h2').first().innerText();
@@ -740,7 +829,7 @@ async function run() {
     assert.equal(await button('Edit Payment').count(),0);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, Net terms, current and past-due payments.',
+      'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, discounts and permissions, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',
     );
   } catch (error) {
     if (testPage) console.error((await testPage.locator('body').innerText()).slice(0, 3000));

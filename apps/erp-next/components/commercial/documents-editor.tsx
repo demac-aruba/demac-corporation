@@ -1,204 +1,174 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { commercialRequest } from '@/lib/commercial-workspace';
-import { getFirestoreDocument, listFirestoreCollection } from '@/lib/firebase/firestore-rest';
-import type { LiveCrmClient, LiveCrmProperty } from '@/lib/live-crm';
+import type { LiveCrmClient } from '@/lib/live-crm';
 import type { CatalogItem } from '@/lib/service-catalog';
 import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 import {
-  arubaDate,
-  discountTotal,
-  documentLabel,
-  billingName,
-  invoiceDueDate,
-  money,
-  parseAfl,
-  saleQuantity,
-  saleUnit,
-  saleRate,
-  type AppointmentSource,
-  type DocumentType,
-  type CommercialDocument,
-  type QuotedSale,
+  arubaDate, discountTotal, documentLabel, billingName, invoiceDueDate, money, parseAfl, saleQuantity,
+  saleUnit, saleRate, type DocumentType, type CommercialDocument, type QuotedSale,
 } from './documents-types';
-import styles from './documents.module.css';
+import { useDocumentDirectories } from './document-directories';
+import { blankRow, discardDraft, paymentTerms, readDraft, saveDraft, type FormData, type Row, type Term } from './document-drafts';
+import { catalogRateCents, priceLine } from './document-prices';
+import { DraftPreview, Icon, Totals, numberText, type DisplayLine } from './document-presentation';
+import { DocumentProperty } from './document-property';
+import { DocumentSearch } from './document-search';
+import s from './document-editor.module.css';
 
 export type SubmitCommand = (action: string, data: Record<string, unknown>) => Promise<void>;
-type Row = {
-  key: string;
-  catalogItemId: string;
-  quantity: string;
-  discount: string;
-  btu: string;
-  description: string;
-};
-function blankRow(): Row {
-  return {
-    key: crypto.randomUUID(),
-    catalogItemId: '',
-    quantity: '1',
-    discount: '',
-    btu: '',
-    description: '',
-  };
-}
-type Directories = {
-  customers: LiveCrmClient[];
-  properties: LiveCrmProperty[];
-  catalog: CatalogItem[];
-};
-const byName = (a: { name?: string }, b: { name?: string }) => (a.name || '').localeCompare(b.name || '');
-function customerName(c: LiveCrmClient) {
-  const name = billingName(c) || c.id;
-  const contact = c.name?.trim();
-  return [name, contact && contact !== name ? contact : '', c.phone].filter(Boolean).join(' · ');
+const keyOf = (item: { id: string }) => item.id;
+const customerTitle = (c: LiveCrmClient) => billingName(c) || c.id;
+const customerDetails = (c: LiveCrmClient) =>
+  [c.name?.trim() !== billingName(c) ? c.name : '', c.phone || c.whatsapp].filter(Boolean).join(' · ');
+const customerSearch = (c: LiveCrmClient) =>
+  [c.name, c.company, c.legalName, c.displayName, c.companyName, c.phone, c.whatsapp, c.email].filter(Boolean).join(' ');
+const itemTitle = (i: CatalogItem) => i.name || i.sku || i.id;
+const itemDetails = (i: CatalogItem) => [i.sku, i.category].filter(Boolean).join(' · ');
+function itemRate(item: CatalogItem) {
+  const cents = catalogRateCents(item);
+  return cents === null ? 'On review' : money(cents);
 }
 
-export function DocumentEditor({
-  type,
-  initial,
-  canDiscount,
-  appointmentId,
-  locked,
-  onSubmit,
-  onCancel,
-}: {
-  type: DocumentType;
-  canDiscount: boolean;
-  initial: CommercialDocument | null;
-  appointmentId: string;
-  locked: boolean;
-  onSubmit: SubmitCommand;
-  onCancel: () => void;
+function initialValues(initial: CommercialDocument | null): FormData {
+  return {
+    customerId: initial?.customerId || '', propertyId: initial?.propertyId || '',
+    date: initial?.date || arubaDate(), manualDueDate: initial?.dueDate || '',
+    term: 'Due on delivery', notes: initial?.terms || '',
+    rows: initial?.lines.map(line => ({
+      key: line.id, catalogItemId: line.catalogItemId, quantity: String(line.quantity),
+      discount: line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
+      btu: line.btu ? String(line.btu) : '', description: line.description || '',
+    })) || [blankRow()],
+  };
+}
+
+export function DocumentEditor({ type, initial, uid, authorized, canDiscount, appointmentId, locked, onSubmit, onCancel }: {
+  type: DocumentType; initial: CommercialDocument | null; uid: string; authorized: boolean;
+  canDiscount: boolean; appointmentId: string; locked: boolean; onSubmit: SubmitCommand; onCancel: () => void;
 }) {
-  const [dirs, setDirs] = useState<Directories | null>(null),
-    [source, setSource] = useState<AppointmentSource | null>(null);
-  const [loading, setLoading] = useState(false),
-    [error, setError] = useState(''),
-    [refresh, setRefresh] = useState(0);
-  const [customerId, setCustomer] = useState(initial?.customerId || ''),
-    [propertyId, setProperty] = useState(initial?.propertyId || '');
-  const [customerQuery, setCustomerQuery] = useState(''),
-    [itemQuery, setItemQuery] = useState('');
-  const [date, setDate] = useState(initial?.date || arubaDate()),
-    [manualDueDate, setDue] = useState(initial?.dueDate || ''),
-    [terms, setTerms] = useState(initial?.terms || '');
-  const [rows, setRows] = useState<Row[]>(
-      () =>
-        initial?.lines.map((line) => ({
-          key: line.id,
-          catalogItemId: line.catalogItemId,
-          quantity: String(line.quantity),
-          discount: line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
-          btu: line.btu ? String(line.btu) : '',
-          description: line.description || '',
-        })) || [],
-    ),
-    [quote, setQuote] = useState<QuotedSale | null>(null);
-  const suggestedDueDate = type === 'invoice' ? invoiceDueDate(date, terms) : '';
-  const dueDate = manualDueDate || suggestedDueDate;
-  const overlongDescription = rows.some(row => row.description.length > 1000);
-  const discountCents = quote ? discountTotal(quote.lines) : 0;
-  const discountLocked = !canDiscount && (!!initial?.lines.some((line) => line.discountCents)
-    || rows.some((row) => row.discount !== ''));
-  useEffect(() => {
-    let current = true;
-    setError('');
-    setLoading(true);
-    setQuote(null);
-    const sourceRead = appointmentId
-      ? commercialRequest<{ source: AppointmentSource }>('get_appointment_source', { appointmentId })
-      : Promise.resolve(null);
-    void Promise.all([
-      appointmentId
-        ? sourceRead.then(async (r) => {
-            const c = r && (await getFirestoreDocument<LiveCrmClient>('clients', r.source.customerId));
-            return c ? [c] : [];
-          })
-        : listFirestoreCollection<LiveCrmClient>('clients', 1000),
-      appointmentId
-        ? sourceRead.then(async (r) => {
-            const p =
-              r?.source.propertyId &&
-              (await getFirestoreDocument<LiveCrmProperty>('properties', r.source.propertyId));
-            return p ? [p] : [];
-          })
-        : listFirestoreCollection<LiveCrmProperty>('properties', 1000),
-      appointmentId
-        ? Promise.resolve([] as CatalogItem[])
-        : listFirestoreCollection<CatalogItem>('services', 1000),
-      sourceRead,
-    ])
-      .then(([customers, properties, catalog, response]) => {
-        if (!current) return;
-        setDirs({
-          customers: customers.filter((c) => c.active !== false).sort(byName),
-          properties: properties.filter((p) => p.active !== false).sort(byName),
-          catalog: catalog.filter((i) => i.active !== false).sort(byName),
-        });
-        if (response) {
-          setSource(response.source);
-        } else setRows((prev) => (prev.length ? prev : [blankRow()]));
-      })
-      .catch((e) => {
-        if (current) setError(e instanceof Error ? e.message : 'Could not load document details.');
-      })
-      .finally(() => {
-        if (current) setLoading(false);
-      });
-    return () => {
-      current = false;
+  const invoice = type === 'invoice';
+  const label = documentLabel[type];
+  const title = appointmentId ? 'Invoice Appointment' : initial ? 'Edit ' + initial.number : 'New ' + label;
+  const standalone = !appointmentId && !initial;
+  const [form, setForm] = useState(() => initialValues(initial));
+  const { rows, date, customerId, propertyId, term, notes, manualDueDate } = form;
+  const [draft, setDraft] = useState<FormData | 'unreadable' | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [quote, setQuote] = useState<QuotedSale | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
+  const [focusRow, setFocusRow] = useState('');
+  const guard = useRef(false);
+  const dirs = useDocumentDirectories(uid, appointmentId, customerId);
+  const { catalog, source, properties, customers, loading } = dirs;
+  const resolvedCustomerId = source?.customerId ?? customerId;
+  const resolvedPropertyId = source?.propertyId ?? propertyId;
+  const customer = useMemo(() => customers.find(c => c.id === resolvedCustomerId), [resolvedCustomerId, customers]);
+  const property = properties.find(p => p.id === resolvedPropertyId);
+  const itemIndex = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog]);
+  const terms = !invoice || term === 'custom' ? notes : term;
+  const dueDate = manualDueDate || (invoice ? invoiceDueDate(date, terms) : '');
+  const discountLocked = !canDiscount && (!!initial?.lines.some(line => line.discountCents) || rows.some(row => row.discount !== ''));
+  const overlongDescription = rows.some(r => r.description.length > 1000);
+  const busy = locked || checking;
+  const blocked = busy || !authorized || !!dirs.error || !!draft || discountLocked || overlongDescription ||
+    (appointmentId ? !source : loading.properties);
+  const selectedRows = rows.map(row => itemIndex.get(row.catalogItemId));
+  const estimates = rows.map((row, i) => priceLine(selectedRows[i], row));
+  const incomplete = estimates.some((p, i) => rows[i].catalogItemId && p.totalCents === null);
+  const discount = quote ? discountTotal(quote.lines) : estimates.some(p => p.discountCents === null)
+    ? null : estimates.reduce((sum, p) => sum + (p.discountCents ?? 0), 0);
+  const total = source?.totalCents ?? quote?.totalCents ??
+    (incomplete ? null : estimates.reduce((sum, p) => sum + (p.totalCents ?? 0), 0));
+  const amounts = { type, discount, total, received: source?.receivedCents };
+  const party = source?.customerName || (customer ? customerTitle(customer) : '');
+  const site = source?.propertyName || property?.name || property?.address || '';
+  const lines: DisplayLine[] = source ? source.lines.map(line => ({
+    name: line.label || line.catalogItemId, quantity: saleQuantity(line), description: line.description || '',
+    unitCents: line.unitCents, totalCents: line.totalCents,
+  })) : rows.map((r, i) => {
+    const confirmed = quote?.lines[i];
+    return {
+      name: confirmed?.label || selectedRows[i]?.name || '', description: confirmed?.description ?? r.description,
+      quantity: confirmed ? saleQuantity(confirmed) : [r.quantity, saleUnit(selectedRows[i]?.inventoryUnit)].filter(Boolean).join(' '),
+      unitCents: confirmed?.unitCents ?? estimates[i].unitCents, totalCents: confirmed?.totalCents ?? estimates[i].totalCents,
     };
-  }, [appointmentId, refresh]);
-  const updateRow = (index: number, fields: Partial<Row>) =>
-    setRows((all) => all.map((v, i) => (i === index ? { ...v, ...fields } : v)));
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!dirs || locked || loading || discountLocked || overlongDescription) return;
+  });
+
+  useEffect(() => {
+    if (!standalone || !authorized || locked) return;
+    try { setDraft(readDraft(window.sessionStorage, uid, type)); }
+    catch { setDraft('unreadable'); }
+  }, [standalone, authorized, uid, type]); // A pending submission must never be replaced by a draft.
+
+  function change(values: Partial<FormData>) {
+    setQuote(null);
+    setError('');
+    setSaved(false);
+    setForm(old => ({ ...old, ...values }));
+  }
+  function updateRow(index: number, fields: Partial<Row>) {
+    change({ rows: rows.map((r, i) => i === index ? { ...r, ...fields } : r) });
+  }
+  function save() {
+    if (!standalone || busy || !authorized || draft) return;
+    try {
+      saveDraft(window.sessionStorage, uid, type, form);
+      setError('');
+      setSaved(true);
+    } catch { setError('Could not save in this tab. Keep this document open.'); }
+  }
+  function discard() {
+    try { discardDraft(window.sessionStorage, uid, type); setDraft(null); }
+    catch { setError('Could not clear the draft. Check browser storage.'); }
+  }
+  function addLine() {
+    if (rows.length >= 60 || busy) return;
+    const row = blankRow();
+    setFocusRow(row.key);
+    change({ rows: [...rows, row] });
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (blocked || guard.current || event.target !== event.currentTarget) return;
+    // An implicit Enter inside the form must not issue a document.
+    if ((source || quote) && !(event.nativeEvent as SubmitEvent).submitter) return;
+    guard.current = true;
+    setChecking(true);
     setError('');
     try {
       if (appointmentId) {
         if (!source) throw Error('Reload the confirmed appointment closeout.');
         await onSubmit('create_appointment_invoice', {
-          appointmentId,
-          expectedChargeVersion: source.chargeVersion,
-          date,
-          dueDate,
-          terms,
+          appointmentId, expectedChargeVersion: source.chargeVersion, date, dueDate, terms,
         });
         return;
       }
+      if (!customer) throw Error('Choose a customer from the search results.');
+      if (propertyId && !property) throw Error('Choose an active property for this customer.');
       const data = {
-        customerId,
-        propertyId,
-        date,
-        dueDate,
-        terms,
+        customerId, propertyId, date, dueDate, terms,
         lines: rows.map(({ catalogItemId, quantity, btu, description, discount }, index) => {
+          if (!selectedRows[index]) throw Error('Choose a product or service on line ' + (index + 1) + '.');
           const cents = discount === '' ? 0 : parseAfl(discount);
-          if (cents === null)
-            throw Error(`Check the discount on line ${index + 1}. Use up to two decimal places.`);
-          return {
-            catalogItemId,
-            quantity: Number(quantity),
-            ...(cents ? { discountCents: cents } : {}),
-            ...(btu ? { btu: Number(btu) } : {}),
-            description,
-          };
+          if (cents === null) throw Error('Check the discount on line ' + (index + 1) + '. Use up to two decimal places.');
+          return { catalogItemId, quantity: Number(quantity), ...(cents ? { discountCents: cents } : {}),
+            ...(btu ? { btu: Number(btu) } : {}), description };
         }),
       };
       if (!quote) {
-        setLoading(true);
-        const result = await commercialRequest<{ quote: QuotedSale }>('quote_document', data);
+        const result = await commercialRequest<{ quote: QuotedSale }>('quote_document', data, undefined, uid);
         if (result.quote.lines.length !== data.lines.length || result.quote.lines.some(
           (line, i) => (line.discountCents ?? 0) !== (data.lines[i].discountCents ?? 0),
         )) throw Error('Some discounts are unconfirmed. Review the amounts before issuing the document.');
         setQuote(result.quote);
       } else {
         await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
-          ...data,
-          quoteToken: quote.quoteToken,
+          ...data, quoteToken: quote.quoteToken,
           ...(initial ? { estimateId: initial.id, expectedVersion: initial.version } : {}),
         });
       }
@@ -206,313 +176,193 @@ export function DocumentEditor({
       setQuote(null);
       setError(e instanceof Error ? e.message : 'Could not complete the request.');
     } finally {
-      setLoading(false);
+      guard.current = false;
+      setChecking(false);
     }
   }
-  const query = customerQuery.trim().toLocaleLowerCase();
-  const digits = /^[+() .0-9-]+$/.test(query) ? query.replace(/\D/g, '') : '';
-  const clients = dirs?.customers.filter(c =>
-    c.id === customerId || customerName(c).toLocaleLowerCase().includes(query) ||
-    (digits && [c.phone, c.whatsapp].some(phone => String(phone || '').replace(/\D/g, '').includes(digits)))
-  ) || [];
-  const catalog =
-    dirs?.catalog.filter((i) =>
-      (i.name + ' ' + (i.sku || '')).toLocaleLowerCase().includes(itemQuery.toLocaleLowerCase()),
-    ) || [];
-  return (
-    <section className={styles.panel}>
-      <header className={styles.panelHead}>
-        <h2>
-          {appointmentId
-            ? 'Invoice Appointment'
-            : initial
-              ? 'Edit ' + initial.number
-              : 'New ' + documentLabel[type]}
-        </h2>
-        <button type="button" className="btn" disabled={locked || loading} onClick={onCancel}>
-          Close
-        </button>
-      </header>
-      {error && (
-        <p role="alert" className={styles.error}>
-          {error}{' '}
-          <button className="btn" disabled={locked || loading} onClick={() => setRefresh((x) => x + 1)}>
-            Refresh Data
-          </button>
-        </p>
-      )}
-      {discountLocked ? (
-        <p role="alert" className={styles.error}>
-          You need Finance permissions to edit this discounted estimate.
-        </p>
-      ) : !dirs ? (
-        <p role="status">{loading ? 'Loading document details…' : 'Waiting for document details.'}</p>
-      ) : (
-        <form onSubmit={submit} onChange={() => setQuote(null)}>
-          <fieldset disabled={locked || loading} className={styles.fields}>
-            {source ? (
-              <div className={styles.summary}>
-                <strong>
-                  {source.customerName ||
-                    customerName(
-                      dirs.customers.find((c) => c.id === source.customerId) || { id: source.customerId },
-                    )}
-                </strong>
-                <span>
-                  {source.propertyName || dirs.properties.find((p) => p.id === source.propertyId)?.name}
-                </span>
-              </div>
-            ) : (
-              <div className={styles.grid}>
-                <label>
-                  Find customer
-                  <input
-                    value={customerQuery}
-                    onChange={(e) => setCustomerQuery(e.target.value)}
-                    placeholder="Name or phone number"
-                  />
-                </label>
-                <label>
-                  Customer
-                  <select
-                    disabled={!!initial}
-                    aria-label="Customer"
-                    required
-                    value={customerId}
-                    onChange={(e) => {
-                      setCustomer(e.target.value);
-                      setProperty('');
-                    }}
-                  >
-                    <option value="">Select a customer</option>
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {customerName(c)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Property
-                  <select
-                    disabled={!!initial}
-                    aria-label="Property"
-                    value={propertyId}
-                    onChange={(e) => setProperty(e.target.value)}
-                  >
-                    <option value="">No property assigned</option>
-                    {dirs.properties
-                      .filter((p) => p.clientId === customerId)
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name || p.address || p.id}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              </div>
-            )}
-            <div className={styles.grid}>
-              <label>
-                Issue date
-                <input
-                  type="date"
-                  max={arubaDate()}
-                  disabled={!!initial}
-                  required
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                />
-              </label>
-              <label>
-                {type === 'estimate' ? 'Valid until' : 'Due date'}
-                <input type="date" min={date} value={dueDate} onChange={(e) => setDue(e.target.value)} />
-              </label>
+
+  return <section className={s.editor}>
+    <div className={s.crumb}><button type="button" disabled={busy} onClick={onCancel}>{label}s</button><Icon name="chevron" />{title}</div>
+    <header className={s.heading}>
+      <h1>{title}</h1><span className={s.badge}>{initial ? 'Revision' : 'Draft'}</span>
+      <div className={s.actions}>
+        <button className={s.secondary} type="button" disabled={busy || !!draft || !authorized}
+          onClick={() => setPreview(true)}><Icon name="eye" />Preview</button>
+        <button className={s.close} type="button" aria-label="Close" disabled={busy} onClick={onCancel}><Icon name="close" /></button>
+      </div>
+    </header>
+    {draft ? <div className={s.panel}>
+      <div className={s.heading}>
+        <strong>{draft === 'unreadable' ? 'This saved draft could not be read.' : 'You have a draft in this tab.'}</strong>
+        <div className={s.actions}>
+          <button type="button" disabled={busy} className={s.secondary} onClick={discard}>Discard draft</button>
+          {draft !== 'unreadable' && <button type="button" className={s.primary} disabled={busy}
+            onClick={() => { change(draft); setDraft(null); }}>Resume draft</button>}
+        </div>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div> : <form className={s.form} onSubmit={submit} onKeyDown={event => {
+      if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+    }}>
+      {dirs.error && <div className={s.error} role="alert">{dirs.error}
+        <button type="button" className={s.secondary} disabled={busy} onClick={() => { setQuote(null); dirs.refresh(); }}>Refresh Data</button>
+      </div>}
+      <fieldset className={s.fields} disabled={busy}>
+        <div className={s.panel}>
+          <div className={s.meta}>
+            <div className={s.field}>
+              <span>Customer</span>
+              {appointmentId ? <strong>{party || (loading.source ? 'Loading…' : '—')}</strong> :
+                <DocumentSearch label="Customer" placeholder="Search by name or phone" items={customers} selected={customer}
+                  keyOf={keyOf} titleOf={customerTitle} detailOf={customerDetails} searchText={customerSearch}
+                  loading={loading.customers} disabled={!!initial || busy || (!!customerId && !customer && loading.customers)}
+                  onSelect={c => { if (c?.id !== customerId) change({ customerId: c?.id || '', propertyId: '' }); }} />}
             </div>
-            <h3>Products, Services and Labor</h3>
-            {!source && canDiscount && (
-              <p>Each discount in Afl applies once to the line total.</p>
-            )}
-            {!source && (
-              <label>
-                Search catalog
-                <input
-                  value={itemQuery}
-                  onChange={(e) => setItemQuery(e.target.value)}
-                  placeholder="Name or SKU"
-                />
-              </label>
-            )}
-            {source
-              ? source.lines.map((line) => (
-                  <div className={styles.entry} key={line.id}>
-                    <strong>{line.label || line.description || line.catalogItemId}</strong>
-                    <span>
-                      {saleQuantity(line)} × {saleRate(line)} · {money(line.totalCents)}
-                    </span>
-                  </div>
-                ))
-              : rows.map((row, index) => {
-                  const selected = dirs.catalog.find((item) => item.id === row.catalogItemId);
-                  const wholeUnits = selected?.itemType === 'Producto'
-                    && (isPieceUnit(selected.inventoryUnit)
-                      || (selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable'));
-                  const metered = selected?.itemType === 'Producto' && !wholeUnits && isMeterUnit(selected.inventoryUnit);
-                  return (
-                    <div key={row.key} className={styles.entry}>
-                      <div className={styles.grid}>
-                        <label>
-                          Item {index + 1}
-                          <select
-                            aria-label={`Item ${index + 1}`}
-                            value={row.catalogItemId}
-                            required
-                            onChange={(e) =>
-                              updateRow(index, {
-                                catalogItemId: e.target.value,
-                                discount: '',
-                                btu: '',
-                                description: dirs.catalog.find((item) => item.id === e.target.value)?.description || '',
-                              })
-                            }
-                          >
-                            <option value="">Select an item</option>
-                            {selected && !catalog.includes(selected) && (
-                              <option value={selected.id}>{selected.name}</option>
-                            )}
-                            {catalog.map((i) => (
-                              <option key={i.id} value={i.id}>
-                                {i.name}
-                                {i.sku ? ' · ' + i.sku : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label>
-                          {metered ? (type === 'invoice' ? 'Meters used' : 'Estimated meters')
-                            : 'Quantity' + (selected?.inventoryUnit ? ' (' + saleUnit(selected.inventoryUnit) + ')' : '')}
-                          <input
-                            type="number"
-                            inputMode={wholeUnits ? 'numeric' : 'decimal'}
-                            min={wholeUnits ? '1' : '0.001'}
-                            step={wholeUnits ? '1' : '0.001'}
-                            required
-                            value={row.quantity}
-                            onChange={(e) => updateRow(index, { quantity: e.target.value })}
-                          />
-                        </label>
-                        {selected?.pricingDefinition?.mode === 'tiered_btu' || selected?.serviceDefinition ? (
-                          <label>
-                            Capacity (BTU)
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={row.btu}
-                              required={selected?.pricingDefinition?.mode === 'tiered_btu'}
-                              onChange={(e) => updateRow(index, { btu: e.target.value })}
-                            />
-                          </label>
-                        ) : null}
-                        {canDiscount && (
-                          <label>
-                            Line discount (Afl)
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              min="0"
-                              step="0.01"
-                              placeholder="0.00"
-                              disabled={!row.catalogItemId}
-                              value={row.discount}
-                              onChange={(e) => updateRow(index, { discount: e.target.value })}
-                            />
-                          </label>
-                        )}
-                      </div>
-                      {metered && (
-                        <small>This item is priced per meter. Add a separate line for each roll.</small>
-                      )}
-                      <label>
-                        Customer-facing description
-                        <input
-                          value={row.description}
-                          maxLength={1000}
-                          onChange={(e) => updateRow(index, { description: e.target.value })}
-                        />
-                      </label>
-                      {row.description.length > 1000 &&
-                        <p role="alert" className={styles.error}>Shorten this description to 1,000 characters or fewer.</p>}
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={rows.length === 1}
-                        onClick={() => {
-                          setQuote(null);
-                          setRows((all) => all.filter((r) => r.key !== row.key));
-                        }}
-                      >
-                        Remove Line
-                      </button>
-                    </div>
-                  );
-                })}
-            {!source && (
-              <button
-                type="button"
-                className="btn"
-                disabled={rows.length >= 60}
-                onClick={() => {
-                  setQuote(null);
-                  setRows((all) => [...all, blankRow()]);
-                }}
-              >
-                Add Line
-              </button>
-            )}
-            <label>
-              Terms
-              <textarea aria-label="Terms" value={terms} rows={2} maxLength={1500} onChange={(e) => setTerms(e.target.value)} />
+            <div className={s.field}>
+              <div className={s.propertyTitle}><label htmlFor="doc-property">Property</label>
+                {!initial && !appointmentId && <DocumentProperty key={customerId} customerId={customerId} customerName={party}
+                  disabled={busy || !authorized || !customer || loading.properties || !!dirs.error}
+                  onCreated={p => { dirs.addProperty(p); change({ propertyId: p.id }); }} />}</div>
+              {appointmentId ? <strong>{site || '—'}</strong> : <div className={s.property}>
+                <Icon name="pin" />
+                <select className={s.input} id="doc-property" disabled={!customer || !!initial || loading.properties}
+                  value={propertyId} onChange={e => change({ propertyId: e.target.value })}>
+                  <option value="">{loading.properties ? 'Loading properties…' : 'No property assigned'}</option>
+                  {propertyId && !property && <option value={propertyId} disabled>{loading.properties ? 'Loading…' : 'Unavailable property'}</option>}
+                  {properties.map(p => <option key={p.id} value={p.id}>{p.name || p.address || p.id}</option>)}
+                </select>
+              </div>}
+            </div>
+            <label className={s.field}>Issue date
+              <input className={s.input} type="date" required disabled={!!initial} max={arubaDate()} value={date}
+                onChange={e => change({ date: e.target.value })} />
             </label>
-            {type === 'invoice' && <small aria-live="polite">
-              {suggestedDueDate && !manualDueDate ? 'Due date calculated from terms · ' + suggestedDueDate
-                : manualDueDate ? 'Using the date you entered. Clear it to calculate from terms.'
-                : 'Enter Net 30, another net term in days or Due on receipt to calculate the due date.'}
-            </small>}
-            {quote && (
-              <div className={styles.summary} aria-live="polite">
-                <h3>Reviewed Amounts</h3>
-                {quote.lines.map((l, i) => (
-                  <p key={l.id || i}>
-                    {l.label} · {saleQuantity(l)} × {saleRate(l)}
-                    {!!l.discountCents && ' − ' + money(l.discountCents) + ' discount'}
-                    {' = ' + money(l.totalCents)}
-                  </p>
-                ))}
-                {discountCents > 0 && (
-                  <span>Subtotal {money(quote.totalCents + discountCents)} · Discounts −{money(discountCents)}</span>
-                )}
-                <strong>Total {money(quote.totalCents)}</strong>
-              </div>
-            )}
-            {source && (
-              <div className={styles.summary}>
-                <strong>Total {money(source.totalCents)}</strong>
-                <span>Received at appointment {money(source.receivedCents)}</span>
-              </div>
-            )}
-            <button type="submit" className="btn primary" disabled={overlongDescription || (!!appointmentId && !source)}>
-              {loading
-                ? 'Checking…'
-                : source || quote
-                  ? initial
-                    ? 'Save Revision'
-                    : 'Issue ' + documentLabel[type]
-                  : 'Review Amounts'}
-            </button>
-          </fieldset>
-        </form>
-      )}
-    </section>
-  );
+            {invoice ? <label className={s.field}>Terms
+              <select className={s.input} value={term} onChange={e => {
+                const next = e.target.value as Term;
+                change({ term: next, ...(next === 'Due on delivery' ? { manualDueDate: '' } : {}) });
+              }}>
+                {paymentTerms.map(value => <option key={value} value={value}>{value === 'custom' ? 'Custom' : value}</option>)}
+              </select>
+            </label> : <label className={s.field}>Valid until
+              <input className={s.input} type="date" min={date} value={manualDueDate} onChange={e => change({ manualDueDate: e.target.value })} />
+            </label>}
+          </div>
+          {invoice && term !== 'Due on delivery' && <div className={s.terms}>
+            {term === 'custom' && <label className={s.field}>Custom terms
+              <textarea className={s.input} maxLength={1500} value={notes} rows={1} onChange={e => change({ notes: e.target.value })} />
+            </label>}
+            <label className={s.field}>Due date
+              <input className={s.input} type="date" min={date} value={dueDate} onChange={e => change({ manualDueDate: e.target.value })} />
+            </label>
+          </div>}
+        </div>
+        <div className={s.panel}>
+          <div className={s.heading}>
+            <h2>Products &amp; services</h2>
+            {!appointmentId && <button type="button" className={s.primary} aria-label="Add Line" disabled={rows.length >= 60}
+              onClick={addLine}><Icon name="plus" />Add line</button>}
+          </div>
+          {appointmentId ? <div className={s.fixedLines}>
+            {source?.lines.map(line => <div className={s.previewLine} key={line.id}>
+              <strong>{line.label || line.description || line.catalogItemId}</strong>
+              <span>{saleQuantity(line)} × {saleRate(line)}</span><strong>{money(line.totalCents)}</strong>
+            </div>)}
+            {loading.source && <p role="status">Loading confirmed work…</p>}
+          </div> : <div className={s.grid} data-discount={canDiscount}>
+            <div className={s.headers} aria-hidden="true">
+              <span>#</span><span>Product / Service</span><span>Description</span>
+              <span>Qty</span><span>Rate (Afl)</span>{canDiscount && <span>Discount</span>}<span>Amount (Afl)</span><span />
+            </div>
+            {rows.map((row, i) => {
+              const selected = selectedRows[i], line = lines[i];
+              const whole = selected?.itemType === 'Producto' && (isPieceUnit(selected.inventoryUnit) ||
+                (selected.inventoryUse !== 'material' && selected.inventoryUse !== 'consumable'));
+              const metered = selected?.itemType === 'Producto' && !whole && isMeterUnit(selected.inventoryUnit);
+              const qtyLabel = metered ? (invoice ? 'Meters used' : 'Estimated meters') :
+                'Quantity' + (selected?.inventoryUnit ? ' (' + saleUnit(selected.inventoryUnit) + ')' : '');
+              return <div className={s.row} key={row.key}>
+                <div className={s.index}>{i + 1}</div>
+                <div className={s.item}>
+                  <DocumentSearch label={'Item ' + (i + 1)} placeholder="Search by name or SKU" items={catalog} selected={selected}
+                    keyOf={keyOf} titleOf={itemTitle} detailOf={itemDetails} priceOf={itemRate}
+                    inline autoFocus={focusRow === row.key} loading={loading.catalog}
+                    disabled={busy || (!!row.catalogItemId && !selected && loading.catalog)}
+                    onSelect={item => updateRow(i, {
+                      catalogItemId: item?.id || '', discount: '', btu: '', description: item?.description || '',
+                    })} />
+                  {row.catalogItemId && !selected && !loading.catalog && <small role="alert">Select an active item.</small>}
+                  {(selected?.pricingDefinition?.mode === 'tiered_btu' || selected?.serviceDefinition) && <label className={s.btu}>
+                    Capacity (BTU)<input type="number" min="1" step="1" value={row.btu}
+                      required={selected.pricingDefinition?.mode === 'tiered_btu'} onChange={e => updateRow(i, { btu: e.target.value })} />
+                  </label>}
+                  {metered && <small>Price per meter. One line per roll.</small>}
+                </div>
+                <div className={s.description}><textarea aria-label="Customer-facing description" rows={1} maxLength={1000}
+                  placeholder="Description" value={row.description} onChange={e => updateRow(i, { description: e.target.value })} />
+                  {row.description.length > 1000 && <small role="alert">Shorten this description to 1,000 characters or fewer.</small>}
+                </div>
+                <div className={s.qty} data-label="Qty">
+                  <input type="number" required aria-label={qtyLabel} inputMode={whole ? 'numeric' : 'decimal'}
+                    min={whole ? '1' : '0.001'} step={whole ? '1' : '0.001'} value={row.quantity}
+                    onChange={e => updateRow(i, { quantity: e.target.value })} />
+                  {selected?.inventoryUnit && <small>{saleUnit(selected.inventoryUnit)}</small>}
+                </div>
+                <div className={s.value} data-label="Rate (Afl)">{numberText(line.unitCents)}</div>
+                {canDiscount && <div className={s.discount} data-label="Discount">
+                  <input aria-label="Line discount (Afl)" type="number" inputMode="decimal" min="0" step="0.01"
+                    placeholder="0.00" disabled={!row.catalogItemId} value={row.discount}
+                    onChange={e => updateRow(i, { discount: e.target.value })} />
+                </div>}
+                <div className={s.amount} data-label="Amount (Afl)">{numberText(line.totalCents)}</div>
+                <div className={s.remove}>
+                  <button type="button" aria-label="Remove Line" title="Remove line" disabled={rows.length === 1}
+                    onClick={() => change({ rows: rows.filter(r => r.key !== row.key) })}><Icon name="trash" /></button>
+                </div>
+              </div>;
+            })}
+          </div>}
+          <div className={s.bottom}>
+            <div className={s.tools}>
+              {!invoice && <details><summary>Terms &amp; notes</summary>
+                <textarea aria-label="Terms" className={s.input} rows={3} maxLength={1500} value={notes}
+                  onChange={e => change({ notes: e.target.value })} /></details>}
+              <button type="button" className={s.refresh} disabled={busy || loading.source}
+                onClick={() => { setQuote(null); setError(''); dirs.refresh(); }}>
+                <Icon name="refresh" />{appointmentId ? 'Refresh appointment' : 'Refresh directory'}</button>
+              {incomplete && !quote && <small>Final rates and totals are confirmed at review.</small>}
+            </div>
+            {(!appointmentId || source) && <Totals {...amounts} />}
+          </div>
+          {quote && <div className={s.review} aria-live="polite">
+            <strong>Reviewed Amounts</strong>
+            {quote.lines.map((l, i) => <p key={l.id || i}>
+              {l.label} · {saleQuantity(l)} × {saleRate(l)}
+              {!!l.discountCents && ' − ' + money(l.discountCents) + ' discount'}
+              {' = ' + money(l.totalCents)}
+            </p>)}
+            {!!discount && <span>Subtotal {money(quote.totalCents + discount)} · Discounts −{money(discount)}</span>}
+            <strong>Total {money(quote.totalCents)}</strong>
+          </div>}
+        </div>
+      </fieldset>
+      {discountLocked && <p className={s.error} role="alert">You need Finance permissions to edit this discounted {type}.</p>}
+      {error && <p className={s.error} role="alert">{error}</p>}
+      <footer className={s.footer}>
+        <button className={s.secondary} type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+        <div className={s.actions}>
+          {standalone && <button type="button" className={s.secondary} disabled={busy || !authorized} title="Keep in this browser tab" onClick={save}>Save draft</button>}
+          <button type="submit" className={s.primary} disabled={!!blocked}
+            onClick={event => { if (event.detail > 1) event.preventDefault(); }}
+            onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}>
+            {checking ? 'Checking…' : quote || source ? initial ? 'Save Revision' : 'Issue ' + label : 'Review ' + type}
+            <Icon name="arrow" />
+          </button>
+        </div>
+        {saved && <small role="status">Draft saved in this tab.</small>}
+      </footer>
+    </form>}
+    {preview && <DraftPreview {...amounts} customer={party} property={site} date={date} end={dueDate} terms={terms}
+      lines={lines.filter(l => l.name)} close={() => setPreview(false)} />}
+  </section>;
 }

@@ -110,4 +110,5 @@ export const practiceHistory = {
   pushState: (_state, _title, url) => changeRoute(url),
 };
 export const useSearchParams = () => route().searchParams;
+export const useRouter = () => ({ refresh() {} });
 export { openPrint };

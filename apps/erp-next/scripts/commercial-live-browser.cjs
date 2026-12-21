@@ -31,6 +31,11 @@ async function verifyRole(browser, role) {
   const actions = [];
   let interruptReport = false;
   let dailyQueryCount = 0;
+  let holdEditor;
+  let releaseEditor;
+  let propertyReads = 0;
+  let registerReads = 0;
+  const directoryReads = [];
   await context.addInitScript(userId => {
     sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify({
       uid: userId, email: userId + '@example.invalid', idToken: 'synthetic-token',
@@ -64,6 +69,16 @@ async function verifyRole(browser, role) {
       }
       if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'GET' &&
           /\/documents\/(clients|properties|services)$/.test(pathname)) {
+        const collection = pathname.split('/').pop();
+        if (holdEditor) {
+          assert.notEqual(collection, 'properties', 'Do not fetch all properties');
+          assert.ok(url.searchParams.getAll('mask.fieldPaths').includes('name'));
+          directoryReads.push(collection);
+          await holdEditor;
+          if (collection === 'clients') return await route.fulfill({ headers, json: {
+            documents: [{ name: pathname + '/c1', fields: { name: { stringValue: 'Synthetic Client' } } }],
+          } });
+        }
         return await route.fulfill({ headers, json: { documents: [] } });
       }
       if (url.origin === 'https://firestore.googleapis.com' && request.method() === 'GET' &&
@@ -75,6 +90,15 @@ async function verifyRole(browser, role) {
           pathname.endsWith('/documents:runQuery')) {
         assert.equal(role, 'owner');
         const query = request.postDataJSON().structuredQuery;
+        if (query.from[0].collectionId === 'properties') {
+          assert.deepEqual(query.where.fieldFilter, {
+            field: { fieldPath: 'clientId' }, op: 'EQUAL', value: { stringValue: 'c1' },
+          });
+          propertyReads++;
+          return await route.fulfill({ headers, json: [{ document: {
+            name: 'documents/properties/site', fields: { name: { stringValue: 'Synthetic Site' }, clientId: { stringValue: 'c1' } },
+          } }] });
+        }
         assert.equal(query.from[0].collectionId, 'workOrders');
         assert.equal(query.limit, 1001);
         const [start, end] = query.where.compositeFilter.filters.map(f => f.fieldFilter.value.stringValue);
@@ -102,6 +126,8 @@ async function verifyRole(browser, role) {
         return await route.fulfill({ headers, json: { items: [], nextCursor: null } });
       assert.equal(pathname, '/commercialWorkspace');
       assert.ok(reads.has(body.action), 'Unexpected commercial action ' + body.action);
+      if (body.action === 'list_documents') registerReads++;
+      if (holdEditor && body.action === 'list_accounts') await holdEditor;
       const data = await api.execute(uid, body);
       if (interruptReport && body.action === 'get_report' && body.data.cursor) data.asOf = 'invalid';
       actions.push(body.action === 'list_documents' ? body.action + ':' + body.data.type : body.action);
@@ -155,6 +181,32 @@ async function verifyRole(browser, role) {
       assert.equal(actions.length, prior, 'Restricted route requested commercial data');
     } else {
       await button('New Invoice').waitFor();
+      // Never wait for the entire register, permissions, or CRM to begin typing on direct creation.
+      // No amount review or issuance can occur while server authorization is pending.
+      const before = registerReads;
+      const accessBefore = actions.filter(action => action === 'list_accounts').length;
+      holdEditor = new Promise(resolve => { releaseEditor = resolve; });
+      await page.goto(origin + '/invoices/?create=invoice');
+      await heading('New Invoice').waitFor();
+      const customer = page.getByRole('combobox', { name: 'Customer', exact: true });
+      await customer.fill('Synthetic');
+      assert.equal(registerReads, before);
+      assert.equal(propertyReads, 0);
+      assert.equal(await button('Issue Invoice').count(), 0);
+      assert.equal(await button('Review invoice').isDisabled(), true);
+      releaseEditor();
+      await page.getByRole('option', { name: /Synthetic Client/ }).click();
+      await page.getByLabel('Property', { exact: true }).selectOption('site');
+      assert.equal(await customer.inputValue(), 'Synthetic Client');
+      assert.equal(propertyReads, 1);
+      assert.deepEqual(directoryReads.sort(), ['clients', 'services']);
+      assert.equal(registerReads, before);
+      holdEditor = null;
+      await button('Close').click();
+      await heading('Invoices').waitFor();
+      await page.getByText('No documents have been issued yet.').waitFor();
+      assert.equal(registerReads, before + 1);
+      assert.equal(actions.filter(action => action === 'list_accounts').length, accessBefore + 1);
       const daily = nav.locator('.nav-group').first();
       assert.deepEqual(await daily.locator("a.nav-item > span:last-child").allTextContents(), [
         'Invoices', 'Estimates', 'Scheduling & Dispatch', 'CRM',
@@ -164,9 +216,14 @@ async function verifyRole(browser, role) {
       const create = name => nav.getByRole('link', { name: 'Create ' + name, exact: true }).click();
       for (const name of ['Invoice', 'Invoice', 'Estimate']) {
         await create(name);
-        await page.getByRole('heading', { name: 'New ' + name, exact: true }).waitFor();
+        await heading('New ' + name).waitFor();
+        await page.getByRole('combobox', { name: 'Item 1', exact: true }).waitFor();
+        assert.equal(await page.getByRole('heading', { name: name + ' Register' }).count(), 0);
+        assert.equal(await page.getByRole('combobox', { name: 'Customer', exact: true }).count(), 1);
         await page.waitForURL(origin + '/' + name.toLowerCase() + 's/');
         await button('Close').click();
+        await heading(name + 's').waitFor();
+        await page.getByRole('heading', { name: name + ' Register', exact: true }).waitFor();
       }
       await create('Product');
       const dialog = page.getByRole('dialog', { name: 'Catalog editor' });
@@ -210,6 +267,9 @@ async function verifyRole(browser, role) {
       await page.getByText('No supplier bills recorded yet.').waitFor();
       await openMenu('/invoices/', 'Invoices');
       await button('New Invoice').waitFor();
+      await page.getByRole('heading', { name: 'Invoice Register', exact: true }).waitFor();
+      await page.getByText('No documents have been issued yet.').waitFor();
+      assert.equal(await heading('New Invoice').count(), 0);
       await menuItem('Command Center').click();
       await heading('Command Center').waitFor();
       const metric = name => page.locator('dt').filter({ hasText: name }).locator('..').locator('dd');
@@ -253,6 +313,7 @@ async function verifyRole(browser, role) {
     console.error((await page.locator('body').innerText().catch(() => '')).slice(-700));
     throw error;
   } finally {
+    releaseEditor?.();
     await context.close();
   }
 }

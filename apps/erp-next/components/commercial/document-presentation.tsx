@@ -1,0 +1,65 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { documentLabel, money, type DocumentType } from './documents-types';
+import s from './document-editor.module.css';
+
+const paths = {
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+  close: 'm6 6 12 12M18 6 6 18',
+  chevron: 'm9 6 6 6-6 6',
+  pin: 'M19 10c0 5-7 12-7 12s-7-7-7-12a7 7 0 1 1 14 0Zm-4.5 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+  trash: 'M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
+  plus: 'M5 12h14M12 5v14',
+  refresh: 'M20 5v6h-6m6 0a8 8 0 1 0-1 6',
+};
+export function Icon({ name }: { name: keyof typeof paths }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+export type DisplayLine = {
+  name: string; description: string; quantity: string; unitCents: number | null; totalCents: number | null;
+};
+type Amounts = { type: DocumentType; total: number | null; discount: number | null; received?: number };
+export const numberText = (value: number | null) => value === null ? '—' : money(value).slice(4);
+
+export function Totals({ type, total, discount, received }: Amounts) {
+  return <dl className={s.totals}>
+    <div><dt>Subtotal</dt><dd>{total === null || discount === null ? '—' : money(total + discount)}</dd></div>
+    <div><dt>Discount</dt><dd>{discount === null ? '—' : money(discount)}</dd></div>
+    <div className={s.grand}><dt>{documentLabel[type]} total</dt><dd>{total === null ? 'On review' : money(total)}</dd></div>
+    {received !== undefined && <div><dt>Received at appointment</dt><dd>{money(received)}</dd></div>}
+  </dl>;
+}
+
+export function DraftPreview({ lines, customer, property, date, end, terms, close, ...amounts }: Amounts & {
+  lines: DisplayLine[]; customer: string; property: string; date: string; end: string; terms: string; close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return <dialog className={s.preview} ref={ref} aria-label="Draft preview" onCancel={close}>
+    <div className={s.heading}>
+      <strong>DEMAC</strong><span className={s.badge}>Draft preview</span>
+      <button className={s.secondary} type="button" onClick={close}>Back to editor <Icon name="close" /></button>
+    </div>
+    <h2>{documentLabel[amounts.type]}</h2>
+    <div className={s.previewMeta}>
+      <div><strong>{customer || 'Select a customer'}</strong><div>{property}</div></div>
+      <div><div>Issue date · {date}</div>{end && <div>{amounts.type === 'estimate' ? 'Valid until' : 'Due date'} · {end}</div>}</div>
+    </div>
+    {lines.map((line, i) => <div key={i} className={s.previewLine}>
+      <div><strong>{line.name}</strong><div>{line.description}</div></div>
+      <div>{line.quantity} × {numberText(line.unitCents)}</div>
+      <strong>{numberText(line.totalCents)}</strong>
+    </div>)}
+    <Totals {...amounts} />
+    {terms && <p className={s.note}>{terms}</p>}
+    <small>Draft only. Verify prices and quantities before issuing.</small>
+  </dialog>;
+}
