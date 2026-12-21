@@ -2,6 +2,7 @@
 
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
+import type { BookingDocument } from '../../lib/document-booking';
 import { BookingTextFields, type BookingTextDraft } from './booking-text-fields';
 import { VisitReferenceEditor } from './booking-visit-references';
 import { BookingChargesEditor } from './appointment-charges';
@@ -111,6 +112,7 @@ export type LiveBookingMode = 'standard' | 'after_hours' | 'rest_day_overtime';
 
 type Props = {
   target: LiveBookingTarget;
+  documentSource?: BookingDocument;
   availableSlotStarts?: string[];
   mode?: LiveBookingMode;
   onClose: () => void;
@@ -355,7 +357,7 @@ function sameStringArray(left: string[], right: string[]) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode = 'standard', onClose, onCreated, onAvailabilityConflict, onSendSupport, support }: Props) {
+export function LiveAppointmentCreateDrawer({ target, documentSource, availableSlotStarts, mode = 'standard', onClose, onCreated, onAvailabilityConflict, onSendSupport, support }: Props) {
   const [supportActive, setSupportActive] = useState(Boolean(support));
   useEffect(() => { if (support?.target) setSupportActive(true); }, [support?.target]);
   const { principal } = useAuth();
@@ -697,6 +699,32 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
     [customerId, references.properties],
   );
   const selectedProperty = customerProperties.find((property) => property.id === propertyId);
+  // Only the first CRM load may preselect a document's exact identities. A
+  // different client or site permanently detaches it for this drawer.
+  const [documentState, setDocumentState] = useState<'waiting' | 'attached' | 'removed' | 'invalid'>('waiting');
+  const matchesDocument = documentSource && !isAfterHours && appointmentSource === 'service' &&
+    selectedCustomer?.id === documentSource.customerId && selectedCustomer.active !== false &&
+    (!documentSource.propertyId || selectedProperty?.id === documentSource.propertyId);
+  const attachedDocument = documentState === 'attached' && matchesDocument ? documentSource : undefined;
+  useEffect(() => {
+    if (!documentSource) return;
+    if (documentState === 'attached' && !matchesDocument) setDocumentState('removed');
+    if (documentState !== 'waiting' || loading || loadErrors.master) return;
+    if (isAfterHours || appointmentSource !== 'service' || supportActive || customerId || propertyId) {
+      setDocumentState('removed');
+      return;
+    }
+    const { customerId: client, propertyId: site } = documentSource;
+    if (!references.clients.some(c => c.id === client && c.active !== false) ||
+        (site && !references.properties.some(p => p.id === site && p.clientId === client && p.active !== false))) {
+      setDocumentState('invalid');
+      return;
+    }
+    setCustomerId(client);
+    setPropertyId(site || '');
+    setDocumentState('attached');
+  }, [documentSource, documentState, matchesDocument, loading, loadErrors.master, isAfterHours, appointmentSource,
+    supportActive, customerId, propertyId, references.clients, references.properties]);
   const presetById = useMemo(() => new Map(presets.map((preset) => [preset.id, preset])), [presets]);
   const projectWorkPreset = presets.find((preset) => isOtherPreset(preset));
   const selectedPresets = projectMode
@@ -1671,6 +1699,16 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
         <nav className={chargeStyles.modalTabs} aria-label="Secciones de la cita"><button type="button" className={!chargeTab ? chargeStyles.active : ''} disabled={busy || Boolean(bookingRecovery)} onClick={() => setChargeTab(false)}><ChargeIcon name="calendar"/>Datos de la cita</button><button type="button" className={chargeTab ? chargeStyles.active : ''} disabled={busy || Boolean(bookingRecovery)} onClick={() => { setChargeDraft(current => bookingChargeDraft(chargeSeeds, current) || null); setChargeTab(true); }}><ChargeIcon name="receipt"/>Importes y pagos</button>{chargeDraft || chargeTab ? <button type="button" disabled={busy || Boolean(bookingRecovery)} onClick={() => { setChargeDraft(null); setChargeTab(false); }}>Descartar importes</button> : null}</nav>
         <div className={styles.body} inert={saving || holding || customerAlerts.checking || Boolean(bookingRecovery)}>
 
+          {attachedDocument && selectedCustomer && <div className={styles.authorityIdle} role="status"
+            style={{ display: 'grid', gap: 3, marginBottom: 10, background: 'var(--brand-soft)', color: 'var(--text)', borderRadius: 10 }}>
+            <strong>{attachedDocument.number} · {customerLabel(selectedCustomer)}</strong>
+            <span>{!selectedProperty && 'Select the service property. '}Choose the work below. The document number is an internal reference only.</span>
+            <strong>{attachedDocument.type === 'invoice'
+              ? 'Already invoiced. Record payments on the original invoice. Do not issue a second invoice for this visit.'
+              : 'Convert this estimate to an invoice only once.'}</strong>
+          </div>}
+          {documentState === 'invalid' && <div className={styles.errorBox} role="alert">The document customer or property could not be verified in CRM. Nothing was prefilled.</div>}
+          {documentState === 'removed' && <div className={styles.authorityIdle} role="status">Document reference removed. This booking is now independent.</div>}
           {loadError ? <div className={styles.errorBox} role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}><span>{loadError}</span><button type="button" className={styles.secondaryButton} onClick={() => { pendingProjectSiteRefreshRef.current = ''; void refreshReferences().catch(() => undefined); }}>Retry customer data</button></div> : null}
           {chargeTab && authorityError ? <div className={styles.errorBox} role="alert">{authorityError}</div> : null}
           {masterError ? <div className={styles.errorBox} role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}><span>{masterError}</span>{projectMode ? <button type="button" className={styles.secondaryButton} onClick={() => { pendingProjectSiteRefreshRef.current = ''; void refreshReferences().catch(() => undefined); }}>Retry Project property</button> : null}</div> : null}
@@ -1881,7 +1919,8 @@ export function LiveAppointmentCreateDrawer({ target, availableSlotStarts, mode 
                 autoDescription={autoDescription}
                 projectMode={projectMode}
                 projectSlots={projectPlan?.scheduledSlots}
-                defaultInstructions={selectedProjectTechnicianInstructions}
+                documentNumber={attachedDocument?.number}
+                defaultInstructions={attachedDocument ? `${attachedDocument.type === 'invoice' ? 'Invoice' : 'Estimate'}: ${attachedDocument.number}` : selectedProjectTechnicianInstructions}
                 specialBooking={isSpecialBooking}
               />}
             </div>

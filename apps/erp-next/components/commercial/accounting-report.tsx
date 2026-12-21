@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { arubaDateKey } from '@/lib/aruba-date';
-import { commercialRequest } from '@/lib/commercial-workspace';
+import { loadAccountingReport } from './load-accounting-report';
 import {
   accountantCsv,
   accountantSummaryCsv,
@@ -18,7 +18,6 @@ import { AccountingShell, errorText } from './accounting-shell';
 import styles from './accounting.module.css';
 import print from './operating-statement.module.css';
 
-type ReportPage = { schemaVersion: number; rows: ReportRow[]; nextCursor: string | null; asOf: string };
 type Report = {
   from: string;
   to: string;
@@ -63,30 +62,8 @@ function AccountantReport({ uid }: { uid: string }) {
     }
     setBusy(true);
     try {
-      let cursor: string | null = null;
-      let asOf = '';
-      const rows: ReportRow[] = [];
-      const cursors = new Set<string>();
-      do {
-        const page: ReportPage = await commercialRequest<ReportPage>('get_report', {
-          from,
-          to,
-          limit: 100,
-          ...(cursor ? { cursor } : {}),
-        }, undefined, uid);
-        if (generation.current !== id) return;
-        if (page.schemaVersion !== 2)
-          throw new Error('This report version does not include all inventory movements.');
-        if (!Array.isArray(page.rows) || !page.asOf || (asOf && asOf !== page.asOf))
-          throw new Error('The cutoff changed. Generate the report again.');
-        asOf = page.asOf;
-        rows.push(...page.rows);
-        cursor = page.nextCursor;
-        if (cursor !== null && (typeof cursor !== 'string' || !cursor || cursors.has(cursor)))
-          throw new Error('Could not load the entire reporting period.');
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      setReport({ from, to, asOf, rows, summary: reportGroups(rows), groups: hierarchyTotals(rows) });
+      const completed = await loadAccountingReport(from, to, uid, () => generation.current === id);
+      if (completed && generation.current === id) setReport({ ...completed, groups: hierarchyTotals(completed.rows) });
     } catch (e) {
       if (generation.current === id) setError(errorText(e));
     } finally {

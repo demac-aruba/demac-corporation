@@ -8,7 +8,8 @@ import { principalRoleLabel, useAuth } from '@/components/auth/auth-provider';
 import { MessagingMonitorChip, MessagingScheduleAlert } from '@/components/communications/messaging-monitor';
 import { useMessagingMonitor } from '@/components/communications/messaging-monitor-provider';
 import { MONITOR_PATH } from '@/lib/messaging-monitor-types';
-import { commercialWorkspaceEnabled, navigationGroups } from '@/lib/navigation';
+import { commercialWorkspaceEnabled } from '@/lib/navigation';
+import { sidebarGroups } from '@/lib/sidebar-navigation';
 
 function ThemeControl() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -67,12 +68,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [sessionOpen, setSessionOpen] = useState(false);
   const [query, setQuery] = useState('');
 
-  const groups = useMemo(
-    () => navigationGroups
-      .map((group) => ({ ...group, items: group.items.filter((item) => item.roles.includes(principal.role)) }))
-      .filter((group) => group.items.length > 0),
-    [principal.role],
-  );
+  const groups = useMemo(() => sidebarGroups(principal.role), [principal.role]);
 
   const searchableModules = useMemo(() => groups.flatMap((group) => group.items.map((item) => ({ ...item, group: group.label }))), [groups]);
   const accessibleHrefs = useMemo(() => new Set(searchableModules.map((item) => item.href)), [searchableModules]);
@@ -108,6 +104,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   }, []);
 
   const navigate = (href: string) => {
+    setSidebarOpen(false);
     setCommandOpen(false);
     setNotificationsOpen(false);
     setSessionOpen(false);
@@ -151,7 +148,21 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
               <div className="nav-group-label">{group.label}</div>
               {group.items.map((item) => {
                 const active = currentPath === item.href;
-                return <Link className={`nav-item ${active ? 'active' : ''}`} href={item.href} key={item.href}><span className="nav-glyph">{item.short}</span><span>{item.label}</span></Link>;
+                const link = (
+                  <Link className={`nav-item ${active ? 'active' : ''}`} href={item.href} key={item.href}
+                    aria-current={active ? 'page' : undefined} onClick={() => setSidebarOpen(false)}>
+                    <span aria-hidden="true" className="nav-glyph">{item.short}</span><span>{item.label}</span>
+                  </Link>
+                );
+                if (!item.create) return link;
+                const label = 'Create ' + item.create;
+                return <div className="nav-with-create" key={item.href}>
+                  {link}
+                  <Link className="nav-create" aria-label={label} title={label} prefetch={false}
+                    href={item.href + '/?create=' + item.create.toLowerCase()} onClick={() => setSidebarOpen(false)}>
+                    <span aria-hidden="true">+</span>
+                  </Link>
+                </div>;
               })}
             </div>
           ))}

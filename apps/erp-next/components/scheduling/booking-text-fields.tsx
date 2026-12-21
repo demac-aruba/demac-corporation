@@ -12,19 +12,24 @@ export type BookingTextDraft = {
 
 // Keep typing local to these fields. The drawer reads a snapshot only on submit,
 // so edits cannot restart an offer request or redraw the scheduling controls.
-export function BookingTextFields({ ref, autoDescription, projectMode, projectSlots, defaultInstructions, specialBooking }: {
+export function BookingTextFields({ ref, autoDescription, projectMode, projectSlots, defaultInstructions, documentNumber, specialBooking }: {
   ref: Ref<BookingTextDraft>;
   autoDescription: string;
   projectMode: boolean;
   projectSlots?: number;
   defaultInstructions: string;
+  documentNumber?: string;
   specialBooking: boolean;
 }) {
   const [description, setDescription] = useState(autoDescription);
   const lastAutoDescriptionRef = useRef(autoDescription);
   // An intentional clear must survive a refresh of the project's default.
-  const [instructions, setInstructions] = useState<string>();
-  const technicianInstructions = instructions ?? defaultInstructions;
+  const [instructions, setInstructions] = useState<{ text: string; number?: string; reference?: string }>();
+  // A customer/site change detaches the document. Strip its reference even
+  // from an edited draft without discarding the operator's other notes.
+  const technicianInstructions = instructions?.number && instructions.number !== documentNumber
+    ? instructions.text.replaceAll(instructions.reference || instructions.number, '').replaceAll(instructions.number, '').trimStart()
+    : instructions?.text ?? defaultInstructions;
 
   useEffect(() => {
     const previousAuto = lastAutoDescriptionRef.current;
@@ -63,7 +68,9 @@ export function BookingTextFields({ ref, autoDescription, projectMode, projectSl
     </label>
     <label className={styles.fieldWide}>
       <span>Technician instructions</span>
-      <textarea value={technicianInstructions} aria-invalid={longInstructions} onChange={event => setInstructions(event.target.value)}
+      <textarea value={technicianInstructions} aria-invalid={longInstructions} onChange={event => setInstructions({
+          text: event.target.value, number: documentNumber, reference: documentNumber ? defaultInstructions : undefined,
+        })}
         placeholder="Access instructions, contact person, equipment location, diagnostic notes…" />
       {longInstructions && <small role="alert">Shorten the instructions by {workText.technicianInstructions.length - 1500} characters.</small>}
     </label>

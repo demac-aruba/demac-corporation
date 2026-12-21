@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { CommercialRequestError, commercialRequest } from '@/lib/commercial-workspace';
 import { loadFirebaseWebSession } from '@/lib/firebase/session';
+import { canScheduleDocument, scheduleDocumentHash, startDocumentBooking } from '@/lib/document-booking';
 import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
 import { DocumentEditor } from './documents-editor';
+import { CreateShortcut } from '../create-shortcut';
 import { CustomerPayment, PaymentSummary, type PaymentGroup } from './customer-payment';
 import { clearPending, readPending, storePending, type PendingCommand } from './documents-recovery';
 import {
@@ -22,7 +24,9 @@ import styles from './documents.module.css';
 
 export function CommercialDocuments({ type }: { type: DocumentType }) {
   const { principal } = useAuth();
-  return <Workspace key={principal.userId + '-' + type} type={type} uid={principal.userId} />;
+  const canSchedule = principal.active && principal.capabilities?.has('scheduling.manage') &&
+    principal.capabilities.has('scheduling.view') && isAuthenticatedRouteAllowed('/scheduling', principal.role);
+  return <Workspace key={principal.userId + '-' + type} type={type} uid={principal.userId} canSchedule={canSchedule} />;
 }
 
 export function CommercialPayments() {
@@ -42,7 +46,8 @@ export function CommercialPayments() {
 type Page = { documents: CommercialDocument[]; nextCursor: string | null };
 const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'Could not complete the request.');
 
-function Workspace({ type, uid, changeCollection }: {
+function Workspace({ type, uid, changeCollection, canSchedule }: {
+  canSchedule?: boolean;
   type: DocumentType;
   uid: string;
   changeCollection?: (type: DocumentType) => void;
@@ -265,6 +270,9 @@ function Workspace({ type, uid, changeCollection }: {
   }
   return (
     <main className={styles.workspace}>
+      {!changeCollection && access?.canSell && <CreateShortcut onCreate={kind => {
+        if (kind === type && !lock && !editor && !reading) start();
+      }} />}
       <header className={styles.head}>
         <div>
           <h1>{changeCollection ? 'Payments' : type === 'invoice' ? 'Invoices' : 'Estimates'}</h1>
@@ -362,6 +370,15 @@ function Workspace({ type, uid, changeCollection }: {
       {selected && !editor && access && (
         <DocumentDetail
           key={selected.document.id + ':' + selected.document.version}
+          schedule={canSchedule && access.canSell && canScheduleDocument(selected.document) ? () => {
+            if (lock || reading || !active()) return;
+            try {
+              startDocumentBooking(window.sessionStorage, uid, selected.document);
+              window.location.assign('/scheduling/' + scheduleDocumentHash);
+            } catch {
+              setError('Could not open Scheduling. Check browser storage and try again.');
+            }
+          } : undefined}
           result={selected}
           access={access}
           locked={lock}

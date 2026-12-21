@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { CreateShortcut } from './create-shortcut';
+import { canCreateCatalogItem } from '@/lib/sidebar-navigation';
 import { commercialRequest, commercialWorkspaceEnabled } from '@/lib/commercial-workspace';
 import { buildPolicyWrite, draftFromPolicy, type CatalogPolicy, type RuleDraft } from '@/lib/catalog-allocation';
 import { isMeterUnit, isPieceUnit } from '../../../functions/inventoryUnits.js';
@@ -60,10 +62,6 @@ function pricingLabel(item: CatalogItem) {
   return typeof item.basePrice === 'number' ? money(item.basePrice) : 'Estimate required';
 }
 
-function canEdit(principal: AuthPrincipal | null) {
-  return Boolean(principal && ['super_admin', 'operations', 'office_operator'].includes(principal.role));
-}
-
 function migrationPill(item: CatalogItem) {
   const state = catalogMigrationState(item);
   if (state === 'canonical') return <span className={`${styles.pill} ${styles.canonical}`}>Canonical</span>;
@@ -100,17 +98,19 @@ export function ServiceCatalogWorkspace() {
   const policyVersion = useRef(0);
   const [policyEditor, setPolicyEditor] = useState<PolicyEditor | null>(null);
   const [pending, setPending] = useState<{ owner: string; command: CatalogPolicyCommand } | null>(null);
+  const [recoveryCheckedFor, setRecoveryCheckedFor] = useState('');
   const submitting = useRef(false);
   const canApprove = commercialWorkspaceEnabled && principal?.role === 'super_admin';
   const pendingCommand = canApprove && pending?.owner === principal?.userId ? pending?.command : null;
 
   useEffect(() => {
-    if (!canApprove || !principal) { setPending(null); return; }
+    if (!canApprove || !principal) { setPending(null); setRecoveryCheckedFor(''); return; }
     try {
       const raw = sessionStorage.getItem(recoveryKey(principal.userId));
       const command = raw ? JSON.parse(raw) as CatalogPolicyCommand : null;
       if (command && (!command.id || command.id !== command.patch?.id || !command.allocationPolicy)) throw Error();
       setPending(command ? { owner: principal.userId, command } : null);
+      setRecoveryCheckedFor(principal.userId);
     } catch {
       setError('Could not recover this operator’s last save. Check the catalog before adding items.');
     }
@@ -153,7 +153,7 @@ export function ServiceCatalogWorkspace() {
       ? principal.userId : undefined,
   );
   const canPrice = principal?.role === 'super_admin';
-  const editable = canEdit(principal);
+  const editable = principal && canCreateCatalogItem(principal.role);
   const canonicalServices = items.filter((item) => catalogMigrationState(item) === 'canonical').length;
   const legacyServices = items.filter((item) => catalogMigrationState(item) === 'legacy_service').length;
   const products = items.filter((item) => catalogItemType(item) === 'Producto').length;
@@ -338,6 +338,11 @@ export function ServiceCatalogWorkspace() {
 
   return (
     <div className={styles.page}>
+      {editable && !loading && (!canApprove || recoveryCheckedFor === principal?.userId) && <CreateShortcut onCreate={kind => {
+        if (editorOpen || saving || pendingCommand || error) return;
+        if (kind === 'product') openNew('Producto');
+        if (kind === 'service') openNew('Servicio');
+      }} />}
       <section className={styles.head}>
         <div>
           <div className={styles.eyebrow}>Canonical Firestore Master Data</div>
