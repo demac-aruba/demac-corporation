@@ -93,10 +93,12 @@ jobs:
                  'AND httpRequest.requestMethod="POST"')
           try:
               res=subprocess.run(['gcloud','logging','read',query,'--project=demac-corporation','--limit=700',
-                  '--format=json(resource.labels.service_name,httpRequest.status,httpRequest.requestSize,timestamp)'],
+                  '--format=json(resource.labels.service_name,httpRequest.status,httpRequest.requestSize,httpRequest.latency,httpRequest.responseSize,timestamp)'],
                   text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45)
               if res.returncode: raise SystemExit('PAIR_HTTP unavailable')
               times=[]
+              delays=[]
+              responses=[]
               counts=collections.Counter()
               sizes=collections.defaultdict(list)
               rows=json.loads(res.stdout)
@@ -108,8 +110,13 @@ jobs:
                   index='active' if r['timestamp'][:19]<'2026-12-21T20:14:26' else 'end'
                   k=(index,name,code)
                   if name=='waclireconnectbridge' and index=='active': times.append(datetime.datetime.fromisoformat(r['timestamp'].replace('Z','+00:00')).timestamp())
+                  if name=='waclireconnectbridge' and index=='active':
+                      delays.append(float(r['httpRequest']['latency'].removesuffix('s')))
+                      responses.append(int(r['httpRequest']['responseSize']))
                   counts[k]+=1
                   sizes[k].append(int(r['httpRequest'].get('requestSize',0)))
+              if delays:
+                  print('PAIR_LATENCY',round(min(delays),2),round(sum(delays)/len(delays),2),round(max(delays),2),'response_range',min(responses),max(responses))
               times.sort()
               gaps=[b-a for a,b in zip(times,times[1:])]
               print('PAIR_INTERVAL under_two',sum(t<2 for t in gaps),'two_to_four',sum(2<=t<4 for t in gaps),'four_or_more',sum(t>=4 for t in gaps))
@@ -118,3 +125,58 @@ jobs:
                   print('PAIR_HTTP',*k,counts[k],'size_range',min(sizes[k]),max(sizes[k]))
           except Exception: raise SystemExit('PAIR_HTTP metadata unavailable')
           PY
+  service:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read service health and worker availability without restarting
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
+          trap 'rm -f -- "$w/id" "$w/known_hosts" "$w/summary"; rmdir "$w"' EXIT
+          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
+          unset DO_SSH_KEY_B64
+          host=159.223.160.239
+          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
+          else
+            # Match the existing DEMAC Remote Ops bootstrap for a new hosted runner.
+            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/known_hosts" 2>/dev/null
+            test -s "$w/known_hosts"
+          fi
+          ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' > "$w/summary" 2>/dev/null <<'PY'
+          import subprocess as sp, urllib.request, time, datetime, json
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          def read(*args):
+              return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=4).stdout.strip()
+          import hashlib
+          base='/opt/demac-whatsapp-bridge'
+          check=hashlib.sha256(open(base+'/server-v2.mjs','rb').read()).hexdigest()=='925de8835f4f5458afe09d7ca34681786109c78bb1f5e46c0d9a07f53126676f'
+          official=read('sha256sum',base+'/wacli-0.27.0/wacli').startswith('8f1c5fdee821fad9b9c030888a288370fd45356f9c31698a2f05f16ae511df70 ')
+          pid=read('systemctl','show','demac-whatsapp-bridge-v8-test.service','--property=MainPID','--value')
+          if not pid.isdigit() or int(pid)<2: raise SystemExit(1)
+          def children():
+              with open('/proc/'+pid+'/task/'+pid+'/children') as f: return f.read().split()
+          start=time.monotonic()
+          seen={}
+          sync=set()
+          status=set()
+          while time.monotonic()-start<36:
+              for child in children():
+                  if child.isdigit() and child not in seen:
+                      seen[child]=time.monotonic()
+                      if child in read('pgrep','-P',pid,'-f','--','--events sync --follow').split(): sync.add(child)
+                      elif child in read('pgrep','-P',pid,'-f','--','--read-only auth status').split(): status.add(child)
+              time.sleep(0.004)
+          gaps=[b-a for a,b in zip(list(seen.values()),list(seen.values())[1:])]
+          print('PAIR_MODES',int(check),int(official),len(seen),len(sync),len(status),sum(g<1 for g in gaps),sum(1<=g<3 for g in gaps),sum(g>=3 for g in gaps))
+          PY
+          echo 'PAIR_FIELDS knownBundle officialClient samples sync status gapsUnderOne gapsOneToThree gapsAtLeastThree'
+          grep -E '^PAIR_MODES( [0-9]{1,6}){8}$' "$w/summary"
