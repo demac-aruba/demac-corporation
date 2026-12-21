@@ -1,0 +1,121 @@
+name: WhatsApp pairing health (read only)
+on:
+  push:
+    branches: [audit/whatsapp-pairing-20261221]
+    paths: [.github/workflows/whatsapp-pairing-audit-20261221.yml]
+permissions:
+  contents: read
+jobs:
+  control:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          project_id: demac-corporation
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Check dispatch, bridge freshness and pairing events only
+        run: |
+          python3 -I - <<'PY'
+          import json, subprocess, datetime, time, urllib.request, urllib.parse, urllib.error
+          base='https://firestore.googleapis.com/v1/projects/demac-corporation/databases/(default)/documents'
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          http=urllib.request.build_opener(LocalOnly)
+          def call(path,query=None):
+              token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True,timeout=30,stderr=subprocess.DEVNULL).strip()
+              request=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},data=json.dumps(query).encode() if query else None)
+              with http.open(request,timeout=12) as f: return json.load(f)
+          def read(name,fields):
+              mask=urllib.parse.urlencode({'mask.fieldPaths':fields.split()},doseq=True)
+              return call('/whatsappReconnectControl/'+name+'?'+mask)['fields']
+          def num(fields,key):
+              v=fields.get(key,{})
+              return int(v.get('integerValue',v.get('doubleValue',0)))
+          def instant(ms):
+              if not ms: return 'unknown'
+              return datetime.datetime.fromtimestamp(ms/1000,datetime.timezone.utc).isoformat(timespec='seconds')
+          def safe_event(value,allowed):
+              return value if value in allowed.split() else 'other'
+          try:
+              gate=read('dispatch','status paused expiresAtMs seq qrExpiresAtMs')
+              pulse=read('bridge','lastSeenAtMs lastLiveAtMs')
+              now=int(time.time()*1000)
+              print('PAIR_CHECK',json.dumps(dict(
+                  now=instant(now),
+                  state=safe_event(gate.get('status',{}).get('stringValue'),'connected disconnected failed expired connecting qr_ready unknown'),
+                  paused=gate.get('paused',{}).get('booleanValue') is True,
+                  qrRecorded=(num(gate,'seq')>0) if 'seq' in gate else None,
+                  qrCurrent=num(gate,'qrExpiresAtMs')>now,
+                  attemptEnd=instant(num(gate,'expiresAtMs')),
+                  bridgeSeen=instant(num(pulse,'lastSeenAtMs')),
+                  lastLive=instant(num(pulse,'lastLiveAtMs')))))
+              rows=call(':runQuery',{'structuredQuery':{
+                'from':[{'collectionId':'whatsappReconnectAudit'}],
+                'select':{'fields':[{'fieldPath':'at'},{'fieldPath':'event'}]},
+                'orderBy':[{'field':{'fieldPath':'at'},'direction':'DESCENDING'}],'limit':12}})
+              for r in rows:
+                  if 'document' not in r: continue
+                  f=r['document']['fields']
+                  event=safe_event(f.get('event',{}).get('stringValue'),'disconnected connected failed expired requested joined account_rejected reconnected connection_verified enrolled')
+                  at=datetime.datetime.fromisoformat(f['at']['timestampValue'].replace('Z','+00:00'))
+                  print('PAIR_EVENT',event,at.isoformat(timespec='seconds'))
+          except urllib.error.HTTPError as e: print('PAIR_HTTP',e.code); raise SystemExit(1)
+          except Exception: print('PAIR_READ_UNAVAILABLE'); raise SystemExit(1)
+          PY
+  service:
+    if: github.repository == 'demac-aruba/demac-corporation' && github.ref == 'refs/heads/audit/whatsapp-pairing-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read service health and worker availability without restarting
+        env:
+          DO_SSH_KEY_B64: ${{ secrets.DO_SSH_KEY_B64 }}
+          DO_KNOWN_HOSTS: ${{ vars.DO_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
+          trap 'rm -f -- "$w/id" "$w/known_hosts"; rmdir "$w"' EXIT
+          printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
+          unset DO_SSH_KEY_B64
+          host=159.223.160.239
+          if [[ -n "$DO_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
+          else
+            echo 'PAIR_HOST unavailable without configured host identity'; exit 1
+          fi
+          ssh -T -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' <<'PY'
+          import subprocess as sp, urllib.request, time, datetime, json
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          def read(*args):
+              return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=4).stdout.strip()
+          def instant(v):
+              try: return datetime.datetime.fromisoformat(v.replace('Z','+00:00')).isoformat(timespec='seconds')
+              except Exception: return None
+          try:
+              unit='demac-whatsapp-bridge-v8-test.service'
+              active=read('systemctl','is-active',unit)=='active'
+              pid=read('systemctl','show',unit,'--property=MainPID','--value')
+              http=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly)
+              with http.open('http://127.0.0.1:8787/health',timeout=5) as f: health=json.load(f)
+              mode=health.get('operatorReconnect')
+              print('PAIR_HEALTH',json.dumps(dict(serviceActive=active,healthy=health.get('ok') is True,
+                mode=mode if mode in ('ready','paused','disabled') else 'unknown',
+                started=instant(health.get('startedAt')),lastSend=instant(health.get('lastSendSuccessAt')),
+                lastPoll=instant(health.get('lastOutboundPollAt')),lastAck=instant(health.get('lastOutboundAckAt')),
+                lastInbound=instant(health.get('lastForwardSuccessAt')),pollError=bool(health.get('lastOutboundError')),
+                sendError=bool(health.get('lastSendError')),waitingAck=bool(health.get('pendingOutboundAcks')))))
+              counts=[]
+              if active and pid.isdigit() and int(pid)>1:
+                  for i in range(7):
+                      rows=read('ps','--ppid',pid,'-o','comm=,etimes=').splitlines()
+                      counts.append([int(row.split()[1]) for row in rows if row.split()[:1]==['wacli'] and row.split()[1].isdigit()])
+                      if i<6: time.sleep(2)
+              print('PAIR_CHILD_AGES_SECONDS',json.dumps(counts))
+          except Exception: print('PAIR_HEALTH_UNAVAILABLE'); raise SystemExit(1)
+          PY
