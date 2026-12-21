@@ -209,7 +209,7 @@ jobs:
               print('PAIR_HOST',json.dumps(dict(restarts=int(restarts) if restarts.isdigit() else None,
                 clockSync=read('timedatectl','show','--property=NTPSynchronized','--value')=='yes',
                 lowSpace=shutil.disk_usage('/').free<512*1024*1024)))
-              verifiedBuild=hashlib.sha256(open('/opt/demac-whatsapp-bridge/server-v2.mjs','rb').read()).hexdigest()=='57e89a1f97c108f6568e852d234aca9046e14c3bc3545139458760f9b0bede58'
+              verifiedBuild=hashlib.sha256(open('/opt/demac-whatsapp-bridge/server-v2.mjs','rb').read()).hexdigest()=='9e10a556e43e653e0c405aa6ddc7a07ee417ef610afd3c1e5501e6f696e3a581'
               stats={k:d.get(k) for k in 'controlTimeouts controlErrors softRecoveries providerDrops proofTimeouts expiredPermits forcedStops ambiguous slowPolls lastControlMs maxControlMs sending'.split()}
               print('PAIR_TIMING',json.dumps(dict(outboundReady=health.get('outboundReady'),**stats)))
               print('PAIR_DIAG',json.dumps(dict(build=verifiedBuild,worker=d.get('worker'),issue=d.get('issue'),storage=d.get('storage'),
