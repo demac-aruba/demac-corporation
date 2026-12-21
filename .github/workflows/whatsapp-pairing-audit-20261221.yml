@@ -79,16 +79,18 @@ jobs:
           set -euo pipefail
           umask 077
           w=$(mktemp -d "$RUNNER_TEMP/pair-health.XXXXXXXX")
-          trap 'rm -f -- "$w/id" "$w/known_hosts"; rmdir "$w"' EXIT
+          trap 'rm -f -- "$w/id" "$w/known_hosts" "$w/summary"; rmdir "$w"' EXIT
           printf '%s' "$DO_SSH_KEY_B64" | base64 --decode > "$w/id"
           unset DO_SSH_KEY_B64
           host=159.223.160.239
           if [[ -n "$DO_KNOWN_HOSTS" ]]; then
             printf '%s\n' "$DO_KNOWN_HOSTS" > "$w/known_hosts"
           else
-            echo 'PAIR_HOST unavailable without configured host identity'; exit 1
+            # Match the existing DEMAC Remote Ops bootstrap for a new hosted runner.
+            ssh-keyscan -H -T 10 -t ed25519 "$host" > "$w/known_hosts" 2>/dev/null
+            test -s "$w/known_hosts"
           fi
-          ssh -T -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' <<'PY'
+          ssh -T -o ForwardAgent=no -o ClearAllForwardings=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i "$w/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts" "demac-deploy@$host" 'python3 -I -' > "$w/summary" 2>/dev/null <<'PY'
           import subprocess as sp, urllib.request, time, datetime, json
           class LocalOnly(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args): return None
@@ -110,12 +112,44 @@ jobs:
                 lastPoll=instant(health.get('lastOutboundPollAt')),lastAck=instant(health.get('lastOutboundAckAt')),
                 lastInbound=instant(health.get('lastForwardSuccessAt')),pollError=bool(health.get('lastOutboundError')),
                 sendError=bool(health.get('lastSendError')),waitingAck=bool(health.get('pendingOutboundAcks')))))
+              import shutil,os
+              def marker(file):
+                  try: os.stat(file); return True
+                  except FileNotFoundError: return False
+                  except OSError: return None
+              print('PAIR_AGENT',json.dumps(dict(
+                erpClientPresent=marker('/opt/demac-whatsapp-bridge/wacli-0.27.0/wacli'),
+                revokedMarker=marker('/var/lib/demac-wacli-test/SESSION_REVOKED'),
+                sendSocketFile=marker('/var/lib/demac-wacli-test/.send.sock'),
+                lowSpace=shutil.disk_usage('/').free<256*1024*1024)))
               counts=[]
+              liveModes=set()
               if active and pid.isdigit() and int(pid)>1:
                   for i in range(7):
                       rows=read('ps','--ppid',pid,'-o','comm=,etimes=').splitlines()
                       counts.append([int(row.split()[1]) for row in rows if row.split()[:1]==['wacli'] and row.split()[1].isdigit()])
+                      for label,query in [('sync','--events sync --follow'),('pair','--events auth --idle-exit'),('check','--read-only auth status')]:
+                          if read('pgrep','-P',pid,'-f','--',query): liveModes.add(label)
                       if i<6: time.sleep(2)
+              print('PAIR_WORKERS',json.dumps({k:k in liveModes for k in ['sync','pair','check']}))
               print('PAIR_CHILD_AGES_SECONDS',json.dumps(counts))
           except Exception: print('PAIR_HEALTH_UNAVAILABLE'); raise SystemExit(1)
+          PY
+          python3 -I - "$w/summary" <<'PY'
+          import json,sys,datetime
+          def scrub(v):
+              if type(v) in [bool,type(None)]: return v
+              if type(v)==int: return min(max(0,v),99999999)
+              if type(v)==str and v in ('ready','paused','disabled','unknown'): return v
+              if type(v)==str: return datetime.datetime.fromisoformat(v).isoformat(timespec='seconds')
+              if type(v)==list: return [scrub(t) for t in v[:10]]
+              raise ValueError()
+          allowed='serviceActive healthy mode started lastSend lastPoll lastAck lastInbound pollError sendError waitingAck erpClientPresent revokedMarker sendSocketFile lowSpace sync pair check'.split()
+          try:
+              for row in open(sys.argv[1]):
+                  name,_,body=row.partition(' ')
+                  if name not in ['PAIR_AGENT','PAIR_HEALTH','PAIR_WORKERS','PAIR_CHILD_AGES_SECONDS']: continue
+                  report=json.loads(body)
+                  print(name,json.dumps({key:scrub(report[key]) for key in allowed if key in report} if type(report)==dict else scrub(report)))
+          except Exception: raise SystemExit('Invalid health report')
           PY
