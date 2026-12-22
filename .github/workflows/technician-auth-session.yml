@@ -5,6 +5,13 @@ on:
       - 'apps/erp-next/components/auth/**'
       - 'apps/erp-next/lib/firebase/**'
       - 'apps/erp-next/scripts/auth-session-*'
+      - 'apps/erp-next/scripts/auth-tabs-browser.cjs'
+      - 'apps/erp-next/app/login/**'
+      - 'apps/erp-next/lib/quickbooks-entry.ts'
+      - 'apps/erp-next/lib/sidebar-navigation.ts'
+      - 'apps/erp-next/lib/navigation.ts'
+      - 'apps/erp-next/lib/role-routing.ts'
+      - 'apps/erp-next/public/erp-tabs-*.js'
       - '.github/workflows/technician-auth-session.yml'
 permissions:
   contents: read
@@ -38,6 +45,20 @@ jobs:
           FIELD_PORTAL_TEST_TOOLS: ${{ runner.temp }}/auth-tools
           AUTH_SESSION_EVIDENCE: ${{ runner.temp }}/auth-results
         run: node apps/erp-next/scripts/auth-session-browser.cjs
+      - name: Open real sidebar links in independent tabs against the local ERP export
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED: 'true'
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-erp-tabs
+          NEXT_PUBLIC_FIREBASE_API_KEY: demo-key
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-erp-tabs.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: demo-erp-tabs.appspot.com
+          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '123456'
+          NEXT_PUBLIC_FIREBASE_APP_ID: demo-app
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/auth-tools/node_modules/playwright
+        run: |
+          npm run build --prefix apps/erp-next
+          node apps/erp-next/scripts/auth-tabs-browser.cjs
       - name: Preserve regression results and fixture screenshots
         if: always()
         uses: actions/upload-artifact@v4

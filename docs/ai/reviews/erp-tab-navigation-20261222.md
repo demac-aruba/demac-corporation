@@ -38,8 +38,11 @@ AuthGate, login, sidebar permissions, QuickBooks, monitoring and test consumers.
 ## Decision
 
 Pass for branch review with follow-up. The owner must approve production release.
-Local browser coverage used Chromium and simulated services. Native browser context
-menus, physical devices, WebKit, live credentials and production are outside this run.
+Local browser coverage used Chromium and simulated services. GitHub Actions also passed
+the 25 session groups on WebKit. The recruitment integration job failed before running
+the browser because Playwright 1.58.2 does not support the rolling Ubuntu 26.04 image.
+Pin only that job to Ubuntu 24.04 and rerun unchanged checks. Native browser context
+menus, physical devices, live credentials and production are outside this run.
 The reviewer observed a successful middle-click but could not reproduce the gesture
 consistently in headless Chromium. The repeatable check opens the actual link in a separate tab.
 Recheck on the deployed origin after approval. No production data or permissions changed.
