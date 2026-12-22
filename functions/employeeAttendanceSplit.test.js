@@ -109,3 +109,58 @@ test('part-time shifts accept dated full days and measure an extension separatel
   assert.equal(variance.workedMinutes, 360);
   assert.equal(variance.overtimeMinutes, 60);
 });
+
+const { calculateAttendancePay } = require('./employeeAttendanceCalculation');
+const flexibleShift = { partTime: true, startTime: '13:00', endTime: '18:00', scheduledMinutes: 300 };
+const flexDay = { workDate: '2026-12-05', schedule: flexibleShift, clockInTime: '08:00', clockOutTime: '18:15', breakMinutes: 60 };
+test('flexible pay caps net work at eight regular hours with or without a dated adjustment', () => {
+  for (const [end, pause, worked] of [['16:59',60,479], ['17:00',60,480], ['17:01',60,481], ['18:15',60,555], ['18:15',0,615]]) {
+    for (const workIntervals of [undefined, [row('08:00', end, pause)]]) {
+      const day = calculateAttendancePay({ ...flexDay, clockOutTime: end, breakMinutes: pause, workIntervals });
+      assert.equal(day.workedMinutes, worked);
+      assert.equal(day.regularWorkedMinutes, Math.min(480, worked));
+      assert.equal(day.overtimeMinutes, Math.max(0, worked - 480));
+      assert.equal(day.missingScheduledMinutes, Math.max(0, 18 * 60 - (worked + pause + 8 * 60)));
+      assert.ok(day.missingSegments.every(s => s.kind !== 'extended_break'));
+    }
+  }
+  for (const invalid of [-1, 1.5, 615, 616]) {
+    assert.throws(() => calculateAttendancePay({ ...flexDay, breakMinutes: invalid }), /Break minutes/);
+  }
+  const fullPlan = { ...flexibleShift, startTime: '08:00', endTime: '18:15', scheduledMinutes: 555 };
+  assert.equal(calculateAttendancePay({ ...flexDay, schedule: fullPlan }).overtimeMinutes, 75);
+  const adjusted = calculateAttendancePay({ ...flexDay, workIntervals: [row('08:00', '18:15', 60)] });
+  assert.deepEqual(adjusted.missingSegments, []);
+  assert.deepEqual([adjusted.earlyStartMinutes, adjusted.lateFinishMinutes], [300, 15]);
+  assert.deepEqual(overtimeRateTotals(adjusted), { at150: 75, at200: 0, unassigned: 0, requiresReview: false });
+});
+
+test('unpaid meal minutes do not hide missed time or count twice on flexible shifts', () => {
+  for (const workIntervals of [undefined, [row('14:00', '19:00', 30)]]) {
+    const day = calculateAttendancePay({ ...flexDay, clockInTime: '14:00', clockOutTime: '19:00', breakMinutes: 30, workIntervals });
+    assert.equal(day.missingScheduledMinutes, 60);
+    assert.equal(day.regularWorkedMinutes, 270);
+    assert.equal(day.overtimeMinutes, 0);
+  }
+  const gap = calculateAttendancePay({ ...flexDay, workIntervals: [row('08:00','15:00',60),row('16:00','19:00')] });
+  assert.equal(gap.excludedGapMinutes, 60);
+  assert.equal(gap.missingScheduledMinutes, 60);
+  assert.deepEqual([gap.regularWorkedMinutes, gap.overtimeMinutes], [480, 60]);
+  const premium = calculateAttendancePay({ ...flexDay, partTimePremium: true });
+  assert.deepEqual([premium.regularWorkedMinutes, premium.overtimeMinutes], [300, 255]);
+  const afterHours = { startDate: flexDay.workDate, endDate: flexDay.workDate, startTime: '17:30', endTime: '19:15' };
+  const independent = calculateAttendancePay({ ...flexDay, clockInTime: '13:00', clockOutTime: '18:00', partTimePremium: true, workSegments: [afterHours] });
+  assert.deepEqual([independent.regularWorkedMinutes, independent.overtimeMinutes], [240, 75]);
+  const fixed = calculateAttendancePay({ ...flexDay, schedule, clockOutTime: '17:00', breakMinutes: 90 });
+  assert.equal(fixed.extendedBreakMinutes, 30);
+  assert.equal(fixed.missingScheduledMinutes, 30);
+});
+
+test('one flexible day cap across midnight, breaks, disjoint intervals and duplicate evidence', () => {
+  const extra = {startDate: flexDay.workDate, startTime: '22:00', endDate: '2026-12-06', endTime: '00:45'};
+  const result = calculateAttendancePay({ ...flexDay, workIntervals: [row('13:00','18:00'), row('19:00','00:15',15,1)], workSegments: [extra,extra] });
+  assert.equal(result.excludedGapMinutes, 60);
+  assert.equal(result.workSegmentMinutes, 30);
+  assert.deepEqual([result.workedMinutes, result.regularWorkedMinutes, result.overtimeMinutes], [630,480,150]);
+  assert.deepEqual(result.missingSegments, []);
+});

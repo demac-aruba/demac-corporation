@@ -165,6 +165,53 @@ async function main() {
     } });
     assert.equal(fullDay.regularHours, 8);
     assert.equal(fullDay.overtimeMinutes, 0);
+
+    await assert.rejects(saveAttendanceDay({ ...flexInput, draft: { ...flexDraft, attendanceShiftOverride: undefined,
+      partTimePremium: true, changeReason: '' } }), /Enter a reason/);
+    // Same five-hour weekly plan, both with and without a dated shift selection.
+    for (const adjusted of [false, true]) {
+      const day = '2026-12-05';
+      const worker = { ...employee, id: 'flex-extended-' + adjusted };
+      const daily = { ...flexDraft, attendanceShiftOverride: adjusted ? flexDraft.attendanceShiftOverride : undefined,
+        clockInTime: '08:00', clockOutTime: '18:15', breakMinutes: 60, overtimeMinutes: 999 };
+      const request = { ...flexInput, employee: worker, date: day, draft: daily };
+      if (!adjusted) {
+        for (const status of ['Sick', 'Vacation', 'Absent', 'Day Off'] as const) {
+          await assert.rejects(saveAttendanceDay({ ...request, draft: { ...daily, status } }), /Overtime requires Present or Late/);
+        }
+      }
+      const saved = await saveAttendanceDay(request);
+      assert.deepEqual([saved.scheduledWorkHours, saved.workedMinutes, saved.regularHours, saved.overtimeMinutes], [5, 555, 8, 75]);
+      assert.deepEqual([saved.noWorkNoPayHours, saved.paidFreeHours, saved.attendanceExceptions], [0, 0, []]);
+      assert.deepEqual(overtimeRateTotals(saved), { at150: 75, at200: 0, unassigned: 0, requiresReview: false });
+      const count = commits;
+      await saveAttendanceDay(request);
+      assert.equal(commits, count, 'A retry must not add another record');
+      const totals = summarizeEmployee({ employee: worker, operations, period: payrollPeriodFromDates(day, day),
+        attendance: { timesheets: [saved], payrollSettings: [], advances: [] } });
+      assert.deepEqual([totals.actualRegularHours, totals.overtimeHours, totals.overtime150Hours, totals.overtime200Hours, totals.noWorkNoPayHours], [8, 1.25, 1.25, 0, 0]);
+      const exportText = Buffer.from(buildPayrollAccountingPdf({ periodLabel: 'Flexible day', summaries: [totals] })).toString('latin1');
+      assert.ok(exportText.includes('(1 h 15 min)'));
+      const at200 = await saveAttendanceDay({ ...request, existingEntry: saved, draft: {
+        ...daily, overtimePayAllocations: [{ rate: 200, minutes: 75 }],
+      } });
+      assert.deepEqual(overtimeRateTotals(at200), { at150: 0, at200: 75, unassigned: 0, requiresReview: false });
+      await assert.rejects(saveAttendanceDay({ ...request, existingEntry: at200, draft: {
+        ...daily, overtimePayAllocations: [{ rate: 150, minutes: 315 }],
+      } }), /exactly match/);
+      await assert.rejects(saveAttendanceDay({ ...request, existingEntry: at200, draft: {
+        ...daily, clockInTime: '14:00', breakMinutes: 0,
+      } }), /Choose Paid or No Work No Pay/);
+
+      // A pre-change record is read as saved. Note-only edits preserve past hour categories.
+      const legacyFlex = { ...saved, regularHours: 9.25, overtimeHours: 0, overtimeMinutes: 0, overtimePayAllocations: [] };
+      legacyFlex.workIntervals = saved.workIntervals?.map(({ breakMinutes, endDayOffset, endTime, startDayOffset, startTime }) =>
+        ({ breakMinutes, endDayOffset, endTime, startDayOffset, startTime }));
+      docs[saved.id] = legacyFlex;
+      const noted = await saveAttendanceDay({ ...request, existingEntry: legacyFlex, draft: { ...daily, notes: 'Note only' } });
+      assert.deepEqual([noted.regularHours, noted.overtimeMinutes, noted.notes], [9.25, 0, 'Note only']);
+    }
+    console.log('PASS flexible hours: unpaid break, automatic daily cap, manual rates, payroll export and history.');
   } finally { storage.mutateFirestoreDocumentWithReads = original; }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,5 +1,6 @@
 'use client';
 
+import { requiresAttendanceChangeReason } from '@/lib/employee-attendance';
 import type { AttendanceDayDraft, AttendanceWorkInterval, EmployeeTimesheetEntry, OvertimePayAllocation } from '@/lib/employee-attendance';
 import styles from './employee-attendance-command-center.module.css';
 
@@ -62,6 +63,6 @@ export function EmployeeAttendanceIntervalEditor({ draft, onChange, overtimeMinu
       </fieldset>
       {!calculationError ? <p className={styles.intervalHint}>Assigned: <strong>{duration(assignedMinutes)} / {duration(overtimeMinutes)}</strong>. Allocate net overtime hours after breaks; clock times stay unchanged.</p> : null}
     </section> : null}
-    {draft.attendanceShiftOverride || intervals?.length || allocations !== undefined || existing?.overtimePayAllocations !== undefined ? <label className={styles.field}><span>Reason for this change (required)</span><textarea className={`${styles.control} ${styles.notes}`} value={draft.changeReason ?? ''} onChange={(event) => onChange({ ...draft, changeReason: event.target.value })} placeholder="Reason for split shift or approved overtime rate…" /></label> : null}
+    {requiresAttendanceChangeReason(draft, existing) ? <label className={styles.field}><span>Reason for this change (required)</span><textarea className={`${styles.control} ${styles.notes}`} value={draft.changeReason ?? ''} onChange={(event) => onChange({ ...draft, changeReason: event.target.value })} placeholder="Reason for split shift or approved overtime rate…" /></label> : null}
   </fieldset>;
 }
