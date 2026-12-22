@@ -268,6 +268,41 @@ async function verifyDepartureExports(browser, origin) {
 
     await page.goto(origin + '/employees/?tab=calendar');
     await page.getByLabel('Calendar employee', { exact: true }).selectOption('staff-former');
+    await page.getByText('No hours are scheduled outside the employment dates.', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Clock In', { exact: true }).count(), 0);
+    // Record an advance on payroll close after the employee's last workday.
+    const button = name => page.getByRole('button', { name, exact: true });
+    const field = label => page.getByLabel(label, { exact: true });
+    await button('Salary Advances').click();
+    const picker = field('Salary advance employee');
+    await picker.selectOption('staff-former');
+    assert.match(await picker.locator('option:checked').innerText(), /Synthetic Former.*Former employee/);
+    await field('Amount (Afl.)').fill('123.45');
+    await field('Reference / Receipt').fill('final-period-advance');
+    await field('Date').fill('2026-11-27');
+    assert.equal(await button('Record Advance').isDisabled(), true);
+    await field('Date').fill('2026-11-26');
+    await button('Record Advance').click();
+    const advance = page.getByRole('row').filter({ hasText: 'final-period-advance' });
+    await advance.waitFor();
+    assert.match(await advance.innerText(), /Synthetic Former/);
+    assert.match(await advance.innerText(), /123\.45/);
+    assert.equal(await page.evaluate(() => window.patchCount), 1);
+    await button('Next advance payroll period').click();
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await picker.locator('option[value="staff-former"]').count(), 0);
+    assert.equal(await advance.count(), 0);
+    assert.equal(await button('Record Advance').isDisabled(), true);
+    await button('Employee Calendar').click();
+    assert.equal(await field('Calendar employee').locator('option[value="staff-former"]').count(), 0);
+    await button('Salary Advances').click();
+    await button('Previous advance payroll period').click();
+    await picker.selectOption('staff-former');
+    await advance.waitFor();
+    await page.reload();
+    await button('Salary Advances').click();
+    await picker.selectOption('staff-former');
+    await advance.waitFor();
     const employeesPdf = await download(page, 'Export payroll summary PDF', 'departure-employees.pdf', true);
     const employeesCsv = await download(page, 'Export accounting CSV', 'departure-employees.csv', true);
     assert.match(employeesCsv, /^Synthetic Former,[^\n]*,15\.50,1\.25,/m);
@@ -279,13 +314,14 @@ async function verifyDepartureExports(browser, origin) {
     for (const pdf of [employeesPdf, financePdf]) {
       assert.equal((pdf.match(/\(Synthetic Former\)/g) || []).length, 1);
       assert.match(pdf, /Resigned 2026-11-12/);
+      assert.match(pdf, /Afl. 123\.45/);
       assert.match(pdf, /Total worked hours: 15 h 30 min/i);
       assert.match(pdf, /\(1 h 15 min\)/);
     }
 
     await page.getByRole('button', { name: 'Next payroll period' }).click();
     const nextPdf = await download(page, 'Download Payroll PDF', 'departure-next-period.pdf');
-    assert.doesNotMatch(nextPdf, /Synthetic Former/);
+    assert.doesNotMatch(nextPdf, /Synthetic Former|123\.45/);
     return { name: 'former-employee-exports', result: 'PASS', exports: 5 };
   } finally {
     await context.close();
@@ -324,6 +360,10 @@ async function main() {
     await page.getByRole('button', { name: 'Employee Calendar', exact: true }).click();
     await page.getByLabel('Calendar employee', { exact: true }).selectOption('');
     assert.equal(await page.getByRole('region', { name: 'Daily payroll breakdown' }).locator('tbody tr').count(), 0);
+    assert.equal(await page.evaluate(() => window.payrollReads), 0);
+    await page.getByRole('button', { name: 'Salary Advances', exact: true }).click();
+    assert.equal(await page.getByLabel('Salary advance employee', { exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Record Advance', exact: true }).isDisabled(), true);
     assert.equal(await page.evaluate(() => window.payrollReads), 0);
     await restricted.close(); results.push({ name: 'restricted-role', result: 'PASS', payrollReads: 0 });
     fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify(results, null, 2)); console.log(JSON.stringify(results));

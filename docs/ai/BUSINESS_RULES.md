@@ -265,6 +265,16 @@ Production activation remains separately owner-approved through the server-side 
 
 ## Current payroll-attendance ownership
 
+- `OPS-STAFF-ADVANCE-PERIOD` (2026-12-22). An authorized payroll operator may
+  record an advance throughout any selected 27–26 period that intersects the
+  employee's employment dates, including both boundaries. A departure on December 15
+  allows settlement through December 26 and excludes the employee from new advances
+  starting December 27. The date of the advance must belong to the displayed period.
+  A correction moving an amount across periods must match the same employee and an
+  eligible destination. Keep historical evidence available for reports and corrections.
+  A final settlement does not reactivate a profile or authorize new attendance outside
+  the employment dates. Existing offboarding, permissions and audit rules still apply.
+
 - `OPS-STAFF-INPUT-CORRECTIONS` — Owner request 2026-11-10: authorized payroll users may
   edit or delete advances and bonuses with a required explanation. Preserve employee/record
   identity and creator; append actor UID/name, time and before/after values in the same

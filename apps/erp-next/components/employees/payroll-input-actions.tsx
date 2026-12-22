@@ -9,7 +9,7 @@ import { BONUS_CATEGORIES, correctEmployeeBonus, type BonusCategory, type Payrol
 import type { PayrollInputChange } from '@/lib/payroll-input-corrections';
 import styles from './payroll-input-actions.module.css';
 
-type Props = { kind: 'advance'; record: EmployeeSalaryAdvance; onSaved: (record: EmployeeSalaryAdvance) => void }
+type Props = { kind: 'advance'; record: EmployeeSalaryAdvance; employee?: CanonicalStaffProfile; onSaved: (record: EmployeeSalaryAdvance) => void }
   | { kind: 'bonus'; record: PayrollBonus; employee: CanonicalStaffProfile; onSaved: (record: EmployeePayrollSettings) => void };
 const labels: Record<string, string> = { employeeId: 'Employee ID', employeeName: 'Employee', date: 'Date', payrollPeriodId: 'Payroll period', amount: 'Amount (Afl.)', method: 'Method', reference: 'Reference', notes: 'Notes', category: 'Bonus type', concept: 'Concept', status: 'Status' };
 const dateTime = (date: string) => Number.isFinite(Date.parse(date)) ? new Date(date).toLocaleString('en-GB', { timeZone: 'America/Aruba', dateStyle: 'medium', timeStyle: 'short' }) : date;
@@ -50,7 +50,7 @@ function InputDialog(props: Props & { mode: 'edit' | 'delete' | 'history'; onClo
     setBusy(true); setError('');
     try {
       const correction = { requestId, action: mode, reason, principal };
-      if (props.kind === 'advance') props.onSaved(await correctSalaryAdvance({ advance: props.record, draft: { date, amount, method, reference, notes }, correction }));
+      if (props.kind === 'advance') props.onSaved(await correctSalaryAdvance({ advance: props.record, employee: props.employee, draft: { date, amount, method, reference, notes }, correction }));
       else props.onSaved(await correctEmployeeBonus({ bonus: props.record, employee: props.employee, draft: { date, amount, category, concept }, correction }));
       props.onClose();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

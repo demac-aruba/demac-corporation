@@ -1,6 +1,7 @@
 import type { CanonicalOperationsState, CanonicalStaffAbsence, CanonicalStaffProfile } from './canonical-operations';
 import {
   absenceForDate,
+  employmentOverlapsPayrollPeriod,
   payrollSettingsForEmployee,
   timesheetForDate,
   type EmployeeAttendanceState,
@@ -245,9 +246,7 @@ export function weeklyPaidBaseHours(input: {
 
 export function belongsToPayrollPeriod(employee: CanonicalStaffProfile, start: string, end: string, timesheets: EmployeeAttendanceState['timesheets']) {
   if (timesheets.some(entry => entry.employeeId === employee.id && entry.date >= start && entry.date <= end)) return true;
-  const profile = employee as CanonicalStaffProfile & { employmentStartedAt?: string; employmentEndedAt?: string };
-  if (profile.employmentStartedAt && profile.employmentStartedAt > end) return false;
-  return profile.employmentEndedAt ? profile.employmentEndedAt >= start : profile.active !== false;
+  return employmentOverlapsPayrollPeriod(employee, start, end);
 }
 
 export function payrollReportEmployees(

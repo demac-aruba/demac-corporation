@@ -90,7 +90,14 @@ async function main() {
   await assert.rejects(correctSalaryAdvance({ ...edit, draft: { ...advanceDraft, amount: '500' } }), /different details/);
   await assert.rejects(correctSalaryAdvance({ ...edit, correction: correction('stale-edit') }), /details changed/);
   await assert.rejects(correctSalaryAdvance({ advance: currentAdvance(), draft: advanceDraft, correction: correction('noop') }), /at least one/);
-  const changedPeriod = await correctSalaryAdvance({ advance: currentAdvance(), draft: { ...advanceDraft, date: '2026-11-27' }, correction: correction('advance-period') });
+  const moveAdvance = { advance: currentAdvance(), draft: { ...advanceDraft, date: '2026-11-27' }, correction: correction('advance-period') };
+  const departed = { ...employee, active: false, employmentEndedAt: '2026-11-15' };
+  await assert.rejects(correctSalaryAdvance(moveAdvance), /Refresh the employee profile/);
+  await assert.rejects(correctSalaryAdvance({ ...moveAdvance, employee: { ...employee, id: 'different' } }), /Refresh the employee profile/);
+  await assert.rejects(correctSalaryAdvance({ ...moveAdvance, employee: departed }), /destination payroll period/);
+  assert.deepEqual(currentAdvance(), moveAdvance.advance, 'An invalid move leaves the original amount and history intact.');
+  const changedPeriod = await correctSalaryAdvance({ ...moveAdvance, employee });
+  assert.deepEqual(await correctSalaryAdvance({ ...moveAdvance, employee: departed }), changedPeriod, 'Exact replay remains a no-op.');
   assert.equal(changedPeriod.payrollPeriodId, payrollPeriodBounds('2026-11-27').id);
   assert.equal((await correctSalaryAdvance(edit)).date, '2026-11-27', 'Old exact replay returns latest state without overwriting');
   assert.equal(currentAdvance().changeHistory!.length, 2);
