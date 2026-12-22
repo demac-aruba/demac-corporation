@@ -50,12 +50,14 @@ export function customerText(value: string) {
     .replace(/[\u200B\u2060\uFEFF\uFE0E\uFE0F]/g, '');
 }
 
-function shortTerms(copy: CustomerCopy) {
+type DocumentDates = Pick<CustomerCopy, 'type' | 'draft' | 'date' | 'dueDate' | 'terms'>;
+
+function shortTerms(copy: DocumentDates) {
   const terms = customerText(copy.terms?.trim() || '');
   return !/[\r\n]/.test(terms) && terms.length <= 28 ? terms : '';
 }
 
-export function remainingTerms(copy: CustomerCopy) {
+export function remainingTerms(copy: DocumentDates) {
   return shortTerms(copy) ? '' : customerText(copy.terms?.trim() || '');
 }
 
@@ -74,7 +76,7 @@ function calendarDate(date: string) {
   return date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1');
 }
 
-export function customerDates(copy: CustomerCopy) {
+export function customerDates(copy: DocumentDates) {
   const fields = [{ label: copy.draft ? 'Date' : 'Issue date', value: calendarDate(copy.date) }];
   if (copy.dueDate) fields.push({
     label: copy.type === 'estimate' ? 'Valid until' : 'Due date', value: calendarDate(copy.dueDate),

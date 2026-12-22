@@ -131,3 +131,26 @@
   cursor: default;
 }
 .editorShell { display: grid; min-width: 0; gap: .75rem; grid-template-columns: minmax(0, 1fr); }
+
+/* Each payment's controls stay beside the receipt they affect. */
+.receipt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .65rem 1rem;
+  align-items: center;
+  border-top: 1px solid var(--border);
+  padding: .85rem 0;
+  font-size: .9rem;
+}
+.receipt > p { line-height: 1.55; }
+.receipt > .fields { display: contents; }
+.receipt > .fields > :not(.actions), .receipt > :not(p, .fields) { grid-column: 1 / -1; }
+.receipt > .fields > .actions { gap: .4rem; }
+.receipt > .fields > .actions button { box-shadow: none; font-size: .78rem; font-weight: 620; }
+.receipt > .fields > .entry { background: var(--surface-2); line-height: 1.55; gap: .75rem; }
+@container (max-width: 54rem) {
+  .receipt { grid-template-columns: minmax(0,1fr); }
+}
+@container (max-width: 32rem) {
+  .receipt > .fields > .actions button { flex: 1 1 28%; min-height: 2.6rem; padding-inline: .3rem; white-space: normal; }
+}

@@ -13,7 +13,7 @@ test('deposit return, net conversion, duplicate retries and Finance corrections 
   const api=createCommercialWorkspace({db,clock:()=>new Date(date+'T12:00:00Z'),getConfig:()=>({enabled:true,startDate})});
   const call=(action,data,requestId=randomUUID(),uid='finance')=>api.execute(uid,{action,data,requestId});
   const seed={
-    'users/office':{role:'office',active:true}, 'users/finance':{role:'finance',active:true},
+    'users/office':{role:'office',active:true,displayName:'Original Operator'}, 'users/finance':{role:'finance',active:true,name:'Reviewer'},
     'clients/customer':{name:'Fictitious customer'}, 'services/item':{itemType:'Servicio',name:'Maintenance',basePrice:125,active:true},
   };
   await Promise.all(Object.entries(seed).map(([p,v])=>db.doc(p).set(v)));
@@ -30,12 +30,15 @@ test('deposit return, net conversion, duplicate retries and Finance corrections 
   const [returned,retried]=await Promise.all([call('review_payment',refund,request),call('review_payment',refund,request)]);
   assert.deepEqual(returned,retried);
   const invoiceId=(await call('convert_estimate',{estimateId,date,expectedVersion:4})).document.id;
-  const paid=await call('record_invoice_payment',{invoiceId,expectedVersion:1,amount:'10',method:'pos',reference:'WRONG',receivedDate:date});
+  const paid=await call('record_invoice_payment',{invoiceId,expectedVersion:1,amount:'10',method:'pos',reference:'WRONG',receivedDate:date},randomUUID(),'office');
   const correction={operation:'edit',documentId:invoiceId,receiptId:paid.receipt.id,expectedVersion:2,
     amount:'15.01',receivedDate:date,method:'transfer',reference:'CORRECT',reason:'Corrected bank evidence'};
   const {document}=await call('review_payment',correction);
   assert.equal(document.balanceCents,4000);
   const history=await call('get_payment_history',{documentId:invoiceId,receiptId:paid.receipt.id});
+  assert.equal(history.createdBy,'office');
+  assert.equal(history.createdByName,'Original Operator');
+  assert.equal(history.changes[0].actorName,'Reviewer');
   assert.equal(history.changes[0].before.reference,'WRONG');
   assert.equal((await call('get_customer_balance',{customerId:'customer'})).amountDueCents,4000);
   const rows=async(action,key)=>{

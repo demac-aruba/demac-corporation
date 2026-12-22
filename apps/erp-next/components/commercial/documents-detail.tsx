@@ -13,7 +13,6 @@ import {
   money,
   parseAfl,
   saleQuantity,
-  saleRate,
   invoiceDueDate,
   paymentStatus,
   type CommercialDocument,
@@ -21,6 +20,9 @@ import {
   type SourceReceipt,
   type StockLine,
 } from './documents-types';
+import { DocumentBody } from './document-body';
+import { Icon } from './document-presentation';
+import sheet from './invoice-sheet.module.css';
 import { PaymentReview } from './payment-review';
 import { VoidCustomerPayment } from './customer-payment';
 import { InvoiceAdjustments } from './documents-adjustments';
@@ -385,118 +387,15 @@ export function DocumentDetail({
     setPaidDate(arubaDate());
     setMode(newMode);
   }
-  return (
-    <section className={styles.panel}>
-      <header className={styles.panelHead}>
-        <div>
-          <h2>{doc.number}</h2>
-          <p>
-            {documentLabel[doc.type]} · {paymentStatus({ ...doc, ...summary, paymentWarning: result.paymentWarning })}
-          </p>
-        </div>
-        <div className={styles.actions}>
-          <button className="btn" type="button" disabled={locked} onClick={reload}>
-            Refresh
-          </button>
-          <DocumentActions issued={doc} disabled={locked} canSell={access.canSell} startSharing={nextAction === 'share'}
-            startOutput={nextAction === 'output'} />
-        </div>
-      </header>
-      <div className={styles.meta}>
-        <span>
-          Customer<strong>{doc.customerName}</strong>
-        </span>
-        {doc.propertyName && (
-          <span>
-            Property<strong>{doc.propertyName}</strong>
-          </span>
-        )}
-        <span>
-          Issue date<strong>{doc.date}</strong>
-        </span>
-        {doc.dueDate && (
-          <span>
-            {doc.type === 'invoice' ? 'Due date' : 'Valid until'}
-            <strong>{doc.dueDate}</strong>
-          </span>
-        )}
-      </div>
-      <div className={styles.scroll}>
-        <table>
-          <thead>
-            <tr>
-              <th>Item</th>
-              {access.canClassify && <th>Income account</th>}
-              <th>Qty.</th>
-              <th>Price</th>
-              {discountCents > 0 && <th>Discount</th>}
-              <th>Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {doc.lines.map((l) => (
-              <tr key={l.id}>
-                <td>
-                  {l.label}
-                  {l.description && <small>{l.description}</small>}
-                </td>
-                {access.canClassify && <td>{l.account ? l.account.code + ' · ' + l.account.name : l.accountId}</td>}
-                <td>{saleQuantity(l)}</td>
-                <td>{saleRate(l)}</td>
-                {discountCents > 0 && <td>{l.discountCents ? money(l.discountCents) : '—'}</td>}
-                <td>{money(l.totalCents)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className={styles.summary}>
-        {discountCents > 0 && (
-          <span>Subtotal {money(doc.totalCents + discountCents)} · Discounts −{money(discountCents)}</span>
-        )}
-        <strong>Total {money(doc.totalCents)}</strong>
-        {!!doc.creditedCents && (
-          <>
-            <span>Credit notes −{money(doc.creditedCents)}</span>
-            <strong>Net sales {money(doc.totalCents - doc.creditedCents)}</strong>
-          </>
-        )}
-        {summary && (
-          <>
-            <span>{estimate ? 'Deposits' : 'Received'} {money(summary.receivedCents)}</span>
-            {!!doc.refundedCents && <span>Refunded {money(doc.refundedCents)}</span>}
-            {!!doc.refundDueCents && <strong>Refund due {money(doc.refundDueCents)}</strong>}
-            {estimate && doc.status === 'converted' ? (
-              <p>See the linked invoice for the current balance.</p>
-            ) : (
-              <strong>
-                {summary.balanceCents < 0 ? 'Credit' : 'Balance'} {money(Math.abs(summary.balanceCents))}
-              </strong>
-            )}
-          </>
-        )}
-        {result.paymentWarning && <p>{result.paymentWarning}</p>}
-      </div>
-      {doc.terms && <p>{doc.terms}</p>}
-      {doc.approvalReference && <p>Approval · {doc.approvalReference}</p>}
-      {doc.sourceEstimateId && (
-        <a href={'/estimates/?id=' + encodeURIComponent(doc.sourceEstimateId)}>View Original Estimate</a>
-      )}
-      {doc.invoiceId && (
-        <a href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>View Linked Invoice</a>
-      )}
-      {doc.sourceAppointmentId && (
-        <p>Linked appointment · {doc.sourceAppointmentId}. Record additional payments from the appointment.</p>
-      )}
-      {error && (
-        <p role="alert" className={styles.error}>
-          {error}
-        </p>
-      )}
-      <div className={styles.actions}>
+  const outputs = (
+    <DocumentActions issued={doc} disabled={locked} canSell={access.canSell} startSharing={nextAction === 'share'}
+      startOutput={nextAction === 'output'} />
+  );
+  const management = (
+      <>
         {schedule && (
           <button type="button" className="btn" disabled={locked || !!mode} onClick={schedule}>
-            Schedule Appointment
+            {!estimate && <Icon name="calendar" />}Schedule Appointment
           </button>
         )}
         {access.canSell && doc.status === 'issued' && (estimate || result.canEditInvoice) && (
@@ -507,7 +406,7 @@ export function DocumentDetail({
               disabled={locked || !!mode || (discountCents > 0 && !access.canDiscount)}
               onClick={edit}
             >
-              Edit {documentLabel[doc.type]}
+              {!estimate && <Icon name="edit" />}Edit {documentLabel[doc.type]}
             </button>
             {discountCents > 0 && !access.canDiscount && (
               <small>Only Finance or Management can edit a discounted {doc.type}.</small>
@@ -529,19 +428,61 @@ export function DocumentDetail({
             Convert to Invoice
           </button>
         )}
-        {canCollect && (
-          <button
-            type="button"
-            className={estimate ? 'btn' : 'btn primary'}
-            disabled={locked}
-            onClick={() => open('payment')}
-          >
-            {estimate ? 'Record Deposit' : 'Record Payment'}
-          </button>
-        )}
-      </div>
+      </>
+  );
+  const collect = canCollect && (
+    <button type="button" className={estimate ? 'btn' : 'btn primary'} disabled={locked || mode === 'payment'}
+      aria-expanded={mode === 'payment'} onClick={() => open('payment')}>
+      {estimate ? 'Record Deposit' : <><Icon name="payment" />Record Payment</>}
+    </button>
+  );
+  const body = (
+    <>
+      <DocumentBody result={result} canClassify={access.canClassify} discountCents={discountCents} />
+      {doc.approvalReference && <p>Approval · {doc.approvalReference}</p>}
+      {doc.sourceEstimateId && (
+        <a href={'/estimates/?id=' + encodeURIComponent(doc.sourceEstimateId)}>View Original Estimate</a>
+      )}
+      {doc.invoiceId && (
+        <a href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>View Linked Invoice</a>
+      )}
+      {doc.sourceAppointmentId && (
+        <p>Linked appointment · {doc.sourceAppointmentId}. Record additional payments from the appointment.</p>
+      )}
+    </>
+  );
+  return (
+    <section className={estimate ? styles.panel : styles.panel + ' ' + sheet.invoice}>
+      {estimate ? <>
+        <header className={styles.panelHead}>
+          <div>
+            <h2>{doc.number}</h2>
+            <p>{documentLabel[doc.type]} · {paymentStatus({ ...doc, ...summary, paymentWarning: result.paymentWarning })}</p>
+          </div>
+          <div className={styles.actions}>
+            <button className="btn" type="button" disabled={locked} onClick={reload}>Refresh</button>
+            {outputs}
+          </div>
+        </header>
+        {body}
+        <div className={styles.actions}>{management}{collect}</div>
+      </> : (
+        <div role="group" aria-label="Invoice actions" className={sheet.toolbar}>
+          <div className={sheet.secondary}>{management}</div>
+          <div className={sheet.primary}>{outputs}{collect}</div>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className={styles.error}>
+          {error}
+        </p>
+      )}
       {mode && (
-        <form onSubmit={submit}>
+        <form onSubmit={submit} aria-label={estimate ? 'Estimate action' : 'Record Payment'} className={estimate ? undefined : sheet.paymentForm}>
+          {!estimate && summary && <div className={sheet.paymentHead}>
+            <strong>Record payment · {doc.customerName}</strong>
+            <span>Outstanding {money(summary.balanceCents)}</span>
+          </div>}
           <fieldset disabled={locked} className={styles.fields}>
             {mode === 'approve' && continueConversion && <p className={styles.notice}>
               Record the customer’s approval to continue. You will confirm the invoice date and total next.
@@ -594,6 +535,7 @@ export function DocumentDetail({
                 <label>
                   Amount in Afl
                   <input
+                    autoFocus={!estimate}
                     type="number"
                     inputMode="decimal"
                     required
@@ -657,16 +599,17 @@ export function DocumentDetail({
           </fieldset>
         </form>
       )}
+      {!estimate && body}
       {receipts.length > 0 && (
-        <div>
+        <div className={estimate ? undefined : sheet.receipts}>
           <h3>{estimate ? 'Recorded Deposits' : 'Recorded Payments'}</h3>
           {receipts.map((r) => (
-            <div className={styles.entry} key={[doc.id,doc.version,r.id].join('/')}>
+            <div className={estimate ? styles.entry : styles.receipt} key={[doc.id,doc.version,r.id].join('/')}>
               <p>
                 {r.status === 'voided' && 'VOID · '}
-                {r.number && r.number + ' · '}
+                {r.number && <><strong>{r.number}</strong> · </>}
                 {r.kind === 'deposit_refund' ? 'Deposit refund · ' : !estimate && r.estimateId && 'Deposit · '}
-                {r.date} · {methodLabel[r.method] || r.method} · {money(r.amountCents)}
+                {r.date} · {methodLabel[r.method] || r.method} · <strong>{money(r.amountCents)}</strong>
                 {r.reference && ' · ' + r.reference}
                 {r.paymentGroupId && ' · Part of a customer payment for ' + money(r.groupTotalCents || 0)}
                 {r.reviewCount && r.status !== 'voided' ? ' · Corrected' : ''}
