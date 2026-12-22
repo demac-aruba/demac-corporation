@@ -3,6 +3,7 @@ const test = require("node:test");
 const {
   createWorkOrderApplicationService,
 } = require("./workOrderApplicationService");
+const { overtimeRateTotals } = require("./employeeAttendanceCalculation");
 
 class FakeSnapshot {
   constructor(id, value, ref = null) {
@@ -386,6 +387,80 @@ test('split intervals keep rate decisions and saved schedule when another Work O
   assert.equal(saved.attendanceHistory[0].before.overtimeMinutes, 570);
   await service.completeAfterHours(input());
   assert.equal(db.read(`employeeTimesheets/${id}`).attendanceHistory.length, 1);
+});
+
+test('part-time Work Orders split only new minutes at eight hours and preserve prior rate decisions on retry', async () => {
+  // The 17:30–19:15 order overlaps 30 minutes already recorded through 18:00.
+  for (const [start, breakMinutes, regularBefore, otBefore, regularAfter, addedOT] of [
+    ['13:00', 0, 300, 0, 375, 0],
+    ['11:15', 0, 405, 0, 480, 0],
+    ['11:14', 0, 406, 0, 480, 1],
+    ['09:30', 60, 450, 0, 480, 45],
+    ['09:00', 60, 450, 30, 480, 45], // Existing 200% minutes already count toward the premium.
+    ['08:00', 60, 480, 60, 480, 75],
+    ['08:00', 60, 540, 0, 540, 75], // Do not reclassify old regular minutes.
+  ]) {
+    const original = existingAttendance({
+      partTimePremium: false, scheduledStartTime: '13:00', scheduledEndTime: '18:00',
+      scheduledWorkHours: 5, scheduledBreakMinutes: 0,
+      clockInTime: start, clockOutTime: '18:00', breakMinutes,
+      regularHours: Math.round(regularBefore / 60 * 100) / 100, workedMinutes: regularBefore + otBefore,
+      overtimeMinutes: otBefore, overtimeHours: otBefore / 60,
+      overtimePayAllocations: otBefore ? [{ rate: 200, minutes: otBefore }] : [],
+    });
+    const path = `employeeTimesheets/${original.id}`;
+    const { db, service } = fixture({ [path]: original });
+    await service.completeAfterHours(input());
+    const saved = db.read(path);
+    assert.equal(saved.workedMinutes, original.workedMinutes + 75);
+    assert.equal(saved.regularHours, regularAfter / 60);
+    assert.equal(saved.overtimeMinutes, otBefore + addedOT);
+    assert.equal(saved.overtimeHours, Math.round((otBefore + addedOT) / 60 * 100) / 100);
+    assert.deepEqual(saved.overtimePayAllocations, original.overtimePayAllocations);
+    assert.deepEqual(overtimeRateTotals(saved), { at150: addedOT, at200: otBefore, unassigned: 0, requiresReview: false });
+    assert.equal(saved.attendanceHistory.length, 1);
+    assert.equal(saved.attendanceHistory[0].before.regularHours, original.regularHours);
+    assert.equal(saved.attendanceHistory[0].after.overtimeMinutes, saved.overtimeMinutes);
+    await service.completeAfterHours(input());
+    assert.deepEqual(db.read(path), saved);
+  }
+});
+
+test('an emergency starting before a part-time shift ends counts the full gap-free extension exactly once', async () => {
+  // After-hours bookings can start at 17:00 even if this individual shift ends later.
+  // The manual interval already covers all 270 scheduled work minutes, with the
+  // unused 30-minute break at the end. The order now adds 17:30–19:15 (105 min).
+  const original = existingAttendance({
+    partTimePremium: false, scheduledStartTime: '13:00', scheduledEndTime: '18:00',
+    scheduledWorkHours: 4.5, scheduledBreakMinutes: 30, regularHours: 7.5, workedMinutes: 450,
+    clockInTime: '10:00', clockOutTime: '17:30', breakMinutes: 0,
+  });
+  const path = `employeeTimesheets/${original.id}`;
+  const { db, service } = fixture({ [path]: original });
+  await service.completeAfterHours(input());
+  const saved = db.read(path);
+  assert.equal(saved.workedMinutes, 555);
+  assert.equal(saved.regularHours, 8);
+  assert.equal(saved.overtimeMinutes, 75);
+  assert.equal(saved.noWorkNoPayHours, 0);
+  assert.equal(saved.paidFreeHours, 0);
+  await service.completeAfterHours(input());
+  assert.deepEqual(db.read(path), saved);
+});
+
+test('explicit outside-shift premium on a part-time day remains effective below eight hours', async () => {
+  const original = existingAttendance({
+    partTimePremium: true, scheduledStartTime: '13:00', scheduledEndTime: '18:00',
+    scheduledWorkHours: 5, scheduledBreakMinutes: 0, regularHours: 5, workedMinutes: 300,
+    clockInTime: '13:00', clockOutTime: '18:00', breakMinutes: 0,
+  });
+  const path = `employeeTimesheets/${original.id}`;
+  const { db, service } = fixture({ [path]: original });
+  await service.completeAfterHours(input());
+  const saved = db.read(path);
+  assert.equal(saved.regularHours, 5);
+  assert.equal(saved.overtimeMinutes, 75);
+  assert.equal(saved.workedMinutes, 375);
 });
 
 test('Work Order completion rejects cross-date overlap before any document changes', async () => {
