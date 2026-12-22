@@ -23,6 +23,7 @@ export type SaleLine = {
   unitCents: number;
   /** Total discount on this line. The catalog rate is gross and totalCents is net. */
   discountCents?: number;
+  discountBps?: number;
   totalCents: number;
   accountId: string;
   account?: { code: string; name: string };

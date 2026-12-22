@@ -432,3 +432,148 @@ test('Finance classifies preset and catalog IDs independently and rejects stale 
   assert.equal(db.read(base+'/itemAccounts/standard_service').accountId,'residential-split');
   assert.equal(db.read(base+'/presetAccounts/standard_service/revisions/1').item.updatedBy,'finance');
 });
+
+async function directInvoice(cmd, input = sale, actor = 'office') {
+  const { quote } = await cmd('quote_document', input, undefined, actor);
+  return (await cmd('create_invoice', { ...input, quoteToken: quote.quoteToken }, 'issue-for-revision', actor)).document;
+}
+
+async function revisionInput(cmd, document, lines, actor = 'office') {
+  const data = { ...sale, lines, invoiceId: document.id, expectedVersion: document.version };
+  const { quote } = await cmd('quote_document', data, undefined, actor);
+  return { ...data, quoteToken: quote.quoteToken };
+}
+
+test('invoice revision keeps one number and prior evidence across duplicate clicks, changed input and stale writers', async () => {
+  const { db, cmd } = fixture();
+  const doc = await directInvoice(cmd);
+  const id = doc.id;
+  const path = base + '/documents/' + id;
+  const allocation = base + '/allocationPending/' + id;
+  const previous = db.read(allocation);
+  assert.equal((await cmd('get_document', { id })).canEditInvoice, true);
+  const changed = await revisionInput(cmd, doc, [{ catalogItemId:'service', quantity:2, description:'New scope' }]);
+  const [a, b] = await Promise.all([1, 2].map(() => cmd('update_invoice', changed, 'revision-attempt-1')));
+  assert.deepEqual(a, b);
+  assert.equal(a.document.version, 2);
+  assert.equal(a.document.number, doc.number);
+  assert.equal(a.document.balanceCents, 25000);
+  assert.notEqual(a.document.lines[0].id, doc.lines[0].id);
+  assert.equal(a.document.updatedBy, 'office');
+  assert.deepEqual(db.read(path + '/revisions/1'), doc);
+  assert.deepEqual(db.read(base + '/allocationSnapshots/' + id + '/revisions/1').partial, previous);
+  assert.equal(db.read(base + '/counters/INV-2026').last, 1);
+  assert.equal((await cmd('list_documents', { type:'invoice' })).documents.length, 1);
+  await rejectCode(cmd('update_invoice', { ...changed, terms:'Different' }, 'revision-attempt-1'), 'already-exists');
+  await rejectCode(cmd('update_invoice', changed, 'revision-attempt-2'), 'version_conflict');
+  const second = await revisionInput(cmd, a.document, sale.lines);
+  const revised = await cmd('update_invoice', second, 'revision-attempt-3');
+  assert.deepEqual(db.read(path + '/revisions/2'), a.document);
+  assert.equal(revised.document.version, 3);
+  assert.equal(revised.document.balanceCents, 12500);
+  assert.equal((await cmd('get_document', { id })).paymentSummary.balanceCents, 12500);
+  assert.equal((await cmd('update_invoice', changed, 'revision-attempt-1')).document.version, 2);
+  assert.equal(db.read(path).version, 3, 'Replaying an earlier request cannot roll the invoice back');
+});
+
+test('invoice changes enforce identity, authorization, historical locks and canonical dependencies', async () => {
+  const { db, cmd } = fixture();
+  const doc = await directInvoice(cmd);
+  const path = base + '/documents/' + doc.id;
+  const change = await revisionInput(cmd, doc, sale.lines);
+  const attempt = (extra = {}, user) => cmd('update_invoice', { ...change, ...extra }, 'blocked-revision-01', user);
+  for (const user of ['auditor','driver','former']) await rejectCode(attempt({}, user), 'permission-denied');
+  for (const extra of [{customerId:'other'}, {date:'2026-12-04'}, {propertyId:'other'}])
+    await rejectCode(attempt(extra), 'invoice_identity');
+  await rejectCode(attempt({quoteToken:'stale'}), 'quote_changed');
+  await rejectCode(attempt({lines:[{ ...sale.lines[0], discountBps:500 }]}), 'invalid_discount');
+  for (const extra of [{receivedCents:1}, {balanceCents:0}, {sourceEstimateId:'approved'}, {sourceAppointmentId:'scheduled'},
+    {adjustments:[]}, {version:2}, {refundedCents:15}]) {
+    db.write(path, { ...doc, ...extra });
+    await rejectCode(attempt({expectedVersion:extra.version ?? 1}), 'invalid_transition');
+  }
+  db.write(path,doc);
+  const snapshot = base + '/allocationSnapshots/' + doc.id;
+  db.write(snapshot, { source:'finance_confirmation' });
+  await rejectCode(attempt(), 'failed-precondition');
+  assert.ok(!(await cmd('get_document', {id:doc.id})).canEditInvoice);
+  db.store.delete(snapshot);
+  db.write('payments/voided', { invoiceId:doc.id, status:'voided' });
+  await rejectCode(attempt(), 'invalid_transition');
+  db.store.delete('payments/voided');
+  db.write(path + '/fulfillments/line-1', {status:'released'});
+  await rejectCode(attempt(), 'invalid_transition');
+  assert.deepEqual(db.read(path), doc);
+  assert.equal(db.read(path + '/revisions/1'), undefined);
+});
+
+test('a receipt racing a revision commits once against the original version', async () => {
+  const { cmd, db } = fixture();
+  const doc = await directInvoice(cmd);
+  const change = await revisionInput(cmd, doc, [{ catalogItemId:'service', quantity:2 }]);
+  const pay = { invoiceId:doc.id, expectedVersion:1, amount:'20', method:'cash', receivedDate:sale.date };
+  const results = await Promise.allSettled([cmd('record_invoice_payment', pay, 'racing-payment-001'),
+    cmd('update_invoice', change, 'racing-revision-001')]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find(r => r.status === 'rejected').reason.code, 'version_conflict');
+  const current = db.read(base + '/documents/' + doc.id);
+  assert.equal(current.version, 2);
+  if (current.receivedCents) {
+    assert.equal(current.balanceCents, 10500);
+    await rejectCode(cmd('update_invoice', {...change,expectedVersion:2}, 'revision-after-payment'), 'invalid_transition');
+  } else assert.equal(current.balanceCents, 25000);
+});
+
+test('discounted revisions preserve verified basis points, private cost versions, and reject a stale stock reservation', async () => {
+  const { db, cmd } = fixture();
+  const policy = { catalogItemId:'service', expectedVersion:0, unitEquipmentCostCents:1250,
+    unitMaterialsCostCents:0, unitConsumablesCostCents:0, marketingBps:1000, profitBps:2500, reason:'Original costs' };
+  await cmd('save_allocation_policy', policy, 'policy-for-revision', 'finance');
+  db.write('services/service', { basePrice:125, name:'Unit', active:true, itemType:'Producto' });
+  const line = {catalogItemId:'service', quantity:1, discountCents:625, discountBps:500};
+  const doc = await directInvoice(cmd,{...sale, lines:[line]},'finance');
+  const frozen = base + '/allocationSnapshots/' + doc.id;
+  const prior = db.read(frozen);
+  assert.equal(doc.lines[0].discountBps, 500);
+  await cmd('save_allocation_policy', { ...policy, expectedVersion:1, profitBps:2000, unitEquipmentCostCents:2500 },
+    'policy-change-after-issue', 'finance');
+  const change = await revisionInput(cmd, doc, [{...line, quantity:2, discountCents:1250}], 'finance');
+  await rejectCode(cmd('update_invoice', await revisionInput(cmd, doc, sale.lines), 'stripped-discount'), 'permission-denied');
+  await rejectCode(cmd('update_invoice', {...change, lines:[{...change.lines[0],discountBps:800}]},
+    'wrong-percentage', 'finance'), 'invalid_discount');
+  const { document } = await cmd('update_invoice', change, 'revision-discounted', 'finance');
+  assert.equal(document.totalCents, 23750);
+  assert.equal(document.lines[0].discountBps, 500);
+  assert.equal(document.lines[0].discountCents, 1250);
+  assert.equal(document.lines[0].profitBps, undefined);
+  assert.equal(db.read(frozen).lines[0].equipmentCostCents, 2500);
+  assert.equal(db.read(frozen).lines[0].profitBps, 2500);
+  assert.equal(db.read(frozen).policyVersions[0].version,1);
+  assert.deepEqual(db.read(frozen + '/revisions/1').snapshot, prior);
+  await rejectCode(cmd('update_invoice_stock', { invoiceId:doc.id, lineId:doc.lines[0].id, operation:'reserve',
+    expectedStockVersion:0, locationId:'WH-MAIN' }, 'stale-stock-reserve'), 'product_line_required');
+});
+
+test('a revision moves its active allocation atomically between partial and complete, retaining both versions', async () => {
+  const { db, cmd } = fixture();
+  const doc = await directInvoice(cmd);
+  const frozen = base + '/allocationSnapshots/' + doc.id;
+  const pending = base + '/allocationPending/' + doc.id;
+  const first = db.read(pending);
+  await cmd('save_allocation_policy', { catalogItemId:'service', expectedVersion:0, unitEquipmentCostCents:0,
+    unitMaterialsCostCents:0, unitConsumablesCostCents:0, marketingBps:1000, profitBps:2500, reason:'Approved costs' },
+    'confirmed-policy-new', 'finance');
+  const change = await revisionInput(cmd, doc, [{catalogItemId:'service', quantity:2}]);
+  const { document } = await cmd('update_invoice', change, 'revise-to-complete');
+  assert.equal(db.read(pending), undefined);
+  assert.equal(db.read(frozen).totalCents,25000);
+  assert.deepEqual(db.read(frozen + '/revisions/1').partial, first);
+  db.write('services/new', { name:'Added service', active:true, basePrice:100 });
+  db.write(base + '/itemAccounts/new', { catalogItemId:'new', version:1, accountId:'labor-split' });
+  const updated = await revisionInput(cmd, document, [...sale.lines, {catalogItemId:'new', quantity:1}]);
+  const active = db.read(frozen);
+  await cmd('update_invoice', updated, 'revise-to-partial');
+  assert.equal(db.read(frozen), undefined);
+  assert.deepEqual(db.read(frozen + '/revisions/2').snapshot, active);
+  assert.equal(db.read(pending).lines[0].saleCents,12500);
+});

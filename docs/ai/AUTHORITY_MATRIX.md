@@ -220,3 +220,7 @@ The [decision record](adrs/demac-native-commerce-20261207.md) describes the oper
 | Record one receipt across multiple invoices | Commercial Workspace validates one customer and all invoice balances. Numbered allocations belong to one command. Booking owns its own receipts. | Office and Finance may record. Finance reviews and voids all allocations together. |
 | Review a direct collection or returned advance | Commercial Workspace checks the original receipt, linked evidence, versions, reason and actor. A completed return has its own number. | Finance and privileged administrators |
 | Read a customer balance or match work order costs | CRM reads the customer's reconciled invoices. Operating Statement uses historical Inventory Authority records. Neither projection writes balances. | Existing commercial readers for balances and authorized reporting roles for costs |
+
+### Commercial invoice revisions · 2026-12-22
+
+Commercial Workspace verifies the same active Office selling role for `update_invoice` as for issuance and the Finance role for existing or proposed discounts. A revision checks native documents, payments, fulfillment and the private issue capture in one transaction. It stores the previous version under the document's revisions and the previous allocation under the private snapshot's revisions, then replaces the active invoice and capture. No counter, stock, payment or new communication is implied by the revision. Client availability flags are advisory. The WhatsApp queue remains the delivery authority.

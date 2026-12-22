@@ -22,7 +22,7 @@ function setup(t) {
     expiresAt: Date.now() + 3600_000 };
   const cmd = { requestId: crypto.randomUUID(), customerId: 'client', recipient: '+2975550000', principal,
     file: new File(['%PDF-1.4\nfixture'], 'DEMAC-fixture.pdf', { type: 'application/pdf' }),
-    caption: 'Your invoice', startedAt: 100 };
+    caption: 'Your invoice', startedAt: 100, recheckCopy: async () => {} };
   const customer = { active: true, whatsapp: '555-0000', phone: '555-0001' };
   const records = { 'clients/client': customer };
   const state = { now: 110, uploads: 0, writes: 0, readTime: '2026-01-01T01:00:00Z' };
@@ -162,4 +162,59 @@ test('concurrent confirmations and a dropped response produce one create-only co
   state.loseAck = true;
   await Promise.all([queueDocumentPdf(cmd), queueDocumentPdf(cmd)]);
   assert.equal(state.writes, 1);
+});
+
+test('checking the exact receipt distinguishes queuing from a gateway acknowledgement without sending again', async t => {
+  const { cmd, state, receipt, records } = setup(t);
+  const tracker = await queueDocumentPdf(cmd);
+  assert.equal(tracker.initial, 'queued');
+  assert.equal(await tracker.check(), 'queued');
+  receipt().status = 'processing';
+  assert.equal(await tracker.check(), 'processing');
+  receipt().status = 'sent';
+  assert.equal(await tracker.check(), 'unknown');
+  receipt().lastAcknowledgedSent = true;
+  receipt().messageId = 'ack';
+  assert.equal(await tracker.check(), 'sent');
+  assert.equal((await queueDocumentPdf(cmd)).initial, 'sent');
+  delete records['whatsappOutboundQueue/wa-commercial-' + cmd.requestId];
+  assert.equal(await tracker.check(), 'unknown');
+  assert.deepEqual([state.uploads, state.writes], [1, 1]);
+});
+
+test('gateway failure, reconnection suppression and unconfirmed sends are not reported as successful', async t => {
+  const { cmd, state, receipt, session } = setup(t);
+  const tracker = await queueDocumentPdf(cmd);
+  receipt().status = 'failed';
+  assert.equal(await tracker.check(), 'failed');
+  receipt().status = 'cancelled';
+  receipt().cancellationReason = 'before-whatsapp-reconnection';
+  assert.equal(await tracker.check(), 'cancelled');
+  receipt().cancellationReason = 'whatsapp-delivery-unconfirmed';
+  assert.equal(await tracker.check(), 'unknown');
+  receipt().lateTransportAck = { sent: true };
+  assert.equal(await tracker.check(), 'sent');
+  receipt().clientId = 'another-customer';
+  await assert.rejects(tracker.check(), /previous/);
+  session.uid = 'another-operator';
+  await assert.rejects(tracker.check(), /session/);
+  assert.deepEqual([state.uploads, state.writes], [1, 1]);
+});
+
+test('timing out while the PDF uploads stops a late command before commit', async t => {
+  const { cmd, state } = setup(t);
+  const controller = new AbortController();
+  state.afterUpload = () => controller.abort(Error('timeout'));
+  await assert.rejects(queueDocumentPdf(cmd, controller.signal), /timeout/);
+  assert.deepEqual([state.uploads, state.writes], [1, 0]);
+});
+
+test('a revision made during PDF upload prevents queuing the older copy', async t => {
+  const { cmd, state } = setup(t);
+  cmd.recheckCopy = async () => {
+    assert.equal(state.uploads, 1);
+    throw Error('The document changed.');
+  };
+  await assert.rejects(queueDocumentPdf(cmd), /document changed/);
+  assert.equal(state.writes, 0);
 });

@@ -6,7 +6,7 @@ const accounting = require('./commercialAccounting');
 const { adjustmentBalance, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { readBankReconciliation } = require('./commercialBankReconciliation');
 const { readOpeningReview, readCustomerBalance } = require('./commercialOpeningReview');
-const { planCommercialDocument, isServicePreset } = require('./commercialDocuments');
+const { planCommercialDocument, isServicePreset, standaloneInvoice } = require('./commercialDocuments');
 const {
   readAppointmentForInvoice,
   readInvoiceStock,
@@ -38,6 +38,7 @@ const ACCESS = {
   get_appointment_source: READERS,
   quote_document: OFFICE,
   update_estimate: OFFICE,
+  update_invoice: OFFICE,
   create_estimate: OFFICE,
   approve_estimate: OFFICE,
   convert_estimate: OFFICE,
@@ -110,6 +111,7 @@ const DOCUMENT_ACTIONS = new Set([
   'issue_credit_note',
   'record_invoice_refund',
   'update_estimate',
+  'update_invoice',
 ]);
 const NUMBERED_ACTIONS = new Set([
   'create_estimate',
@@ -709,6 +711,11 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           try {
             const { receipts, nextCursor, paymentSummary } = await invoicePayments(db, tx, doc, { limit: 50 });
             Object.assign(output, { receipts, nextReceiptCursor: nextCursor, paymentSummary });
+            if (standaloneInvoice(doc) && OFFICE.includes(actor.role) && !receipts.length && !output.stock.length &&
+                !nextCursor && !paymentSummary.receivedCents && doc.id === id) {
+              const snapshot = await read(root.path + '/allocationSnapshots/' + doc.id);
+              output.canEditInvoice = !snapshot || snapshot.source === 'issue';
+            }
           } catch (error) {
             if (!['failed-precondition', 'charge_state', 'payment_limit'].includes(error.code)) throw error;
             Object.assign(output, {
@@ -723,6 +730,13 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         const plan = await planCommercialDocument({
           action,
           canDiscount: FINANCE.includes(actor.role),
+          hasInvoiceActivity: async invoice => {
+            const [stock, receipts] = await Promise.all([
+              readInvoiceStock({ db, tx, invoice }),
+              tx.get(db.collection('payments').where('invoiceId', '==', invoice.id).limit(1)),
+            ]);
+            return stock.length > 0 || !receipts.empty;
+          },
           readSeries: (prefix) => documentSeries(tx, root, config, prefix),
           data: { ...data, ...(write ? { requestId } : {}) },
           actorId: uid,
@@ -731,7 +745,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           readAppointmentForInvoice: (appointmentId, expectedChargeVersion) =>
             readAppointmentForInvoice({ db, tx, appointmentId, expectedChargeVersion }),
         });
-        if (NUMBERED_ACTIONS.has(action)) checkCutover(plan.result.document.date, config.startDate);
+        if (NUMBERED_ACTIONS.has(action) || action === 'update_invoice') checkCutover(plan.result.document.date, config.startDate);
         const recording = action === 'record_invoice_payment' || action === 'record_estimate_payment';
         if (recording) checkCutover(plan.result.receipt.receivedDate, config.startDate);
         const adjusting = action === 'issue_credit_note' || action === 'record_invoice_refund';
@@ -748,7 +762,14 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
             !(recording && item.path === 'payments/' + plan.result.receipt.id)
           )
             throw new Error('Unexpected commercial write scope.');
-          tx.set(refAt(db, item.path), item.value);
+          if (item.retireAllocation) {
+            // A full ↔ partial transition moves the previous capture into history
+            // in this same transaction. Only retire its superseded active pointer.
+            if (action !== 'update_invoice' || !['allocationSnapshots', 'allocationPending'].some(collection =>
+                item.path === root.path + '/' + collection + '/' + plan.result.document.id))
+              throw new Error('Unexpected allocation path.');
+            tx.delete(refAt(db, item.path));
+          } else tx.set(refAt(db, item.path), item.value);
         }
         output = plan.result;
       } else if (action === 'freeze_invoice_allocation' || action === 'save_allocation_policy') {

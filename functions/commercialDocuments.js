@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { inputLines, paymentInput, catalogCapacity } = require('./appointmentCharges');
 const { resolveServicePriceSnapshot } = require('./servicePricingAuthority');
 const { defaultAccounts, snapshotAccount } = require('./commercialAccounting');
-const { captureOnIssue, validateDiscounts, captureDiscountApproval } = require('./commercialAllocationSettings');
+const { captureOnIssue, reviseAllocation, validateDiscounts, captureDiscountApproval } = require('./commercialAllocationSettings');
 const { arubaDate } = require('./commercialSalesTax');
 const { adjustmentBalance, planInvoiceAdjustment, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { isPieceUnit } = require('./inventoryUnits');
@@ -181,6 +181,19 @@ async function quoteFor({ data, read, now, today, canDiscount = false, originalL
   return { ...quote, quoteToken: createHash('sha256').update(JSON.stringify(quote)).digest('hex') };
 }
 
+// The quote and accounting use cents. Save the display mode for future edits
+// only when it reproduces the exact confirmed amount, rounded once on the line.
+function preserveDiscountMode(quote, data) {
+  quote.lines = quote.lines.map((line, i) => {
+    const bps = data.lines[i].discountBps;
+    if (bps === undefined) return line;
+    if (!Number.isSafeInteger(bps) || bps < 1 || bps > 10000 || !line.discountCents ||
+        (BigInt(line.totalCents + line.discountCents) * BigInt(bps) + 5000n) / 10000n !== BigInt(line.discountCents))
+      fail('invalid_discount', 'Review the percentage and line discount before saving.');
+    return { ...line, discountBps: bps };
+  });
+}
+
 async function nextNumber(read, prefix, date, series) {
   const year = date.slice(0, 4);
   // A dedicated series avoids colliding with numbers already issued outside DEMAC ERP.
@@ -240,6 +253,54 @@ function commercialBalance(document) {
   return { receivedCents, balanceCents };
 }
 
+// Only standalone invoices without later business events are eligible. An original
+// starts at version 1. Payments and corrections advance version independently.
+function standaloneInvoice(invoice) {
+  return invoice?.type === 'invoice' && invoice.status === 'issued' && invoice.number === invoice.id &&
+    Number.isSafeInteger(invoice.version) && invoice.version > 0 &&
+    invoice.version === (invoice.revisionCount ?? 0) + 1 &&
+    !invoice.sourceEstimateId && !invoice.sourceAppointmentId && !invoice.appointmentId && !invoice.source &&
+    !invoice.adjustments && !invoice.creditedCents && !invoice.refundedCents && !invoice.refundDueCents &&
+    !invoice.receivedCentsAtIssue && !invoice.receiptsAtIssue && !invoice.paymentWarning &&
+    invoice.receivedCents === 0 && invoice.balanceCents === invoice.totalCents;
+}
+
+async function reviseInvoice({ data, actorId, now, today, read, canDiscount, hasInvoiceActivity }) {
+  const invoiceId = identity(data.invoiceId);
+  const path = documentPath(invoiceId);
+  const original = await read(path);
+  if (!original || original.id !== invoiceId || original.type !== 'invoice')
+    fail('invoice_missing', 'Choose an issued invoice.', 404);
+  if (!Number.isSafeInteger(data.expectedVersion) || original.version !== data.expectedVersion)
+    fail('version_conflict', 'This invoice changed. Refresh it before editing.', 409);
+  if (!standaloneInvoice(original) || !hasInvoiceActivity || await hasInvoiceActivity(original))
+    fail('invalid_transition', 'This invoice is linked or has later activity. Review the original transaction with Finance.', 409);
+  if (data.date !== original.date || data.customerId !== original.customerId || (data.propertyId || '') !== original.propertyId)
+    fail('invoice_identity', 'Keep the original customer, property and issue date.');
+  const { quoteToken, ...quote } = await quoteFor({ data, read, now, today, canDiscount, originalLines: original.lines });
+  if (data.quoteToken !== quoteToken) fail('quote_changed', 'Review the updated amounts before saving.', 409);
+  preserveDiscountMode(quote, data);
+  if (quote.customerName !== original.customerName || quote.propertyName !== original.propertyName)
+    fail('invoice_identity', 'The billing details have changed. Check the original invoice with Finance.', 409);
+  const revisionPath = path + '/revisions/' + original.version;
+  if (await read(revisionPath)) fail('revision_conflict', 'Review the invoice history.', 409);
+  const version = original.version + 1;
+  // Old reservations and Finance forms reference line IDs, not just the document
+  // number. Never let a stale command act on the replacement at that position.
+  const lines = quote.lines.map(line => {
+    const previous = original.lines.find(row => row.catalogItemId === line.catalogItemId);
+    if (previous && (previous.accountId !== line.accountId || previous.kind !== line.kind ||
+        previous.inventoryUnit !== line.inventoryUnit))
+      fail('item_account_conflict', 'The item classification changed. Check the original invoice with Finance.', 409);
+    return { ...line, id: 'v' + version + '-' + line.id };
+  });
+  const document = { ...original, ...quote, lines, version, revisionCount: version - 1,
+    dueDate: quote.dueDate || invoiceDueDate(quote.date, quote.terms), balanceCents: quote.totalCents,
+    updatedAt: now, updatedBy: actorId };
+  const allocation = await reviseAllocation({ original, invoice: document, read, actorId, now });
+  return { writes: [{ path: revisionPath, value: original }, { path, value: document }, ...allocation], result: { document } };
+}
+
 async function estimateTransition({ action, data, actorId, now, today, read, readSeries, canDiscount }) {
   const estimateId = identity(data.estimateId);
   const path = documentPath(estimateId);
@@ -253,6 +314,7 @@ async function estimateTransition({ action, data, actorId, now, today, read, rea
     }
     const { quoteToken, ...quote } = await quoteFor({ data, read, now, today, canDiscount, originalLines: estimate.lines });
     if (data.quoteToken !== quoteToken) fail('quote_changed', 'Revisa los importes y las cuentas antes de guardar la revisión.', 409);
+    preserveDiscountMode(quote, data);
     const revisionPath = path + '/revisions/' + estimate.version;
     if (await read(revisionPath)) fail('revision_conflict', 'El historial del estimate requiere revisión.', 409);
     const document = { ...estimate, ...quote, version: estimate.version + 1, updatedAt: now, updatedBy: actorId };
@@ -400,12 +462,13 @@ async function recordCommercialPayment({ action, data, actorId, now, read }) {
 
 // Called inside the API's authenticated transaction. The caller also writes its request receipt
 // and immutable actor audit in that transaction. Returns a plan, with no external side effects.
-async function planCommercialDocument({ action, data, actorId, now, read, readSeries, readAppointmentForInvoice, canDiscount = false }) {
+async function planCommercialDocument({ action, data, actorId, now, read, readSeries, readAppointmentForInvoice, canDiscount = false, hasInvoiceActivity }) {
   identity(actorId);
   const instant = new Date(now);
   const captured = instant.toISOString();
   const today = arubaDate(instant);
   const context = { action, data, actorId, now: captured, today, read, readSeries, readAppointmentForInvoice, canDiscount };
+  if (action === 'update_invoice') return reviseInvoice({ ...context, hasInvoiceActivity });
   if (['update_estimate', 'approve_estimate', 'convert_estimate'].includes(action)) return estimateTransition(context);
   if (action === 'record_invoice_payment' || action === 'record_estimate_payment') return recordCommercialPayment(context);
   if (action === 'issue_credit_note' || action === 'record_invoice_refund')
@@ -415,7 +478,8 @@ async function planCommercialDocument({ action, data, actorId, now, read, readSe
   const { quoteToken, ...quote } = await quoteFor(context);
   if (action === 'quote_document') return { writes: [], result: { quote: { ...quote, quoteToken } } };
   if (data.quoteToken !== quoteToken) fail('quote_changed', 'Vuelve a revisar los importes y las cuentas antes de emitir.', 409);
+  preserveDiscountMode(quote, data);
   return issue({ read, readSeries, type: action === 'create_estimate' ? 'estimate' : 'invoice', actorId, now: captured, fields: quote });
 }
 
-module.exports = { planCommercialDocument, isServicePreset };
+module.exports = { planCommercialDocument, isServicePreset, standaloneInvoice };

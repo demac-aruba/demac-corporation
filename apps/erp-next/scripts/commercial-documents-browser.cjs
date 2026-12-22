@@ -27,6 +27,7 @@ const catalog = [
   { id: 'maintenance', name: '12K BTU Split Unit Standard Service', active: true, itemType: 'Servicio',
     serviceDefinition: { version: 1, bookingCode: '12k_standard_service_first_floor', duration: { minutes: 60 } },
     description: 'Standard cleaning and inspection', basePrice: 125 },
+  { id: 'standard24', name: '24K BTU Split Unit Standard Service', active: true, itemType: 'Servicio', basePrice: 145 },
   { id: 'deep', name: '36K BTU Premium Deep Cleaning', active: true, itemType: 'Servicio', basePrice: 250 },
   { id: 'matrix', name: '12K Matrix Service', active: true, itemType: 'Servicio', basePrice: 999,
     serviceDefinition: { version: 1, bookingCode: '12k_standard', duration: { minutes: 60 } } },
@@ -44,7 +45,7 @@ const db = new TransactionalFirestore({
   ),
   ...Object.fromEntries(Object.entries({
     split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
-    matrix:'labor-split', tiered:'labor-split',
+    matrix:'labor-split', tiered:'labor-split', standard24:'labor-split',
   }).map(([catalogItemId,accountId]) => ['commercialWorkspaces/DEMAC/itemAccounts/' + catalogItemId, {catalogItemId,accountId,version:1}])),
   'users/demo-office': { role: 'admin', active: true },
   'businessSettings/company-service-pricing-rules': { version: 1, standardServiceSplit: [{ btu: 12000, price: 125 }] },
@@ -93,6 +94,7 @@ let dropCustomerPayment = true;
 let dropPaymentResponse = true;
 let dropAdvanceResponse = true;
 let dropRefundResponse = true;
+let dropDocumentAction;
 async function run() {
   const bundle = (enabled) => build({
     absWorkingDir: app,
@@ -177,11 +179,17 @@ async function run() {
         for await (const part of req) body += part;
         assert.equal(req.headers.authorization, 'Bearer fake-office');
         const envelope = JSON.parse(body);
-        if (['quote_document','create_estimate','update_estimate','create_invoice','create_appointment_invoice'].includes(envelope.action)) {
+        if (['quote_document','create_estimate','update_estimate','create_invoice','update_invoice','create_appointment_invoice'].includes(envelope.action)) {
           assert.equal(envelope.data.lineAccounts, undefined);
           assert.ok(!envelope.data.lines?.some(row => Object.hasOwn(row, 'accountId')));
         }
         const result = await api.execute('demo-office', envelope);
+        if (dropDocumentAction && envelope.action === dropDocumentAction) {
+          dropDocumentAction = undefined;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
         if (envelope.action === 'record_customer_payment' && dropCustomerPayment) {
           dropCustomerPayment = false;
           res.writeHead(503);
@@ -258,6 +266,23 @@ async function run() {
     const errors = [];
     page.on('pageerror', (err) => { console.error(err); errors.push(err.message); });
     const button = (name) => page.getByRole('button', { name, exact: true });
+    const documentCount = () => [...db.store.keys()]
+      .filter(key => /^commercialWorkspaces\/DEMAC\/documents\/[^/]+$/.test(key)).length;
+    const readCurrentDocument = async () => {
+      const number = await page.locator('section h2').first().innerText();
+      return db.read('commercialWorkspaces/DEMAC/documents/' + number);
+    };
+    // Simulate an open tab from the preceding release. Save must now issue it
+    // exactly once, and leave no stale draft available to issue a second time.
+    const oldDraft = (type, items) => page.evaluate(({ type, items, day }) => {
+      sessionStorage.setItem('demac.erp.document-draft.v2.' + type + '.demo-office', JSON.stringify({
+        customerId: 'demo-client', propertyId: 'site', date: day, manualDueDate: '',
+        term: 'Due on delivery', notes: '',
+        rows: items.map(item => ({
+          key: crypto.randomUUID(), quantity: '1', btu: '', discount: '', description: '', ...item,
+        })),
+      }));
+    }, { type, items, day });
     const printDocument = async () => {
       await button('Print or Download').click();
       await button('Print').click();
@@ -273,13 +298,11 @@ async function run() {
       assert.ok(pdf.includes(type.toUpperCase()));
       assert.ok(pdf.includes('Cliente de prueba') && pdf.includes(total));
       assert.doesNotMatch(pdf, /COSTE-PRIVADO|labor-split|residential-split|demo-office|Income account/i);
-      if (number) {
-        assert.ok(pdf.includes(number));
-        assert.doesNotMatch(pdf, /DRAFT|Not issued/);
-      } else {
-        assert.match(pdf, /DRAFT/);
-        assert.doesNotMatch(pdf, /DEMAC-(INV|EST)-/);
-      }
+      const issued = await readCurrentDocument();
+      assert.equal(issued.number, number ?? issued.id);
+      assert.ok(pdf.includes(issued.number));
+      assert.ok(file.suggestedFilename().includes(issued.number));
+      assert.doesNotMatch(pdf, /DRAFT|Not issued/);
       return bytes;
     };
     const combo = name => page.getByRole('combobox', { name, exact: true });
@@ -355,32 +378,40 @@ async function run() {
     assert.equal(await page.getByLabel('Income account', { exact: true }).count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await checkPreview('Estimate', 'Afl 1,250.00');
-    await downloadPdf('Estimate', 'Afl 1,250.00');
     await button('Review estimate').click();
     await button('Issue Estimate').waitFor();
     await button('Issue Estimate').dispatchEvent('click', { detail: 2 });
     assert.equal(await button('Issue Estimate').count(), 1, 'Repeated review click must not issue');
     await page.getByLabel('Quantity', { exact: true }).first().press('Enter');
     assert.equal(await button('Issue Estimate').count(), 1, 'Enter must not issue a reviewed estimate');
-    await button('Save').click();
-    await page.getByText('Draft saved in this tab.').waitFor();
     assert.equal(await button('Save draft').count(), 0);
     assert.equal([...db.store.keys()].filter(key => key.includes('/documents/')).length, 0);
     await button('Close').click();
+    await oldDraft('estimate', [{ catalogItemId: 'split' }, { catalogItemId: 'service' }]);
     await button('New Estimate').click();
     await button('Resume draft').click();
     assert.equal(await page.getByLabel('Property', { exact: true }).inputValue(), 'site');
     assert.ok((await combo('Item 1').inputValue()).includes('Split de prueba'));
     assert.ok((await combo('Item 2').inputValue()).includes('Instalación de prueba'));
     assert.equal(await button('Issue Estimate').count(), 0);
-    await button('Review estimate').click();
-    await button('Issue Estimate').click();
+    await button('Save').click();
+    await button('Edit Estimate').waitFor();
+    const firstEstimate = await readCurrentDocument();
+    await page.getByText(firstEstimate.number + ' · Estimate saved.', { exact: true }).waitFor();
+    assert.equal(documentCount(), 1);
+    assert.equal(firstEstimate.status, 'issued');
+    assert.equal(firstEstimate.totalCents, 125000);
+    await downloadPdf('Estimate', 'Afl 1,250.00', firstEstimate.number);
     await button('Edit Estimate').click();
-    assert.equal(await button('Save').count(), 0);
     await page.getByText('Terms & notes', { exact: true }).click();
     await page.getByLabel('Terms', { exact: true }).fill('Instalación en planta baja');
-    await button('Review estimate').click();
-    await button('Save Revision').click();
+    await button('Save').click();
+    await button('Record Approval').waitFor();
+    const savedEstimate = await readCurrentDocument();
+    assert.equal(savedEstimate.number, firstEstimate.number);
+    assert.equal(savedEstimate.version, firstEstimate.version + 1);
+    assert.equal(savedEstimate.terms, 'Instalación en planta baja');
+    assert.equal(documentCount(), 1);
     await button('Record Approval').click();
     await page.getByLabel('Customer approval reference').fill('FIRMA-001');
     await button('Confirm Approval').click();
@@ -517,6 +548,7 @@ async function run() {
     await button('Refresh appointment').click();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 75.00', { exact: true }).waitFor();
+    assert.equal(await button('Edit Invoice').count(), 0, 'Appointment invoices use the appointment workflow');
     assert.deepEqual(await page.evaluate(() => window.directoryReads), []);
     assert.equal(await button('New Credit Note').count(), 0);
     assert.equal(await button('Record Payment').count(), 0);
@@ -896,7 +928,7 @@ async function run() {
     assert.equal(await button('Edit Payment').count(),0);
 
     // Switching units keeps the typed number. Only the percentage scales with quantity.
-    for (const catalogItemId of ['maintenance', 'matrix']) {
+    for (const catalogItemId of ['maintenance', 'standard24', 'matrix']) {
       db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-' + catalogItemId,
         { ...policy, catalogItemId, unitEquipmentCostCents: 0 });
     }
@@ -925,9 +957,8 @@ async function run() {
     assert.equal(await discount.inputValue(), '10');
     await checkPreview('Invoice', 'Afl 240.00');
     await button('%').click();
-    await button('Save').click();
-    await page.getByText('Draft saved in this tab.').waitFor();
     await button('Close').click();
+    await oldDraft('invoice', [{ catalogItemId: 'maintenance', quantity: '2', discount: '10', discountMode: 'percent' }]);
     await button('New Invoice').click();
     await button('Resume draft').click();
     assert.equal(await percent.inputValue(), '10');
@@ -938,10 +969,6 @@ async function run() {
     await page.getByText('Total Afl 112.50', { exact: true }).waitFor();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 112.50', { exact: true }).waitFor();
-    const readCurrentDocument = async () => {
-      const number = await page.locator('section h2').first().innerText();
-      return db.read('commercialWorkspaces/DEMAC/documents/' + number);
-    };
     const discounted = await readCurrentDocument();
     assert.equal(discounted.lines[0].discountCents, 1250);
     assert.equal(discounted.totalCents, 11250);
@@ -960,18 +987,26 @@ async function run() {
     assert.equal(await capacity.count(), 0);
     await button('%').click();
     await percent.fill('10');
-    await button('Review estimate').click();
+    const beforeMatrix = documentCount();
+    await button('Save').click();
     await page.getByText('Total Afl 112.50', { exact: true }).waitFor();
+    await page.getByRole('alert').filter({ hasText: /confirmed prices/ }).waitFor();
+    assert.equal(await button('Save').count(), 0);
+    await button('Print or Download').click();
+    assert.equal(await page.getByRole('dialog').count(), 0, 'Cannot bypass price confirmation by printing');
+    await button('Clear action').click();
+    assert.equal(documentCount(), beforeMatrix, 'A server-only rate needs explicit acceptance before issuance');
     await button('Issue Estimate').click();
     await button('Edit Estimate').waitFor();
     const matrixEstimate = await readCurrentDocument();
     assert.equal(matrixEstimate.lines[0].btu, 12000);
     assert.equal(matrixEstimate.lines[0].unitCents, 12500);
     assert.equal(matrixEstimate.lines[0].discountCents, 1250);
+    assert.equal(matrixEstimate.lines[0].discountBps, 1000);
     assert.equal(matrixEstimate.totalCents, 11250);
     await button('Edit Estimate').click();
-    assert.equal(await discount.inputValue(), '12.50', 'A revision starts from the issued monetary discount');
-    await button('%').click();
+    assert.equal(await button('%').getAttribute('aria-pressed'), 'true');
+    assert.equal(await percent.inputValue(), '10');
     await percent.fill('5');
     await button('Review estimate').click();
     await page.getByText('Total Afl 118.75', { exact: true }).waitFor();
@@ -980,12 +1015,13 @@ async function run() {
     const revised = await readCurrentDocument();
     assert.equal(revised.id, matrixEstimate.id);
     assert.equal(revised.lines[0].discountCents, 625);
+    assert.equal(revised.lines[0].discountBps, 500);
     assert.equal(revised.totalCents, 11875);
 
-    // A previously entered capacity on a fixed-rate service remains part of the
-    // original line when the operator revises only its discount.
+    // Historical lines with cents alone stay monetary even if the amount could
+    // also represent a round percentage. Preserve the underlying capacity too.
     const legacyData = { customerId: 'demo-client', date: day,
-      lines: [{ catalogItemId: 'maintenance', quantity: 1, btu: 12000 }] };
+      lines: [{ catalogItemId: 'maintenance', quantity: 1, btu: 12000, discountCents: 1250 }] };
     const { quote: legacyQuote } = await api.execute('demo-office', { action: 'quote_document', data: legacyData });
     const { document: legacyEstimate } = await api.execute('demo-office', {
       action: 'create_estimate', requestId: 'legacy-capacity-qa', data: { ...legacyData, quoteToken: legacyQuote.quoteToken },
@@ -993,6 +1029,8 @@ async function run() {
     assert.equal(legacyEstimate.lines[0].btu, 12000);
     await page.goto(origin + '/estimates/?id=' + legacyEstimate.id);
     await button('Edit Estimate').click();
+    assert.equal(await button('Afl').getAttribute('aria-pressed'), 'true');
+    assert.equal(await discount.inputValue(), '12.50', 'A historical revision starts from the issued monetary discount');
     await discount.fill('10');
     assert.equal(await capacity.count(), 0);
     await button('Review estimate').click();
@@ -1004,10 +1042,8 @@ async function run() {
     assert.equal(updatedLegacy.lines[0].discountCents, 1000);
     assert.equal(updatedLegacy.totalCents, 11500);
 
-    // The editor shortcuts only start a review. A draft PDF stays local and an
-    // account error must never create a document or deliver anything.
-    const documentCount = () => [...db.store.keys()]
-      .filter(key => /^commercialWorkspaces\/DEMAC\/documents\/[^/]+$/.test(key)).length;
+    // Every editor shortcut must fail visibly when an account is missing.
+    // No draft output may bypass the server's refusal to issue a document.
     const originalCount = documentCount();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + '/invoices/');
@@ -1025,32 +1061,57 @@ async function run() {
     await percent.nth(1).fill('10');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await button('Convert to Invoice').count(), 0);
-    await downloadPdf('Invoice', 'Afl 1,043.75');
-    await button('Share on WhatsApp').click();
-    await page.getByText(/Ask Finance to set an active income account for “36K/).waitFor();
-    assert.equal(await button('Issue Invoice').count(), 0);
-    assert.equal(await button('Send PDF').count(), 0);
-    assert.equal(documentCount(), originalCount);
-    assert.equal(uploads.length, 0);
+    for (const shortcut of ['Save', 'Print or Download', 'Share on WhatsApp']) {
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === origin + '/api' && r.request().postDataJSON().action === 'quote_document'),
+        button(shortcut).click(),
+      ]);
+      assert.equal(response.status(), 409);
+      const alert = page.getByRole('alert').filter({ hasText: /Ask Finance to set an active income account for “36K/ });
+      await alert.last().waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('[role=alert]')].some(el => {
+        const box = el.getBoundingClientRect();
+        return el.textContent.includes('36K') && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }));
+      assert.equal(await page.getByRole('dialog').count(), 0);
+      assert.equal(await button('Issue Invoice').count(), 0);
+      assert.equal(await button('Send PDF').count(), 0);
+      assert.equal(documentCount(), originalCount);
+      assert.equal(uploads.length, 0);
+    }
     db.write('commercialWorkspaces/DEMAC/itemAccounts/deep',
       { catalogItemId: 'deep', accountId: 'labor-split', version: 1 });
     db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-deep',
       { ...policy, catalogItemId: 'deep', unitEquipmentCostCents: 0 });
-    await button('Share on WhatsApp').click();
-    await page.getByText('Total Afl 1,043.75', { exact: true }).waitFor();
-    assert.equal(documentCount(), originalCount);
-    assert.equal(uploads.length, 0);
-    await button('Issue Invoice').click();
+    // Hold the quote in flight to verify the operator gets immediate feedback
+    // instead of seeing a brief pause and an unchanged editor.
+    let finishQuote;
+    const quoteGate = new Promise(resolve => { finishQuote = resolve; });
+    const holdQuote = async route => {
+      if (route.request().postDataJSON().action === 'quote_document') await quoteGate;
+      await route.continue();
+    };
+    await page.route(origin + '/api', holdQuote);
+    try {
+      await button('Share on WhatsApp').evaluate(element => { element.click(); element.click(); });
+      await page.getByRole('status').filter({ hasText: /preparing WhatsApp/i }).waitFor();
+      assert.ok(await button('Share on WhatsApp').isDisabled());
+      assert.equal(documentCount(), originalCount);
+      assert.equal(uploads.length, 0);
+    } finally {
+      finishQuote();
+      await page.unroute(origin + '/api', holdQuote);
+    }
     await button('Send PDF').click({ trial: true });
     await page.getByRole('dialog', { name: 'Share on WhatsApp' }).getByText('+2975000000', { exact: true }).waitFor();
     assert.equal(documentCount(), originalCount + 1);
     assert.equal(uploads.length, 0, 'Issuing the invoice alone must not upload the file');
     assert.deepEqual(await page.evaluate(() => window.queuedMessages), []);
-    await button('Send PDF').evaluate(element => { element.click(); element.click(); });
-    await page.getByText(/Queued for WhatsApp/).waitFor();
-    await button('Done').click();
     const shared = await readCurrentDocument();
     assert.equal(shared.totalCents, 104375);
+    await button('Send PDF').evaluate(element => { element.click(); element.click(); });
+    await page.getByText(/Queued for WhatsApp/).waitFor();
+    assert.equal(await page.getByText('Sent on WhatsApp', { exact: true }).count(), 0);
     assert.equal(uploads.length, 1);
     const [upload] = uploads;
     assert.equal(upload.method, 'POST');
@@ -1066,6 +1127,12 @@ async function run() {
     assert.equal(outgoing.to, '2975000000');
     assert.equal(outgoing.media.url, 'https://example.invalid/fixture.pdf');
     assert.equal(outgoing.media.fileName, upload.fileName);
+    await page.evaluate(() => Object.assign(window.queuedMessages[0], {
+      status: 'sent', lastAcknowledgedSent: true, messageId: 'fixture-sent',
+    }));
+    await page.getByText('Sent on WhatsApp', { exact: true }).waitFor();
+    assert.equal(await button('Send PDF').count(), 0);
+    await button('Done').click();
     const issuedPdf = await downloadPdf('Invoice', 'Afl 1,043.75', shared.number);
     assert.deepEqual(upload.bytes, issuedPdf, 'Send the same customer copy available for download');
     assert.equal(documentCount(), originalCount + 1, 'Sharing does not reissue the invoice');
@@ -1103,6 +1170,7 @@ async function run() {
     await page.waitForURL('**/invoices/?id=*');
     await page.getByText('Balance Afl 112.50', { exact: true }).waitFor();
     const converted = await readCurrentDocument();
+    assert.equal(await button('Edit Invoice').count(), 0, 'Converted invoices preserve the approved agreement');
     assert.equal(converted.sourceEstimateId, proposal.id);
     assert.equal(converted.approvalReference, 'FIRMA-GUIADA');
     assert.equal(converted.lines[0].discountCents, 1250);
@@ -1118,6 +1186,9 @@ async function run() {
     await button('Share on WhatsApp').click();
     await button('Send PDF').click();
     await page.getByText('Queued for WhatsApp', { exact: true }).waitFor();
+    await page.evaluate(() => { window.queuedMessages[0].status = 'failed'; });
+    await page.getByText('WhatsApp send failed', { exact: true }).waitFor();
+    assert.equal(await button('Send PDF').count(), 0);
     await button('Done').click();
     assert.equal(uploads.length, 2);
     assert.deepEqual(uploads[1].bytes, estimatePdf);
@@ -1132,9 +1203,119 @@ async function run() {
     assert.equal(await button('Share on WhatsApp').count(), 0);
     assert.equal(await button('Convert to Invoice').count(), 0);
     assert.equal(uploads.length, 2);
+    db.write('users/demo-office', { role: 'admin', active: true });
+    // Save is a financial action. A double click, a lost response and a tab
+    // reload must yield the original document and not reserve a second number.
+    const beforeSave = documentCount();
+    await page.goto(origin + '/invoices/');
+    await button('New Invoice').click();
+    await chooseClient();
+    await combo('Property').selectOption('site');
+    await chooseItem(1, 'maintenance');
+    await terms.selectOption({ label: 'Net 15' });
+    dropDocumentAction = 'create_invoice';
+    await button('Save').evaluate(element => { element.click(); element.click(); });
+    await button('Recover Result').waitFor();
+    assert.equal(documentCount(), beforeSave + 1);
+    assert.ok(await button('Save').isDisabled());
+    await page.reload();
+    await button('Recover Result').click();
+    await button('Edit Invoice').waitFor();
+    const recoverable = await readCurrentDocument();
+    await page.getByText(recoverable.number + ' · Invoice saved.', { exact: true }).waitFor();
+    assert.equal(recoverable.status, 'issued');
+    assert.equal(recoverable.totalCents, 12500);
+    assert.equal(documentCount(), beforeSave + 1);
+    await button('Edit Invoice').click();
+    assert.equal(await terms.inputValue(), 'Net 15');
+    assert.equal(await due.inputValue(), plusDays(15));
+    await terms.selectOption({ label: 'Net 30' });
+    assert.equal(await due.inputValue(), plusDays(30), 'Changing terms recomputes automatic due dates on revisions');
+    await terms.selectOption({ label: 'Net 15' });
+    await quantity.fill('2');
+    dropDocumentAction = 'update_invoice';
+    await button('Save').click();
+    await button('Recover Result').waitFor();
+    await page.reload();
+    await button('Recover Result').click();
+    await page.getByText('Balance Afl 250.00', { exact: true }).waitFor();
+    const savedRevision = await readCurrentDocument();
+    assert.equal(savedRevision.number, recoverable.number);
+    assert.equal(savedRevision.version, recoverable.version + 1);
+    assert.equal(savedRevision.dueDate, plusDays(15));
+    assert.equal(savedRevision.totalCents, 25000);
+    assert.equal(documentCount(), beforeSave + 1);
+    await downloadPdf('Invoice', 'Afl 250.00', savedRevision.number);
+
+    // Print directly from the editor with the three discounts reported by
+    // the operator. Check both the print window and the independent PDF.
+    await button('New Invoice').click();
+    await chooseClient();
+    await combo('Property').selectOption('site');
+    const items = [['maintenance', '5', '5'], ['standard24', '2', '5'], ['deep', '1', '10']];
+    for (const [i, [item, count, rate]] of items.entries()) {
+      if (i) await button('Add Line').click();
+      await chooseItem(i + 1, item);
+      await quantity.nth(i).fill(count);
+      await button('%').nth(i).click();
+      await percent.nth(i).fill(rate);
+    }
+    await checkPreview('Invoice', 'Afl 1,094.25');
+    assert.equal(documentCount(), beforeSave + 1, 'Preview alone must not issue');
+    const [printWindow] = await Promise.all([page.waitForEvent('popup'), printDocument()]);
+    const printedInvoice = await readCurrentDocument();
+    assert.equal(printedInvoice.status, 'issued');
+    assert.equal(printedInvoice.totalCents, 109425);
+    assert.deepEqual(printedInvoice.lines.map(line => line.discountCents), [3125, 1450, 2500]);
+    assert.deepEqual(printedInvoice.lines.map(line => line.discountBps), [500, 500, 1000]);
+    assert.ok((await printWindow.title()).includes(printedInvoice.number));
+    const printBody = await printWindow.locator('body').innerText();
+    assert.ok(printBody.includes(printedInvoice.number));
+    assert.ok(printBody.includes('Afl 1,094.25'));
+    assert.doesNotMatch(printBody, /DRAFT|Not issued/i);
+    await printWindow.close();
+    await downloadPdf('Invoice', 'Afl 1,094.25', printedInvoice.number);
+    assert.equal(documentCount(), beforeSave + 2);
+    await button('Edit Invoice').click();
+    assert.equal(await button('%').nth(2).getAttribute('aria-pressed'), 'true');
+    assert.equal(await percent.nth(2).inputValue(), '10');
+    await quantity.nth(2).fill('2');
+    await button('Save').click();
+    await page.getByText('Balance Afl 1,319.25', { exact: true }).waitFor();
+    const editedInvoice = await readCurrentDocument();
+    assert.equal(editedInvoice.number, printedInvoice.number);
+    assert.equal(editedInvoice.version, printedInvoice.version + 1);
+    assert.equal(editedInvoice.lines[2].discountCents, 5000);
+    assert.equal(editedInvoice.totalCents, 131925);
+    assert.equal(documentCount(), beforeSave + 2);
+
+    await page.goto(origin + '/estimates/');
+    await button('New Estimate').click();
+    await chooseClient();
+    await chooseItem(1, 'maintenance');
+    const directEstimate = await downloadPdf('Estimate', 'Afl 125.00');
+    assert.equal(documentCount(), beforeSave + 3);
+    assert.equal(uploads.length, 2, 'Save, print and download must not send a message');
+    await button('Share on WhatsApp').click();
+    await button('Send PDF').click();
+    await page.getByText('Queued for WhatsApp', { exact: true }).waitFor();
+    await page.evaluate(() => Object.assign(window.queuedMessages[0], {
+      status: 'cancelled', cancellationReason: 'whatsapp-delivery-unconfirmed',
+    }));
+    await page.getByText('WhatsApp send unconfirmed', { exact: true }).waitFor();
+    assert.equal(await button('Send PDF').count(), 0);
+    assert.equal(await page.getByText('Sent on WhatsApp', { exact: true }).count(), 0);
+    await page.evaluate(() => { window.queuedMessages[0].lateTransportAck = { sent: true }; });
+    await button('Check status').click();
+    await page.getByText('Sent on WhatsApp', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.queuedMessages.length), 1, 'Status checks never enqueue again');
+    await button('Done').click();
+    assert.equal(uploads.length, 3);
+    assert.deepEqual(uploads[2].bytes, directEstimate);
+    assert.equal(documentCount(), beforeSave + 3);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: draft and issued PDFs, isolated WhatsApp uploads, explicit confirmation, duplicate and role guards, guided conversion.',
+      'PASS: Save + Edit, retry-safe issuance and revisions, numbered print and PDF, WhatsApp confirmation, queued/sent/failed/unconfirmed, duplicate and role guards, guided conversion.',
       'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, Afl and percentage discounts and permissions, capacity and matrix pricing, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',
     );
   } catch (error) {

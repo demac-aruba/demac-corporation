@@ -123,6 +123,7 @@
   position: sticky; bottom: 0; z-index: 9; justify-content: space-between; margin: auto -28px -28px; padding: 1rem 28px;
   background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 15px #10203806;
 }
+.footer .error { flex-basis: 100%; order: -3; padding: .65rem .8rem; max-height: 25vh; overflow: auto; }
 .footer .outputs { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .55rem; margin-left: auto; }
 .footer .outputs button { min-height: 2.65rem; padding-inline: .82rem; font-size: .86rem; }
 .footer .next { flex-basis: 100%; padding: .65rem .8rem; border-radius: .6rem; display: flex; flex-wrap: wrap;

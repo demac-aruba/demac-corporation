@@ -30,6 +30,7 @@ import styles from './documents.module.css';
 
 export type DocumentRead = {
   document: CommercialDocument;
+  canEditInvoice?: boolean;
   stock: StockLine[];
   receipts?: SourceReceipt[];
   nextReceiptCursor?: string | null;
@@ -397,7 +398,8 @@ export function DocumentDetail({
           <button className="btn" type="button" disabled={locked} onClick={reload}>
             Refresh
           </button>
-          <DocumentActions issued={doc} disabled={locked} canSell={access.canSell} startSharing={nextAction === 'share'} />
+          <DocumentActions issued={doc} disabled={locked} canSell={access.canSell} startSharing={nextAction === 'share'}
+            startOutput={nextAction === 'output'} />
         </div>
       </header>
       <div className={styles.meta}>
@@ -497,18 +499,18 @@ export function DocumentDetail({
             Schedule Appointment
           </button>
         )}
-        {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
+        {access.canSell && doc.status === 'issued' && (estimate || result.canEditInvoice) && (
           <>
             <button
               type="button"
               className="btn"
-              disabled={locked || (discountCents > 0 && !access.canDiscount)}
+              disabled={locked || !!mode || (discountCents > 0 && !access.canDiscount)}
               onClick={edit}
             >
-              Edit Estimate
+              Edit {documentLabel[doc.type]}
             </button>
             {discountCents > 0 && !access.canDiscount && (
-              <small>Only Finance or Management can edit a discounted estimate.</small>
+              <small>Only Finance or Management can edit a discounted {doc.type}.</small>
             )}
           </>
         )}

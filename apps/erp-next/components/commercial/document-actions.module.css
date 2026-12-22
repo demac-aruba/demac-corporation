@@ -34,3 +34,13 @@
   .action, .controls button { font-size: .79rem; padding-inline: .48rem; gap: .3rem; }
   .action svg, .controls svg { width: 1rem; }
 }
+.progress {
+  --tone: var(--brand);
+  border-left: .22rem solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 7%, var(--surface));
+  padding: .85rem 1rem; border-radius: .45rem; font-size: .9rem;
+}
+.progress[data-outcome="sent"] { --tone: var(--success, #087558); }
+.progress[data-outcome="warning"] { --tone: var(--danger); }
+.progress strong { display: block; font-size: 1rem; margin-bottom: .2rem; }
+.progress button { margin-top: .65rem; }

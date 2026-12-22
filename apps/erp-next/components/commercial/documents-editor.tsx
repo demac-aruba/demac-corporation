@@ -11,13 +11,12 @@ import {
   saleUnit, saleRate, type DocumentType, type CommercialDocument, type QuotedSale,
 } from './documents-types';
 import { useDocumentDirectories } from './document-directories';
-import { blankRow, discardDraft, paymentTerms, readDraft, saveDraft, type FormData, type Row, type Term } from './document-drafts';
+import { blankRow, discardDraft, paymentTerms, readDraft, type FormData, type Row, type Term } from './document-drafts';
 import { catalogRateCents, discountValue, priceLine, quotedDiscounts } from './document-prices';
 import { DraftPreview, Icon, Totals, numberText, type DisplayLine } from './document-presentation';
 import { DocumentProperty } from './document-property';
 import { DocumentSearch } from './document-search';
 import { DocumentActions, type NextAction } from './document-actions';
-import type { CustomerCopy } from './document-pdf';
 import s from './document-editor.module.css';
 
 export type SubmitCommand = (action: string, data: Record<string, unknown>, next?: NextAction) => Promise<void>;
@@ -37,11 +36,17 @@ function itemRate(item: CatalogItem) {
 function initialValues(initial: CommercialDocument | null): FormData {
   return {
     customerId: initial?.customerId || '', propertyId: initial?.propertyId || '',
-    date: initial?.date || arubaDate(), manualDueDate: initial?.dueDate || '',
-    term: 'Due on delivery', notes: initial?.terms || '',
+    date: initial?.date || arubaDate(),
+    manualDueDate: initial?.type === 'invoice' && initial.dueDate === invoiceDueDate(initial.date, initial.terms)
+      ? '' : initial?.dueDate || '',
+    term: initial?.type === 'invoice'
+      ? paymentTerms.find(t => t === initial.terms) || 'custom' : 'Due on delivery',
+    notes: initial?.terms || '',
     rows: initial?.lines.map(line => ({
       key: line.id, catalogItemId: line.catalogItemId, quantity: String(line.quantity),
-      discount: line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
+      discount: line.discountBps ? String(line.discountBps / 100) :
+        line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
+      discountMode: line.discountBps ? 'percent' as const : 'amount' as const,
       btu: line.btu ? String(line.btu) : '', description: line.description || '',
     })) || [blankRow()],
   };
@@ -58,7 +63,8 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   const [form, setForm] = useState(() => initialValues(initial));
   const { rows, date, customerId, propertyId, term, notes, manualDueDate } = form;
   const [draft, setDraft] = useState<FormData | 'unreadable' | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [confirmPrice, setConfirmPrice] = useState(false);
   const [preview, setPreview] = useState(false);
   const [quote, setQuote] = useState<QuotedSale | null>(null);
   const [next, setNext] = useState<NextAction>();
@@ -112,22 +118,15 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   }, [standalone, authorized, uid, type]); // A pending submission must never be replaced by a draft.
 
   function change(values: Partial<FormData>) {
+    setConfirmPrice(false);
     setQuote(null);
     setNext(undefined);
     setError('');
-    setSaved(false);
+    setProgress('');
     setForm(old => ({ ...old, ...values }));
   }
   function updateRow(index: number, fields: Partial<Row>) {
     change({ rows: rows.map((r, i) => i === index ? { ...r, ...fields } : r) });
-  }
-  function save() {
-    if (!standalone || busy || !authorized || draft) return;
-    try {
-      saveDraft(window.sessionStorage, uid, type, form);
-      setError('');
-      setSaved(true);
-    } catch { setError('Could not save in this tab. Keep this document open.'); }
   }
   function discard() {
     try { discardDraft(window.sessionStorage, uid, type); setDraft(null); }
@@ -140,46 +139,32 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
     change({ rows: [...rows, row] });
   }
 
-  function draftCopy(): CustomerCopy {
-    if (!party || !customer || (propertyId && !property)) throw Error('Choose a customer and check the selected property.');
-    if (!date || !lines.length || total === null || !editorForm.current?.checkValidity())
-      throw Error('Complete the lines and review any pending prices before printing.');
-    return {
-      type, draft: true, date, dueDate, terms, customerName: party, propertyName: site, totalCents: total,
-      notes: source ? ['Received at appointment ' + money(source.receivedCents)] : [],
-      lines: lines.map((line, i) => {
-        if (!line.name || line.totalCents == null || line.unitCents == null || !line.quantity)
-          throw Error('Complete line ' + (i + 1) + ' before printing.');
-        const inventoryUnit = source?.lines[i].inventoryUnit ?? quote?.lines[i].inventoryUnit ?? selectedRows[i]?.inventoryUnit;
-        return {
-          name: line.name, description: line.description, quantity: line.quantity, unitCents: line.unitCents,
-          rate: saleRate({ unitCents: line.unitCents, inventoryUnit }),
-          totalCents: line.totalCents, discountCents: line.discountCents || 0,
-        };
-      }),
-    };
-  }
-  function continueWith(action: NextAction) {
+  // Only an explicit operator action can issue a document. Enter and Preview never write.
+  async function run(intent: 'save' | 'review' | NextAction) {
     if (blocked || guard.current || !editorForm.current?.reportValidity()) return;
-    setNext(action);
-    // Shortcuts may request a review but never issue a document on their own.
-    if (!source && !quote) editorForm.current.requestSubmit();
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (blocked || guard.current || event.target !== event.currentTarget) return;
-    // An implicit Enter inside the form must not issue a document.
-    if ((source || quote) && !(event.nativeEvent as SubmitEvent).submitter) return;
+    if (quote && confirmPrice && intent !== 'review') {
+      setNext(intent === 'save' ? undefined : intent);
+      return;
+    }
+    const reviewOnly = intent === 'review' && !quote && !source;
+    const followUp = intent === 'review' ? next : intent === 'save' ? undefined : intent;
+    if (intent === 'convert' && quote) {
+      setNext('convert');
+      return;
+    }
     guard.current = true;
     setChecking(true);
     setError('');
+    setProgress(reviewOnly || intent === 'convert' ? 'Checking prices…' :
+      followUp === 'share' ? 'Saving ' + type + ' and preparing WhatsApp…' :
+      followUp === 'output' ? 'Saving ' + type + ' and preparing the PDF…' : 'Saving ' + type + '…');
+    setNext(followUp);
     try {
       if (appointmentId) {
         if (!source) throw Error('Reload the confirmed appointment closeout.');
         await onSubmit('create_appointment_invoice', {
           appointmentId, expectedChargeVersion: source.chargeVersion, date, dueDate, terms,
-        }, next);
+        }, followUp);
         return;
       }
       if (!customer) throw Error('Choose a customer from the search results.');
@@ -193,7 +178,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
           if (discountValue(row) === null) throw Error('Check the discount on line ' + (index + 1) +
             '. Use up to two decimal places.' + (row.discountMode === 'percent' ? ' Enter 0 to 100%.' : ''));
           const cents = quote ? quote.lines[index].discountCents : estimates[index].discountCents;
-          // Keep a previous estimate's manually recorded capacity only on its original line.
+          // Keep a previous document's manually recorded capacity only on its original line.
           const original = initial?.lines.find(line => line.id === row.key);
           const retainBtu = original?.catalogItemId === catalogItemId && original.btu === Number(btu) &&
             !hasCatalogCapacity(selected);
@@ -207,11 +192,28 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
         const reviewed = quote ?? (await commercialRequest<{ quote: QuotedSale }>('quote_document', data, undefined, uid)).quote;
         const amounts = quotedDiscounts(rows, data.lines, reviewed);
         if (amounts.every((amount, i) => amount === (data.lines[i].discountCents ?? 0))) {
-          if (!quote) return setQuote(reviewed);
-          await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
-            ...data, quoteToken: quote.quoteToken,
-            ...(initial ? { estimateId: initial.id, expectedVersion: initial.version } : {}),
-          }, next);
+          if (!quote) {
+            const changed = total !== reviewed.totalCents || reviewed.lines.some((line, i) => {
+              const original = initial?.lines.find(l => l.id === rows[i].key);
+              return line.unitCents !== estimates[i].unitCents || line.totalCents !== estimates[i].totalCents ||
+                (original?.catalogItemId === line.catalogItemId && original.unitCents !== line.unitCents);
+            });
+            if (reviewOnly || intent === 'convert' || changed) {
+              setQuote(reviewed);
+              setConfirmPrice(changed && !reviewOnly && intent !== 'convert');
+              if (changed && !reviewOnly && intent !== 'convert')
+                setError('The confirmed prices differ or were unavailable. Review the updated amounts and confirm to save.');
+              return;
+            }
+          }
+          await onSubmit((initial ? 'update_' : 'create_') + type, {
+            ...data, quoteToken: reviewed.quoteToken,
+            lines: data.lines.map((line, i) => {
+              const bps = rows[i].discountMode === 'percent' && discountValue(rows[i]);
+              return bps && line.discountCents ? { ...line, discountBps: bps } : line;
+            }),
+            ...(initial ? { [type + 'Id']: initial.id, expectedVersion: initial.version } : {}),
+          }, followUp);
           return;
         }
         if (quote || attempt) throw Error('Prices changed. Review the updated discounts before issuing.');
@@ -224,13 +226,19 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
     } finally {
       guard.current = false;
       setChecking(false);
+      setProgress('');
     }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (event.target === event.currentTarget && (event.nativeEvent as SubmitEvent).submitter) void run('review');
   }
 
   return <section className={s.editor}>
     <div className={s.crumb}><button type="button" disabled={busy} onClick={onCancel}>{label}s</button><Icon name="chevron" />{title}</div>
     <header className={s.heading}>
-      <h1>{title}</h1><span className={s.badge}>{initial ? 'Revision' : 'Draft'}</span>
+      <h1>{title}</h1><span className={s.badge}>{initial ? 'Revision' : 'Unsaved'}</span>
       <div className={s.actions}>
         <button className={s.secondary} type="button" disabled={busy || !!draft || !authorized}
           onClick={() => setPreview(true)}><Icon name="eye" />Preview</button>
@@ -251,7 +259,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
     }}>
       {dirs.error && <div className={s.error} role="alert">{dirs.error}
-        <button type="button" className={s.secondary} disabled={busy} onClick={() => { setQuote(null); dirs.refresh(); }}>Refresh Data</button>
+        <button type="button" className={s.secondary} disabled={busy} onClick={() => { setQuote(null); setNext(undefined); dirs.refresh(); }}>Refresh Data</button>
       </div>}
       <fieldset className={s.fields} disabled={busy}>
         <div className={s.panel}>
@@ -403,32 +411,41 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
         </div>
       </fieldset>
       {discountLocked && <p className={s.error} role="alert">You need Finance permissions to edit this discounted {type}.</p>}
-      {error && <p className={s.error} role="alert">{error}</p>}
       <footer className={s.footer}>
-        {next && (quote || source) && <div role="status" className={s.next}>
+        {error && <p className={s.error} role="alert">{error}</p>}
+        {progress ? <div role="status" className={s.next}>{progress}</div> :
+          next && (quote || source) && <div role="status" className={s.next}>
           <span>{initial ? 'Save this revision' : 'Issue this ' + type} {next === 'share'
             ? 'to confirm the WhatsApp recipient and send the PDF.'
+            : next === 'output' ? 'to print or download the numbered copy.'
             : 'to record customer approval before creating the invoice.'}</span>
           <button className={s.refresh} type="button" disabled={busy} onClick={() => setNext(undefined)}>Clear action</button>
         </div>}
         <button className={s.secondary} type="button" disabled={busy} onClick={onCancel}>Cancel</button>
         <div className={s.outputs}>
-          <DocumentActions draftCopy={draftCopy} disabled={!!blocked} canSell={authorized}
-            onShare={() => continueWith('share')} />
-          {!invoice && <button type="button" className={s.secondary} disabled={!!blocked} onClick={() => continueWith('convert')}>
+          <DocumentActions onOutput={() => void run('output')} disabled={!!blocked} canSell={authorized}
+            onShare={() => void run('share')} />
+          {!invoice && <button type="button" className={s.secondary} disabled={!!blocked} onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+            onClick={event => { if (event.detail <= 1) void run('convert'); }}>
             <Icon name="convert" />Convert to Invoice
           </button>}
         </div>
         <div className={s.actions}>
-          {standalone && <button type="button" className={s.secondary} disabled={busy || !authorized} title="Save in this browser tab" onClick={save}>Save</button>}
-          <button type="submit" className={s.primary} disabled={!!blocked}
+          {!appointmentId && !(quote && confirmPrice) && <button type="button" className={quote ? s.secondary : s.primary} disabled={!!blocked}
+            title={initial ? 'Save changes to ' + initial.number : 'Save and issue this ' + type}
+            onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+            onClick={event => { if (event.detail <= 1) void run('save'); }}>Save</button>}
+          <button type="submit" className={quote || source ? s.primary : s.secondary} disabled={!!blocked}
             onClick={event => { if (event.detail > 1) event.preventDefault(); }}
             onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}>
             {checking ? 'Checking…' : quote || source ? initial ? 'Save Revision' : 'Issue ' + label : 'Review ' + type}
             <Icon name="arrow" />
           </button>
         </div>
-        {saved && <small role="status">Draft saved in this tab.</small>}
+        {!progress && !error && !next && <small>
+          {initial ? 'Save updates ' + initial.number + '.' : 'Save issues a numbered ' + type + '.'}
+          {' '}Print and WhatsApp save first. Confirm the recipient before sending.
+        </small>}
       </footer>
     </form>}
     {preview && <DraftPreview {...amounts} customer={party} property={site} date={date} end={dueDate} terms={terms}
