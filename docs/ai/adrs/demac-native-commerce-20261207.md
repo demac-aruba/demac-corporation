@@ -153,3 +153,15 @@ Calculate customer balances on demand rather than maintain a second mutable bala
 3. If coverage or balances disagree, suspend affected writes. Keep number claims, command results, receipts, revisions, assignments and physical evidence. Recover by exact replay or audited forward correction. Older readers cannot represent split collections or deposit returns reliably, so do not revert to older writers after those records exist.
 
 See the [task](../tasks/finance-inventory-20261219.md) and [review](../reviews/finance-inventory-20261219.md).
+
+## Short commercial references · 22 December 2026
+
+Proposed for owner review before release. Customers need a concise bank reference that staff can enter directly. Assign the short number as the document ID and displayed number in the existing transaction. A display alias would require staff to translate references and could make historical payments ambiguous.
+
+Start the new invoice sequence at INV-2027. The value 2027 is the first number, independent of the business date. Retain the original random estimate start of 485446 and continue above prior estimate activity. Increment each sequence by one on successful issuance, including conversion and appointment invoicing. Preserve every existing identifier, relationship, prior reference and replay result. Leave PAY, credit and refund sequences intact.
+
+Keep both original six-digit configuration values and the opening date. On first short issuance for each prefix, check the prior series and annual counter, then atomically write the new ID, the previous counter increment and the short position. The continuous counter records `shortYear` in place of `year` and the new `shortLast`. The relevant annual counter mirrors both numeric positions. Check the prior short document on subsequent claims. Reject occupied IDs, missing or inconsistent evidence, and exhaustion at 999999. A missing continuous counter cannot be rebuilt from stale annual history when short documents exist.
+
+After approval, coordinate the commercial writer and ERP client. No production data rewrite is needed. After a short number is issued, earlier writers reject further issuance for that prefix. If a problem occurs, pause the affected writer, retain all counters, documents, payments, audit and replay evidence, then restore a compatible version or correct forward. Never reseed or renumber. Retry uncertain submissions with the original request ID.
+
+See the [task](../tasks/20261222-short-commercial-references.md) and [review](../reviews/20261222-short-commercial-references.md).

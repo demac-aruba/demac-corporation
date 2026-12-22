@@ -121,7 +121,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
             if (result.document.version === followUp.version) setNextAction(followUp.action);
             else setError('The saved document changed. Check the latest version before continuing.');
           }
-          if (changeCollection) setLookup(result.document.number);
+          setLookup(result.document.number);
           setSelected(result);
           setEditor(false);
           setEditingDoc(null);
@@ -132,7 +132,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         if (active() && n === readGeneration.current) setReading(false);
       }
     },
-    [active, type, changeCollection],
+    [active, type],
   );
   const loadPermissions = useCallback(async () => {
     try {
@@ -306,7 +306,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
   }
   function selectDocument(id: string) {
     if (lock) return;
-    if (changeCollection) setLookup(id);
+    setLookup(id);
     setNotice('');
     if (access) setError('');
     void readDocument(id);
@@ -315,6 +315,23 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
   // still authorizes quotes, discounts, property creation and every write.
   const canOpen = access ? access.canSell : allowShell && ready && !changeCollection;
   const showEditor = editor && canOpen;
+  // Use the exact printed ID even when the document is beyond the current page.
+  // Older DEMAC-prefixed numbers and new short numbers can coexist.
+  const findByNumber = (
+    <form className={styles.actions} role="search" onSubmit={(event) => {
+      event.preventDefault();
+      const id = lookup.trim().toUpperCase();
+      if (id && !reading) selectDocument(id);
+    }}>
+      <label>{changeCollection && documentLabel[type] + ' number'}
+        <input name="number" aria-label={documentLabel[type] + ' number'} required maxLength={80}
+          autoComplete="off" disabled={lock || reading} value={lookup} onChange={(event) => setLookup(event.target.value)}
+          pattern=".*\S.*" placeholder={type === 'invoice' ? 'e.g. INV-2027' : 'e.g. EST-123456'}
+          title="Enter the full number as printed, including DEMAC- for older documents." />
+      </label>
+      <button className="btn" type="submit" disabled={lock || reading}>Find by Number</button>
+    </form>
+  );
   return (
     <main className={showEditor ? styles.editorShell : styles.workspace}>
       {!changeCollection && ready && canOpen && <CreateShortcut onCreate={kind => {
@@ -356,23 +373,12 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
       {changeCollection && !editor && type === 'invoice' && access?.canSell &&
         <CustomerPayment key={paymentResult ? paymentResult.id + String(paymentResult.voided) : 'new'} uid={uid} locked={lock} onSubmit={submit} />}
       {changeCollection && !editor && (
-        <form className={styles.panel} onSubmit={(event) => {
-          event.preventDefault();
-          const id = lookup.trim().toUpperCase();
-          if (id && !reading) selectDocument(id);
-        }}>
+        <div className={styles.panel}>
           <p>{type === 'invoice'
             ? 'Open an invoice to check the balance and record a payment. Record appointment payments from the appointment.'
             : 'Open an approved estimate to record a deposit. If you already converted it, open the linked invoice.'}</p>
-          <div className={styles.actions}>
-            <label>{documentLabel[type]} number
-              <input name="number" required maxLength={80} autoComplete="off" disabled={lock || reading}
-                value={lookup} onChange={(event) => setLookup(event.target.value)}
-                pattern=".*\S.*" placeholder={type === 'invoice' ? 'DEMAC-INV-YYYY-######' : 'DEMAC-EST-YYYY-######'} />
-            </label>
-            <button className="btn" type="submit" disabled={lock || reading}>Find by Number</button>
-          </div>
-        </form>
+          {findByNumber}
+        </div>
       )}
       {error && (
         <p role="alert" className={styles.error}>
@@ -448,7 +454,10 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         />
       )}
       {!showEditor && !deferredRegister.current && <section className={styles.panel}>
-        <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
+        <div className={styles.panelHead}>
+          <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
+          {!changeCollection && findByNumber}
+        </div>
         {records.length > 0 && (
           <div className={styles.scroll}>
             <table>

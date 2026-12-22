@@ -209,13 +209,21 @@ async function documentSeries(tx, root, config, prefix) {
     fail('failed-precondition', 'Configure two distinct six-digit starting numbers for Invoices and Estimates.');
   const start = Number(starts[prefix]);
   const startDate = config.startDate;
+  const shortStart = prefix === 'INV' ? 2027 : start;
   if (current) {
     if (current.start !== start || current.startDate !== startDate)
       fail('failed-precondition', 'The document numbering settings differ from the active series.');
-    if (typeof current.year !== 'string' || !/^\d{4}$/.test(current.year) ||
+    // A live short series deliberately replaces "year" with "shortYear".
+    // Older writers require "year", so a rollback cannot erase the short
+    // cursor or issue another long number. Existing long IDs remain valid.
+    const short = current.shortYear !== undefined || current.shortLast !== undefined;
+    const year = short ? current.shortYear : current.year;
+    if (typeof year !== 'string' || !/^\d{4}$/.test(year) ||
+        (short && (current.year !== undefined || !Number.isSafeInteger(current.shortLast) ||
+          current.shortLast < shortStart || current.shortLast >= 999999)) ||
         !Number.isSafeInteger(current.last) || current.last < 1 || current.last >= 999999)
       fail('invalid_counter', 'Review the document numbering series before issuing.', 409);
-    return { start, startDate, year: current.year, last: current.last };
+    return { start, startDate, year, last: current.last, shortStart, shortLast: current.shortLast };
   }
 
   // Bootstrap once, in the issuance transaction. Respect existing annual
@@ -226,17 +234,20 @@ async function documentSeries(tx, root, config, prefix) {
   for (const doc of history.docs) {
     if (!doc.id.startsWith(prefix + '-')) continue;
     const prior = doc.data();
-    if (!/^(INV|EST)-\d{4}$/.test(doc.id) || prior.continuous ||
+    if (!/^(INV|EST)-\d{4}$/.test(doc.id) || prior.continuous || prior.shortLast !== undefined ||
         !Number.isSafeInteger(prior.last) || prior.last < 1 || prior.last >= 999999)
       fail('invalid_counter', 'Review the existing annual document counters.', 409);
     last = Math.max(last, prior.last);
   }
-  if (!last) {
-    const type = prefix === 'INV' ? 'invoice' : 'estimate';
-    const existing = await tx.get(root.collection('documents').where('type', '==', type).limit(1));
-    if (!existing.empty) fail('invalid_counter', 'Existing documents have no numbering history.', 409);
-  }
-  return { start, startDate, last: last || start - 1 };
+  // A remaining legacy annual counter cannot recover an erased short series.
+  // Even a free first number could put estimates behind the last issued one.
+  const documents = root.collection('documents');
+  const untracked = last
+    ? documents.where('number', '>=', prefix + '-').where('number', '<=', prefix + '-\uf8ff')
+    : documents.where('type', '==', prefix === 'INV' ? 'invoice' : 'estimate');
+  if (!(await tx.get(untracked.limit(1))).empty)
+    fail('invalid_counter', 'Existing documents have no numbering history.', 409);
+  return { start, startDate, last: last || start - 1, shortStart };
 }
 
 function listPage(input) {
