@@ -287,7 +287,7 @@ test("work-order evidence fully covered by the attendance interval is not added 
   assert.equal(entry.overtimeHours, 2.25);
 });
 
-test("after-hours completion preserves partial-day paid/no-pay decisions without unused lunch overtime", async () => {
+test("after-hours completion retains the partial-day decision only on the remaining shortfall", async () => {
   for (const treatment of ['paid', 'no_work_no_pay']) {
     const existingId = `driver-1_${WORK_DATE}`;
     const { db, service } = fixture({
@@ -303,14 +303,138 @@ test("after-hours completion preserves partial-day paid/no-pay decisions without
     await service.completeAfterHours(input());
     await service.completeAfterHours(input());
     const entry = db.read(`employeeTimesheets/${existingId}`);
-    assert.equal(entry.regularHours, 3);
+    assert.equal(entry.regularHours, 4.75);
     assert.equal(entry.workedMinutes, 285);
-    assert.equal(entry.overtimeMinutes, 105);
-    assert.equal(entry.paidFreeHours, treatment === 'paid' ? 5 : 0);
-    assert.equal(entry.noWorkNoPayHours, treatment === 'paid' ? 0 : 5);
-    assert.deepEqual(entry.attendanceExceptions, [{ kind: 'partial_day', minutes: 300, treatment, reason: 'Test decision' }]);
+    assert.equal(entry.overtimeMinutes, 0);
+    assert.equal(entry.paidFreeHours, treatment === 'paid' ? 3.25 : 0);
+    assert.equal(entry.noWorkNoPayHours, treatment === 'paid' ? 0 : 3.25);
+    assert.deepEqual(entry.attendanceExceptions, [{ kind: 'partial_day', minutes: 195, treatment, reason: 'Test decision' }]);
+    assert.equal(entry.attendanceHistory.length, 1);
+    assert.equal(entry.attendanceHistory[0].before.attendanceExceptions[0].minutes, 300);
+    assert.equal(entry.attendanceHistory[0].after.attendanceExceptions[0].minutes, 195);
     assert.equal(entry.workOrderAttendanceSegments.length, 1);
   }
+});
+
+test('a full day pays only net work over eight hours as overtime, retaining the actual clocks and excluding the gap', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  for (const [start, missed, ot] of [['09:45', 105, 0], ['09:44', 104, 1], ['09:30', 90, 15]]) {
+    const original = existingAttendance({
+      clockInTime: start, clockOutTime: '17:00', breakMinutes: 60, lateMinutes: missed,
+      regularHours: Math.round((480 - missed) / 60 * 100) / 100, workedMinutes: 480 - missed,
+      noWorkNoPayHours: Math.round(missed / 60 * 100) / 100,
+      attendanceExceptions: [{ kind: 'late_arrival', fromTime: '08:00', toTime: start, minutes: missed, treatment: 'no_work_no_pay', reason: 'Approved late start' }],
+    });
+    const { db, service } = fixture({ [path]: original });
+    await service.completeAfterHours(input());
+    const entry = db.read(path);
+    assert.equal(entry.workedMinutes, 480 + ot);
+    assert.equal(entry.regularHours, 8);
+    assert.equal(entry.overtimeMinutes, ot);
+    assert.equal(overtimeRateTotals(entry).at150, ot);
+    assert.equal(entry.noWorkNoPayHours, 0);
+    assert.deepEqual(entry.attendanceExceptions, []);
+    assert.deepEqual(entry.attendanceHistory[0].before.attendanceExceptions, original.attendanceExceptions);
+    assert.equal(entry.lateMinutes, missed);
+    assert.equal(entry.clockInTime, start);
+    assert.equal(entry.clockOutTime, '17:00');
+    assert.equal(entry.breakMinutes, 60);
+    assert.equal(entry.workOrderAttendanceSegments[0].startTime, '17:30');
+    await service.completeAfterHours(input());
+    assert.deepEqual(db.read(path), entry);
+  }
+});
+
+test('a shorter team shift with actual attendance reaches the same daily threshold without counting a gap', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  const { db, service } = fixture({
+    'vanHalfDaySchedules/van1-thursday': { vanId: 'VAN-1', weekday: 4, workdayStart: '08:00', workdayEnd: '13:00', active: true },
+    [path]: existingAttendance({ scheduledWorkHours: 5, clockOutTime: '13:00', breakMinutes: 0, regularHours: 5, workedMinutes: 300 }),
+  });
+  await service.completeAfterHours(input());
+  const entry = db.read(path);
+  assert.equal(entry.workedMinutes, 405);
+  assert.equal(entry.regularHours, 6.75);
+  assert.equal(entry.overtimeMinutes, 0);
+});
+
+test('a work order reduces a short-day absence only against that actual scheduled entitlement', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  const original = existingAttendance({
+    scheduledStartTime: '08:00', scheduledEndTime: '13:00', scheduledWorkHours: 5, scheduledBreakMinutes: 0,
+    clockInTime: '08:00', clockOutTime: '11:00', breakMinutes: 0,
+    regularHours: 3, workedMinutes: 180, paidFreeHours: 2,
+    attendanceExceptions: [{ kind: 'early_departure', fromTime: '11:00', toTime: '13:00', minutes: 120, treatment: 'paid', reason: 'Approved' }],
+  });
+  const { db, service } = fixture({ [path]: original });
+  await service.completeAfterHours(input());
+  const saved = db.read(path);
+  assert.equal(saved.workedMinutes, 285);
+  assert.equal(saved.regularHours, 4.75);
+  assert.equal(saved.overtimeMinutes, 0);
+  assert.equal(saved.paidFreeHours, 0.25);
+  assert.deepEqual(saved.attendanceExceptions, [{kind: 'partial_day', minutes: 15, treatment: 'paid', reason: 'Approved'}]);
+  assert.deepEqual(saved.attendanceHistory[0].before.attendanceExceptions, original.attendanceExceptions);
+});
+
+test('an 08:30–16:30 day without a break contributes exactly eight hours before the separate default-rate order', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  const { db, service } = fixture({ [path]: existingAttendance({
+    clockInTime: '08:30', clockOutTime: '16:30', breakMinutes: 0, workedMinutes: 480,
+    lateMinutes: 30, attendanceStatus: 'Late', attendanceExceptions: [],
+  }) });
+  await service.completeAfterHours(input());
+  const entry = db.read(path);
+  assert.equal(entry.workedMinutes, 585);
+  assert.equal(entry.regularHours, 8);
+  assert.equal(entry.overtimeMinutes, 105);
+  assert.deepEqual(overtimeRateTotals(entry), { at150: 105, at200: 0, unassigned: 0, requiresReview: false });
+  assert.equal(entry.workIntervals, undefined);
+  assert.equal(entry.overtimePayAllocations, undefined);
+  assert.equal(entry.clockOutTime, '16:30');
+  assert.equal(entry.workOrderAttendanceSegments[0].startTime, '17:30');
+  assert.deepEqual(entry.attendanceExceptions, []);
+});
+
+test('conflicting absence decisions cannot be redistributed by a Work Order completion', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  const { db, service } = fixture({ [path]: existingAttendance({
+    clockInTime: '10:00', clockOutTime: '15:00', breakMinutes: 60, workedMinutes: 240,
+    regularHours: 4, paidFreeHours: 2, noWorkNoPayHours: 2,
+    attendanceExceptions: [
+      { kind: 'late_arrival', minutes: 120, treatment: 'paid', reason: 'Approved' },
+      { kind: 'early_departure', minutes: 120, treatment: 'no_work_no_pay', reason: 'Personal' },
+    ],
+  }) });
+  const before = JSON.stringify([...db.store]);
+  await assert.rejects(service.completeAfterHours(input()), error => error.code === 'attendance_reconciliation_required'
+    && /review the attendance decisions.*retry/i.test(error.message));
+  assert.equal(JSON.stringify([...db.store]), before);
+});
+
+test('a closed shortfall needs no payment choice even when both paid and unpaid decisions existed', async () => {
+  const path = `employeeTimesheets/driver-1_${WORK_DATE}`;
+  const original = existingAttendance({
+    clockInTime: '09:00', clockOutTime: '16:15', breakMinutes: 60, workedMinutes: 375,
+    regularHours: 6.25, paidFreeHours: 1, noWorkNoPayHours: 0.75,
+    attendanceExceptions: [
+      { kind: 'late_arrival', minutes: 60, treatment: 'paid', reason: 'Approved' },
+      { kind: 'early_departure', minutes: 45, treatment: 'no_work_no_pay', reason: 'Personal' },
+    ],
+  });
+  const { db, service } = fixture({ [path]: original });
+  await service.completeAfterHours(input());
+  const saved = db.read(path);
+  assert.equal(saved.workedMinutes, 480);
+  assert.equal(saved.regularHours, 8);
+  assert.equal(saved.overtimeMinutes, 0);
+  assert.deepEqual(saved.attendanceExceptions, []);
+  assert.equal(saved.paidFreeHours, 0);
+  assert.equal(saved.noWorkNoPayHours, 0);
+  assert.deepEqual(saved.attendanceHistory[0].before.attendanceExceptions, original.attendanceExceptions);
+  assert.equal(db.read(`workOrders/${WORK_ORDER_ID}`).actualCompletedAt, '2026-08-27T23:15:00.000Z');
+  await service.completeAfterHours(input());
+  assert.deepEqual(db.read(path), saved);
 });
 
 test("legacy overtime without a valid Clock In/Out is preserved conservatively and flagged for reconciliation", async () => {

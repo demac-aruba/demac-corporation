@@ -94,7 +94,7 @@ engineering index; it does not replace that registry.
   identity, governed lifecycle/version checks, private evidence and the existing WhatsApp authority.
 - `OPS-STAFF-SCHEDULE-*`: employee schedule authority, employment-date boundaries, Van-aware
   technical schedule precedence, effective schedule versions, exact worked-hour windows, and Sunday closure.
-- `OPS-STAFF-ATTENDANCE-*`: 27–26 payroll-period membership, schedule-derived overtime,
+- `OPS-STAFF-ATTENDANCE-*`: 27–26 payroll-period membership, overtime on net daily work,
   separately classified partial missing-time segments, and explicit attendance schedule snapshots.
 - `COMMS-*`: current-turn priority, answer-first behavior, natural language, contextual
   option selection, hidden internal van splitting, one confirmation, and no invention.
@@ -291,33 +291,42 @@ Production activation remains separately owner-approved through the server-side 
   not change the payroll period to July.
 - Normal scheduled attendance remains synthesized from the canonical employee schedule.
   Explicit `employeeTimesheets` records are created only for payroll-relevant exceptions.
-- For a worked day, overtime is derived deterministically from the resolved schedule and
-  actual Clock In, Clock Out, and Break Minutes. Early start, late finish, and unused
-  scheduled break add independently after applying unused break to early departure as
-  described below; overtime is not a manual payroll input.
-- Late arrival, early departure, and break time beyond the scheduled break are independent
-  missing-scheduled-time segments. Each segment must be explicitly classified as Paid or
-  No Work No Pay and carry a reason before it can be saved.
+- `OPS-STAFF-ATTENDANCE-DAILY-NET` (2026-12-22). On scheduled days with actual
+  attendance, sum net minutes across all intervals and unique Work Order evidence once.
+  Deduct actual breaks once per interval. Exclude off-duty gaps. Automatic overtime is
+  `max(0, net - 480)` and the rest is regular work. Early starts and late finishes
+  describe clock differences only. A shorter schedule can be covered before 480 minutes.
+  Preserve the explicit flexible premium below, rest days and standalone emergency evidence.
+- Only the remaining deficit against planned work up to 480 minutes needs a Paid or No
+  Work No Pay decision and reason. Preserve individual clock reasons where the deficit
+  is unchanged. When time elsewhere offsets part of a gap, classify only the remaining
+  balance as `partial_day`. A flexible meal by itself never creates an absence.
+  On a 09:00–18:00 schedule, 08:00–10:00 plus 13:00–19:00 with no breaks gives
+  480 regular, zero overtime and zero missing. An end at 19:01 gives one overtime minute.
+- Keep existing time evidence and pay categories on read, note, rate, Present/Late or
+  permission-only edits. Use changed work evidence or a reasoned, audited recalculation
+  for corrections. Aggregate recorded overtime minutes before displaying decimal hours.
+  An additional Work Order with a base clock adds only unique minutes and reduces any
+  classified shortfall. A remaining balance with incompatible payment decisions requires
+  Payroll review before retry. Do not infer an entire shift from an emergency alone.
 - `OPS-STAFF-ATTENDANCE-BREAK-END`: after completing the scheduled regular worked
   minutes, unused scheduled break first covers an early departure. Only the remaining
   unused break becomes overtime and only the uncovered departure requires Paid/No Work
   No Pay classification. For 08:00–17:00 / 480 scheduled minutes, break 0 and departure at
   16:00 / 16:30 / 17:00 produce 0 / 30 / 60 overtime minutes and 480 regular minutes.
-  This does not offset late arrival or missing time using early-start/late-finish overtime.
   Shifted breaks remain explicit attendance records even when payroll totals match normal
   attendance; retain actual Clock In/Out and Break Minutes, never a fictitious break.
 - `OPS-STAFF-ATTENDANCE-PARTIAL-NO-WORK`: when fewer than the scheduled regular
   worked minutes were actually worked and the recorded break is shorter than the normal
   allowance, no unused lunch allowance is earned or applied to early departure. Calculate
   no-work minutes as scheduled worked minutes minus actual regular worked minutes; store
-  one `partial_day` classification with no invented clock interval. Outside-shift overtime
-  remains independent. This rule applies to every employee, using their resolved schedule.
+  one `partial_day` classification with no invented clock interval. Use the daily net
+  rule above to reconcile work outside the planned window.
   For 08:00–17:00 / 480 scheduled minutes, 13:00–16:00 with break 0 is 180 worked,
   300 no-work, zero unused break and zero overtime. Require an explicit Paid or No Work
   No Pay decision and reason. Paid permission contributes to paid-free hours (3 worked +
   5 paid no-work = 8 payable); unpaid contributes to NWNP (3 payable + 5 NWNP).
   Clock-deviation diagnostics are not the partial-day payroll absence total.
-- All other overtime and missing scheduled time remain independent. Payroll retains both facts.
 - Paid partial missing time contributes to paid-free time; unpaid partial missing time
   contributes to No Work No Pay. A partially affected employee can remain `Present`.
 - New or edited explicit attendance records preserve an additive snapshot of the resolved
@@ -326,7 +335,7 @@ Production activation remains separately owner-approved through the server-side 
 - `OPS-STAFF-ATTENDANCE-SPLIT`: explicit intervals exclude off-duty gaps, deduct their own
   breaks, reject overlaps, and attribute next-day work to the starting attendance date.
   08:00–17:00 / 60m break plus 19:30–05:00 is 480 regular and 570 overtime minutes;
-  the 150-minute gap is excluded. Missing regular time remains independently classified.
+  the 150-minute gap is excluded. Classify only a remaining daily deficit.
 - `OPS-STAFF-ATTENDANCE-DAILY-SHIFT`: an explicit dated adjustment may move the regular
   shift window, including its end to the next day, while retaining canonical/saved net regular
   minutes and paid-free entitlement. It does not alter recurring scheduling or create regular
@@ -338,7 +347,7 @@ Production activation remains separately owner-approved through the server-side 
 - `OPS-STAFF-ATTENDANCE-PART-TIME` (2026-12-22). For recorded flexible part-time
   days, count distinct worked minutes across all intervals and Work Order evidence.
   Deduct actual breaks once as unpaid time. A declared meal is not an absence.
-  Preserve actual clock gaps, late arrivals and early departures for separate review.
+  Keep clock gaps, late arrivals and early departures as diagnostics.
   Up to 480 net minutes are regular. Excess minutes are automatically overtime.
   Explicit outside-shift premium approval can start overtime earlier, never twice.
   Example: a 13:00–18:00 plan, actual 08:00–18:15 with 60 minutes of break, gives

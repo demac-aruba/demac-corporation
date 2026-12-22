@@ -120,6 +120,11 @@ function absenceStatus(absence: CanonicalStaffAbsence | undefined) {
 
 function dayFromTimesheet(entry: EmployeeTimesheetEntry, scheduledHours: number, scheduledPaidFree: number): PayrollDay {
   const rates = overtimeRateTotals(entry);
+  // Posted decimal hours are rounded for compatibility. Aggregate the actual
+  // minutes so that three one-minute days do not become four in the period.
+  const overtimeMinutes = entry.overtimeMinutes;
+  const exactOvertime = typeof overtimeMinutes === 'number' && Number.isSafeInteger(overtimeMinutes) && overtimeMinutes >= 0;
+  const regularMinutes = exactOvertime && entry.workedMinutes != null ? entry.workedMinutes - overtimeMinutes : undefined;
   return {
     overtime150Hours: rates.at150 / 60,
     overtime200Hours: rates.at200 / 60,
@@ -129,8 +134,9 @@ function dayFromTimesheet(entry: EmployeeTimesheetEntry, scheduledHours: number,
     date: entry.date,
     scheduledWorkHours: roundHours(entry.scheduledWorkHours ?? scheduledHours),
     paidFreeHours: roundHours(entry.paidFreeHours ?? scheduledPaidFree),
-    regularHours: roundHours(entry.regularHours),
-    overtimeHours: roundHours(entry.overtimeHours),
+    regularHours: regularMinutes !== undefined && regularMinutes >= 0 && regularMinutes === Math.round(entry.regularHours * 60)
+      ? regularMinutes / 60 : roundHours(entry.regularHours),
+    overtimeHours: exactOvertime ? overtimeMinutes / 60 : roundHours(entry.overtimeHours),
     aoHours: roundHours(entry.aoHours),
     vacationHours: roundHours(entry.vacationHours ?? 0),
     noWorkNoPayHours: roundHours(entry.noWorkNoPayHours),
@@ -289,7 +295,7 @@ export function summarizeEmployee(input: {
   const monthlyBase = changes.employmentNotice
     ? roundHours(days.reduce((sum, day) => sum + day.scheduledWorkHours, 0))
     : roundHours(weeklyPaidBase * MONTHLY_HOURS_FACTOR);
-  const overtime = total('overtimeHours');
+  const overtime = days.reduce((sum, day) => sum + Math.round(day.overtimeHours * 60), 0) / 60;
   const noWork = total('noWorkNoPayHours');
   return {
     employee,

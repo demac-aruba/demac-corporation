@@ -39,7 +39,7 @@ export function EmployeeAttendanceIntervalEditor({ draft, onChange, overtimeMinu
     {split && intervals ? <section className={styles.intervalSection}>
       <div className={styles.intervalTitle}><strong>Work intervals</strong><button type="button" disabled={intervals.length >= 12} onClick={() => updateIntervals([...intervals, { startTime: '', endTime: '', startDayOffset: 0, endDayOffset: 0, breakMinutes: 0 }])}>+ Add interval</button></div>
       {intervals.map((row, index) => <div className={styles.intervalCard} key={index}>
-        <div className={styles.intervalTitle}><strong>{index + 1}. {index === 0 ? 'First work interval' : 'Additional work / overtime'}</strong>{index > 0 ? <button type="button" aria-label={`Remove interval ${index + 1}`} onClick={() => updateIntervals(intervals.filter((_, i) => i !== index))}>Remove</button> : null}</div>
+        <div className={styles.intervalTitle}><strong>{index + 1}. {index === 0 ? 'First work interval' : 'Additional work interval'}</strong>{index > 0 ? <button type="button" aria-label={`Remove interval ${index + 1}`} onClick={() => updateIntervals(intervals.filter((_, i) => i !== index))}>Remove</button> : null}</div>
         <div className={styles.intervalFields}>
           <label className={styles.field}><span>Clock In</span><input className={styles.control} aria-label={`Interval ${index + 1} Clock In`} type="time" value={row.startTime} onChange={(e) => updateInterval(index, { startTime: e.target.value })} /></label>
           <label className={styles.field}><span>Clock Out</span><input className={styles.control} aria-label={`Interval ${index + 1} Clock Out`} type="time" value={row.endTime} onChange={(e) => updateInterval(index, { endTime: e.target.value })} /></label>
@@ -49,7 +49,7 @@ export function EmployeeAttendanceIntervalEditor({ draft, onChange, overtimeMinu
       </div>)}
       <p className={styles.intervalHint}>Time between intervals excluded: <strong>{duration(excludedGapMinutes ?? 0)}</strong>. Overnight work belongs to the starting payroll date.</p>
     </section> : null}
-    {calculationError || overtimeMinutes > 0 || allocations !== undefined ? <section className={styles.intervalSection}>
+    {calculationError || overtimeMinutes > 0 || !!allocations?.length ? <section className={styles.intervalSection}>
       <div className={styles.intervalTitle}><strong>Overtime pay rates</strong><span>{calculationError ? 'Calculation pending' : `${duration(overtimeMinutes)} total`}</span></div>
       {calculationError ? <p className={styles.intervalHint}>Correct the shift or work times to calculate overtime and choose its pay rate. Your existing rate selection is retained.</p> : null}
       <fieldset className={styles.rateControls} disabled={!!calculationError}>

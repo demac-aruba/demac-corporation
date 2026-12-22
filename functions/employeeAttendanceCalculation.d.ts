@@ -95,7 +95,8 @@ export function calculateAttendanceVarianceWithWorkSegments(input: {
   workSegments?: AttendanceWorkSegment[];
   workIntervals?: AttendanceWorkInterval[];
 }): AttendanceVarianceWithWorkSegments;
-export function partTimeOvertimeMinutes(workedMinutes: number, premiumMinutes?: number): number;
+export const DAILY_REGULAR_MINUTES: number;
+export function dailyOvertimeMinutes(workedMinutes: number, premiumMinutes?: number): number;
 export function calculateAttendancePay(input: Parameters<typeof calculateAttendanceVarianceWithWorkSegments>[0] & {
   partTimePremium?: boolean;
 }): AttendanceVarianceWithWorkSegments & { regularWorkedMinutes: number };
