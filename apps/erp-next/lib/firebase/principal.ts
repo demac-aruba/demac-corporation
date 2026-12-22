@@ -1,6 +1,7 @@
 import type { UserRole } from '../domain';
 import { roleCapabilities, type AuthPrincipal } from '../security';
 import { getFirebaseUserProfile } from './firestore-rest';
+import { FirebaseRequestError } from './request-error';
 import { requireFirebaseWebSession } from './session';
 
 type FirebaseUserProfile = {
@@ -36,16 +37,16 @@ function optionalId(value?: string | null) {
 export async function loadFirebasePrincipal(): Promise<AuthPrincipal> {
   const session = await requireFirebaseWebSession();
   const profile = await getFirebaseUserProfile<FirebaseUserProfile>(session.uid);
-  if (!profile) throw new Error('This Firebase account has no DEMAC ERP profile and is not provisioned for access.');
-  if (profile.active !== true) throw new Error('This DEMAC ERP account is inactive.');
+  if (!profile) throw new FirebaseRequestError('This Firebase account has no DEMAC ERP profile and is not provisioned for access.', 403);
+  if (profile.active !== true) throw new FirebaseRequestError('This DEMAC ERP account is inactive.', 403);
 
   const role = normalizeRole(profile.role);
-  if (!role) throw new Error(`ERP role is not recognized for this account: ${profile.role ?? 'missing role'}.`);
+  if (!role) throw new FirebaseRequestError('ERP role is not recognized for this account.', 403);
 
   const staffId = optionalId(profile.staffId);
   const vanId = optionalId(profile.vanId);
   if (role === 'technician' && !staffId) {
-    throw new Error('This technician account is not linked to a canonical DEMAC staff profile.');
+    throw new FirebaseRequestError('This technician account is not linked to a canonical DEMAC staff profile.', 403);
   }
 
   return {

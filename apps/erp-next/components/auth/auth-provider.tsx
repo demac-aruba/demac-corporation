@@ -3,9 +3,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { isFirebaseClientConfigured } from '@/lib/firebase/client-config';
 import { loadFirebasePrincipal } from '@/lib/firebase/principal';
-import { clearFirebaseWebSession, loadFirebaseWebSession, signInWithFirebaseEmail, FirebaseSessionSupersededError, onFirebaseSessionInvalidated } from '@/lib/firebase/session';
+import { beginLogin, browserRevision, currentLogin, endLogin, REVISION_KEY } from '@/lib/firebase/login-revision';
+import { offerSession, requestTabSession } from '@/lib/firebase/session-tabs';
+import { clearFirebaseWebSession, loadFirebaseWebSession, persistFirebaseWebSession, signInWithFirebaseEmail, FirebaseSessionSupersededError, onFirebaseSessionInvalidated } from '@/lib/firebase/session';
 import { roleLabels, type AuthPrincipal } from '@/lib/security';
-import { isTransientFirebaseError } from '@/lib/firebase/request-error';
+import { isFirebaseAccessDenied, isTransientFirebaseError } from '@/lib/firebase/request-error';
 import { clearChargeRecovery } from '@/lib/appointment-charge-recovery';
 import recoveryStyles from './auth-recovery.module.css';
 
@@ -54,12 +56,17 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
   const [recoverable, setRecoverable] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const operation = useRef(0);
+  const revision = useRef<string | undefined>(undefined);
+  const stopOffering = useRef<(() => void) | undefined>(undefined);
   const principalFlight = useRef<{ operation: number; promise: Promise<void> } | null>(null);
   const verifiedPrincipal = useRef<AuthPrincipal>(signedOutPrincipal);
 
   const lockSession = useCallback((message: string | null = null, nextStatus: AuthStatus = 'ready') => {
     operation.current += 1;
     principalFlight.current = null;
+    stopOffering.current?.();
+    stopOffering.current = undefined;
+    revision.current = undefined;
     // UI access must still lock when browser storage is unavailable.
     try { clearFirebaseWebSession(); } catch { /* Do not fall back to another token store. */ }
     verifiedPrincipal.current = signedOutPrincipal;
@@ -75,9 +82,17 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     try {
       const nextPrincipal = await loadFirebasePrincipal();
       if (id !== operation.current) throw new FirebaseSessionSupersededError();
-      if (loadFirebaseWebSession()?.uid !== uid || nextPrincipal.userId !== uid) {
+      const session = loadFirebaseWebSession();
+      if (session?.uid !== uid || nextPrincipal.userId !== uid) {
         throw new Error('Authentication response identity mismatch.');
       }
+      // A pre-upgrade tab can join only after its own profile has been verified.
+      if (!session.browserRevision) {
+        session.browserRevision = beginLogin();
+        persistFirebaseWebSession(session);
+      }
+      revision.current = session.browserRevision;
+      if (revision.current && !stopOffering.current) stopOffering.current = offerSession(uid, revision.current);
       verifiedPrincipal.current = nextPrincipal;
       setPrincipal(nextPrincipal);
       setMode('firebase');
@@ -85,7 +100,11 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       setStatus('ready');
       setRecoverable(false);
     } catch (failure) {
-      if (id !== operation.current || failure instanceof FirebaseSessionSupersededError) throw failure;
+      if (id !== operation.current) throw failure;
+      if (failure instanceof FirebaseSessionSupersededError) {
+        if (!currentLogin(revision.current)) lockSession();
+        throw failure;
+      }
       const message = friendlyAuthError(failure);
       let sameSession = false;
       try { sameSession = loadFirebaseWebSession()?.uid === uid; } catch { /* Storage failure is not authorization. */ }
@@ -97,6 +116,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
         setError(message);
         setRecoverable(true);
       } else {
+        if (sameSession && isFirebaseAccessDenied(failure)) endLogin(revision.current, false);
         lockSession(message, 'error');
       }
       throw failure;
@@ -105,7 +125,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     }
   }, [lockSession]);
 
-  const loadExistingSession = useCallback((): Promise<void> => {
+  const loadExistingSession = useCallback((initial = false): Promise<void> => {
     // Two consumers revalidating the same session share one result; a late denial
     // cannot be discarded merely because another same-session refresh started.
     if (principalFlight.current?.operation === operation.current) return principalFlight.current.promise;
@@ -116,9 +136,22 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
         return;
       }
       let session;
-      try { session = loadFirebaseWebSession(); }
-      catch { lockSession('Browser session storage is unavailable. Secure access remains locked.', 'error'); return; }
+      try {
+        session = loadFirebaseWebSession();
+        if (!session && initial) {
+          const offered = await requestTabSession();
+          if (id !== operation.current) return;
+          if (offered?.browserRevision && currentLogin(offered.browserRevision)) {
+            persistFirebaseWebSession(offered);
+            session = offered;
+          }
+        }
+      } catch {
+        if (id === operation.current) lockSession('Browser session storage is unavailable. Secure access remains locked.', 'error');
+        return;
+      }
       if (!session) { lockSession(); return; }
+      revision.current = session.browserRevision;
       setRetrying(true);
       if (!verifiedPrincipal.current.active) setStatus('loading');
       await verifySession(id, session.uid);
@@ -131,8 +164,27 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
 
   useEffect(() => {
     const unsubscribe = onFirebaseSessionInvalidated(() => lockSession('Your sign-in must be verified again.', 'error'));
-    void loadExistingSession().catch(() => undefined);
-    return () => { operation.current += 1; unsubscribe(); };
+    const checkLogin = (event: Event) => {
+      if (event instanceof StorageEvent && event.key !== null && event.key !== REVISION_KEY) return;
+      if (!revision.current || currentLogin(revision.current)) return;
+      if (browserRevision()?.startsWith('logout:')) {
+        try { clearChargeRecovery(window.sessionStorage); } catch { /* Lock even if storage failed. */ }
+      }
+      lockSession();
+    };
+    window.addEventListener('storage', checkLogin);
+    window.addEventListener('pageshow', checkLogin);
+    document.addEventListener('visibilitychange', checkLogin);
+    void loadExistingSession(true).catch(() => undefined);
+    return () => {
+      operation.current += 1;
+      unsubscribe();
+      stopOffering.current?.();
+      stopOffering.current = undefined;
+      window.removeEventListener('storage', checkLogin);
+      window.removeEventListener('pageshow', checkLogin);
+      document.removeEventListener('visibilitychange', checkLogin);
+    };
   }, [loadExistingSession, lockSession]);
 
   const signIn = useCallback(async (email: string, password: string) => {
@@ -142,6 +194,9 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       lockSession(message, 'error');
       throw new Error(message);
     }
+    stopOffering.current?.();
+    stopOffering.current = undefined;
+    revision.current = undefined;
     // Never retain one employee's visible principal while another signs in.
     verifiedPrincipal.current = signedOutPrincipal;
     setPrincipal(signedOutPrincipal);
@@ -155,8 +210,9 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
       const session = await signInWithFirebaseEmail(email.trim(), password);
       if (id !== operation.current) throw new FirebaseSessionSupersededError();
       uid = session.uid;
+      revision.current = session.browserRevision;
     } catch (signInError) {
-      if (id === operation.current && !(signInError instanceof FirebaseSessionSupersededError)) {
+      if (id === operation.current) {
         lockSession(friendlyAuthError(signInError), 'error');
       }
       throw new Error(friendlyAuthError(signInError));
@@ -165,6 +221,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
   }, [lockSession, verifySession]);
 
   const signOut = useCallback(() => {
+    endLogin(revision.current, true);
     try { clearChargeRecovery(window.sessionStorage); } catch { /* Storage failure must never keep access open. */ }
     lockSession();
   }, [lockSession]);

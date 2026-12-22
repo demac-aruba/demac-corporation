@@ -11,7 +11,7 @@ const app = path.resolve(__dirname,'..');
 const output = path.resolve(process.env.AUTH_SESSION_EVIDENCE || path.join(app,'.auth-session-evidence'));
 fs.mkdirSync(output,{recursive:true});
 const settings = {
-  NEXT_PUBLIC_ISOLATED_PREVIEW:'true', NEXT_PUBLIC_FIREBASE_API_KEY:'demo-key',
+  NEXT_PUBLIC_DEMAC_COMMERCIAL_ENABLED:'true', NEXT_PUBLIC_ISOLATED_PREVIEW:'true', NEXT_PUBLIC_FIREBASE_API_KEY:'demo-key',
   NEXT_PUBLIC_FIREBASE_PROJECT_ID:'demo-demac-dwellings',NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN:'demo-demac-dwellings.firebaseapp.com',
   NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET:'demo-demac-dwellings.appspot.com',NEXT_PUBLIC_FIREBASE_APP_ID:'demo-fixture',
   NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID:'000000', NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID:'',
@@ -30,7 +30,8 @@ const reset=()=>{state={refreshStatus:400,fieldRequests:0,profileStatus:200,prof
 const server=http.createServer(async(req,res)=>{
   if(req.url==='/fixture.js'){res.setHeader('content-type','text/javascript');return res.end(js);}
   if(req.url==='/fixture.css'){res.setHeader('content-type','text/css');return res.end(css);}
-  if(req.url==='/'){res.setHeader('content-type','text/html');return res.end('<html lang="es"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;font:16px system-ui}main{padding:16px}output{display:block}input{display:block;max-width:95%;padding:10px}button{min-height:44px;margin:5px}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');}
+  if(req.url==='/erp-tabs-v1.js'){res.setHeader('content-type','text/javascript');return res.end(fs.readFileSync(path.join(app,'public/erp-tabs-v1.js')));}
+  if(req.url==='/' || req.url==='/field/'){res.setHeader('content-type','text/html');return res.end('<html lang="es"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;font:16px system-ui}main{padding:16px}output{display:block}input{display:block;max-width:95%;padding:10px}button{min-height:44px;margin:5px}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');}
   if(req.url==='/favicon.ico'){res.statusCode=204;return res.end();}
   res.setHeader('content-type','application/json');
   const send=(status,data)=>{res.statusCode=status;res.end(JSON.stringify(data));};
@@ -136,6 +137,71 @@ const waitFor=async(fn)=>{for(let i=0;i<100;i++){if(fn())return;await new Promis
       await page.evaluate(()=>{const prefix='demac.erp-next.charge-recovery.v1:',value={schema:1,userId:'synthetic-tech',appointmentId:'apt',savedAt:Date.now(),draft:{lines:[],note:'Synthetic private draft',version:1,baseline:''},pending:null};sessionStorage.setItem(prefix+'synthetic-tech:apt',JSON.stringify(value));sessionStorage.setItem(prefix+'synthetic-tech:pending',JSON.stringify({...value,appointmentId:'pending',pending:{action:'record_appointment_payment',data:{appointmentId:'pending',expectedVersion:1,editSessionId:'synthetic-old',editToken:'synthetic-token',requestId:'synthetic-exact',payment:{amount:'250',method:'cash'}}}}));});
       await page.getByRole('button',{name:'Sign out',exact:true}).click();await locked();assert.deepEqual(await page.evaluate(()=>({ordinary:sessionStorage.getItem('demac.erp-next.charge-recovery.v1:synthetic-tech:apt'),pending:!!sessionStorage.getItem('demac.erp-next.charge-recovery.v1:synthetic-tech:pending')})),{ordinary:null,pending:true});checks.push('explicit sign-out clears ordinary charge draft but preserves unresolved request');
       await page.reload();await locked();assert.equal(await saved(),null);assert.equal(await page.evaluate(()=>!!sessionStorage.getItem('demac.erp-next.charge-recovery.v1:synthetic-tech:pending')),true);checks.push('explicit sign-out remains signed out after reload');
+      // The root also uses AuthProvider. Only top-level private pages may join.
+      await page.goto(base+'/field/'); await locked(); await login();
+      const tab = async (path='/field/', noWorker=false) => {
+        const next = await context.newPage();
+        next.setDefaultTimeout(10000);
+        next.on('pageerror', error => errors.push(error.message));
+        next.on('request', req => { if (!req.url().startsWith(base+'/')) outside.push(new URL(req.url()).origin); });
+        if (noWorker) await next.addInitScript(() => Object.defineProperty(window,'SharedWorker',{value:undefined}));
+        await next.goto(base+path);
+        return next;
+      };
+      const signedOut = async next => {
+        await next.waitForFunction(() => window.authHarness?.current?.mode==='signed_out' && window.authHarness.current.status!=='loading');
+        assert.equal(await next.evaluate(() => !!window.authHarness.session.loadFirebaseWebSession()),false);
+      };
+      const signedIn = next => next.waitForFunction(() => window.authHarness?.current?.principal.userId==='synthetic-tech');
+      const website = await tab('/'); await signedOut(website); await website.close();
+      const blocked = await tab('/field/',true); await signedOut(blocked); await blocked.close();
+      await expected(); checks.push('public pages and unsupported browsers stay signed out without disturbing the source');
+      state.holdProfile=true;
+      const waiting = await tab();
+      await waitFor(()=>state.pending.length===1);
+      assert.equal(await waiting.getByLabel('Capture draft').count(),0);
+      await page.getByRole('button',{name:'Sign out',exact:true}).click(); await locked();
+      state.holdProfile=false; state.pending.splice(0).forEach(resolve=>resolve());
+      await signedOut(waiting); await waiting.reload(); await signedOut(waiting); await waiting.close();
+      checks.push('sign-out during the new profile check blocks a delayed reply and reload');
+      await login();
+      state.profileStatus=503;
+      const peer = await tab();
+      await peer.getByRole('button',{name:'Reintentar conexión'}).waitFor();
+      assert.equal(await peer.getByLabel('Capture draft').count(),0); await expected();
+      state.profileStatus=200;
+      await peer.getByRole('button',{name:'Reintentar conexión'}).click(); await signedIn(peer);
+      checks.push('unverified peer stays locked on outage and retries without interrupting original tab');
+      await peer.evaluate(async () => {
+        const api = window.authHarness.session;
+        const old = api.loadFirebaseWebSession();
+        api.persistFirebaseWebSession({...old,expiresAt:Date.now()-1});
+        const save = Storage.prototype.setItem, fetcher = window.fetch;
+        Storage.prototype.setItem=function(key,value){
+          if(this===sessionStorage) throw new DOMException('full','QuotaExceededError');
+          return save.call(this,key,value);
+        };
+        window.fetch=async()=>new Response(JSON.stringify({user_id:old.uid,id_token:'next-id',refresh_token:'next-refresh',expires_in:'3600'}));
+        try { await api.getValidFirebaseWebSession(); } catch (error) { if(error.name!=='QuotaExceededError') throw error; }
+        finally { window.fetch=fetcher; Storage.prototype.setItem=save; }
+      });
+      await signedOut(peer); await expected(); assert.ok(await saved());
+      checks.push('quota failure while saving a refreshed credential only locks the affected tab');
+      await peer.reload(); await signedIn(peer);
+      await peer.getByRole('button',{name:'Sign in helper',exact:true}).click();
+      await peer.waitForFunction(()=>window.authHarness.current.principal.userId==='synthetic-helper');
+      await signedOut(page);
+      await peer.getByRole('button',{name:'Sign out',exact:true}).click();
+      await signedOut(peer); await peer.close();
+      checks.push('changing accounts locks old tabs without silently switching their working identity');
+      await login(); state.profileInactive=true;
+      const inactive=await tab(); await signedOut(inactive); await signedOut(page); await inactive.close();
+      state.profileInactive=false; checks.push('denied profile in another tab locks all copies of the rejected login');
+      await login();
+      const lone = await tab(); await signedIn(lone);
+      await page.close(); await lone.reload(); await signedIn(lone); await lone.close();
+      const fresh = await tab(); await signedOut(fresh); await fresh.close();
+      checks.push('a remaining tab can reload, but the change marker alone cannot restore a closed session');
       assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);checks.push('no external requests, uncaught browser errors, or horizontal overflow');
       report.browsers.push({engine:name,viewport:'390x844 emulated',checks,status:'passed'});record();console.log(`PASS actual AuthProvider component: ${name} (${checks.length} groups).`);
     }catch(error){

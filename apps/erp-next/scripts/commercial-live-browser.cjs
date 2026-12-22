@@ -37,7 +37,7 @@ async function verifyRole(browser, role) {
   let registerReads = 0;
   const directoryReads = [];
   await context.addInitScript(userId => {
-    sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify({
+    if (!sessionStorage.getItem('demac.erp-next.firebase.session.v1')) sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify({
       uid: userId, email: userId + '@example.invalid', idToken: 'synthetic-token',
       refreshToken: 'synthetic-refresh', expiresAt: Date.now() + 3600000,
     }));

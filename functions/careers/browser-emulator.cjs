@@ -48,7 +48,7 @@ async function context(browser,admin,viewport){
   if(admin){
     const response=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=test-api-key`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'qa-admin@example.test',password:testPassword,returnSecureToken:true})});
     const token=await response.json();assert(token.idToken,'Auth emulator must sign in the test administrator');
-    await ctx.addInitScript(session=>{ if (window !== window.top) return; sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(session)); },{uid:'qa-admin',email:'qa-admin@example.test',idToken:token.idToken,refreshToken:token.refreshToken,expiresAt:Date.now()+3600000});
+    await ctx.addInitScript(session=>{ if (window !== window.top || sessionStorage.getItem('demac.erp-next.firebase.session.v1')) return; sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(session)); },{uid:'qa-admin',email:'qa-admin@example.test',idToken:token.idToken,refreshToken:token.refreshToken,expiresAt:Date.now()+3600000});
   }
   return ctx;
 }
