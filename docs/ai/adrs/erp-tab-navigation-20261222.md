@@ -6,8 +6,9 @@ No previous authority, rule or record owner changes.
 ## Decision
 
 ERP Next is a static export with Firebase REST sessions. Keep the existing per-tab
-credential storage. A verified top-level ERP tab connects to an origin-scoped
-SharedWorker named for the project and login revision. The worker pairs ports.
+credential storage. A verified top-level ERP tab listens for a request on a same-origin
+channel scoped to the project and login revision. Only a random request ID is
+broadcast. On demand a short-lived SharedWorker pairs two ports for that request.
 Live tabs communicate through those ports. The worker receives no credentials.
 An eligible new tab has 1.5 seconds to obtain a session, then uses the normal Firebase
 refresh and governed user profile checks before opening any module. No role or draft

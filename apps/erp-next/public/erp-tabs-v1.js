@@ -1,20 +1,23 @@
-// Same-origin rendezvous only. Hand each live provider a direct, one-use port
-// to the requesting tab. This worker never receives or retains any credentials.
+// One worker per request. Only the requesting tab and the first live provider
+// receive a paired port. No credentials pass through the worker.
 'use strict';
-const providers = new Set();
+let requester;
+let consumed = false;
 self.onconnect = ({ ports: [port] }) => {
   port.onmessage = ({ data }) => {
-    if (data === 'ready') providers.add(port);
-    if (data === 'leave') {
-      providers.delete(port);
-      port.close();
+    if (consumed) return port.close();
+    if (data === 'request' && !requester) {
+      requester = port;
+      port.postMessage('listening');
+      return;
     }
-    if (data !== 'request' || providers.has(port)) return;
-    if (!providers.size) port.postMessage('empty');
-    for (const provider of providers) {
+    if (data === 'offer' && requester && requester !== port) {
+      consumed = true;
       const { port1, port2 } = new MessageChannel();
-      provider.postMessage('offer', [port1]);
-      port.postMessage('reply', [port2]);
+      requester.postMessage('reply', [port1]);
+      port.postMessage('send', [port2]);
+      requester.close();
+      requester = undefined;
     }
     port.close();
   };

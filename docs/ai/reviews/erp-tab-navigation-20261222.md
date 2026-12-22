@@ -13,6 +13,11 @@ AuthGate, login, sidebar permissions, QuickBooks, monitoring and test consumers.
   regression confirms a failed local write leaves the original tab usable.
 - Six fixtures seeded an old untagged session on every reload. They now preserve the
   session the application has already validated. All assertions remain in place.
+- The recruitment network audit recorded a pending worker request on an ordinary
+  page load. Now only a requesting tab starts the worker and the export test asserts
+  zero worker requests before the new tab. The same workflow observed a WebKit
+  reload before a note was confirmed. Require the update response and saved paragraph
+  before reloading and verify the paragraph again afterwards.
 - The worker is origin-scoped. Only reviewed scripts should run on that origin.
   See the [decision](../adrs/erp-tab-navigation-20261222.md) for the trust boundary.
 

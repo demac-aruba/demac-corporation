@@ -9,8 +9,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const root = path.resolve(__dirname, '../out');
 const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.txt': 'text/plain', '.svg': 'image/svg+xml' };
+let workerRequests = 0;
 const server = http.createServer((req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  if (pathname === '/erp-tabs-v1.js') workerRequests++;
   const file = path.resolve(root, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
   if (req.method !== 'GET' || !file.startsWith(root + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
     return res.writeHead(404).end();
@@ -94,7 +96,9 @@ async function run(browser, origin) {
     assert.equal(await page.evaluate(() => /synthetic-(id|refresh)/.test(JSON.stringify(localStorage))), false);
     return page;
   }
+  assert.equal(workerRequests, 0, 'Normal sign-in and navigation should not start a shared worker');
   const invoices = await openLink('Invoices', 'Invoices');
+  assert.ok(workerRequests > 0, 'The new tab must use the private port handoff');
   const editor = await openLink('Create Invoice', 'New Invoice');
   assert.equal(employees.url(), origin + '/employees/');
   assert.equal(await notes.inputValue(), 'Unsubmitted draft');
