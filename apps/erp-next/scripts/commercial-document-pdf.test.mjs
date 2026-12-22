@@ -29,6 +29,36 @@ function render(copy) {
   return raw;
 }
 
+// Image streams and page streams coexist. Follow the page references so a
+// missing page or header fails even if every other page is correct.
+function contentPages(pdf) {
+  const refs = [...pdf.matchAll(/\/Type \/Page .*?\/Contents (\d+) 0 R/g)];
+  assert.equal(refs.length, Number(/\/Type \/Pages \/Count (\d+)/.exec(pdf)[1]));
+  assert.equal(pdf.match(/\/Subtype \/Image/g)?.length, 1);
+  return refs.map(([, ref]) => {
+    const start = pdf.indexOf('\n' + ref + ' 0 obj\n');
+    assert.ok(start > 0);
+    const stream = pdf.slice(start, pdf.indexOf('\nendobj', start));
+    assert.match(stream, /\/Letterhead Do/);
+    return stream;
+  });
+}
+
+test('both short series use the same official wordmark and only the invoice requests a transfer', () => {
+  for (const type of ['invoice', 'estimate']) {
+    const number = type === 'invoice' ? 'INV-2027' : 'EST-485446';
+    const pdf = render({ ...invoice, type, number });
+    const [page] = contentPages(pdf);
+    assert.ok(page.includes('(' + number + ')'));
+    assert.match(pdf, /\/Subtype \/Image \/Width 1006 \/Height 267/);
+    assert.match(pdf, /\/XObject << \/Letterhead 5 0 R/);
+    assert.doesNotMatch(page, /\(Professional Cooling Solutions\) Tj|DEMAC-(INV|EST)-/);
+    // The one textual DEMAC on an unpaid invoice is the bank account name.
+    assert.equal(page.match(/\(DEMAC\) Tj/g)?.length ?? 0, type === 'invoice' ? 1 : 0);
+    assert.equal(page.includes('Please include INV-2027 as your payment reference.'), type === 'invoice');
+  }
+});
+
 // Read the generator's escaped literal text across wrapped lines, independent of PDF coordinates.
 function visibleText(pdf) {
   const bytes = [...pdf.matchAll(/\(((?:\\[0-7]{3}|[^()\\])*)\) Tj/g)]
@@ -84,9 +114,9 @@ test('multi-page invoices retain every item once and show one set of payment ins
     quantity: '1', unitCents: 1500, discountCents: 0, totalCents: 1500,
   }));
   const pdf = render({ ...invoice, lines, totalCents: 90000, balanceCents: 80000 });
-  const pages = [...pdf.matchAll(/\nstream\n([\s\S]+?)\nendstream/g)];
+  const pages = contentPages(pdf);
   assert.ok(pages.length > 1);
-  pages.forEach(([, page], index) => {
+  pages.forEach((page, index) => {
     assert.ok(page.includes(invoice.number));
     assert.ok(page.includes('Page ' + (index + 1) + ' of ' + pages.length));
   });
@@ -101,9 +131,9 @@ test('draft estimates remain unmistakably unissued during page breaks and never 
   const lines = [{ ...invoice.lines[0], description }, ...invoice.lines.slice(1)];
   const pdf = render({ ...invoice, type: 'estimate', draft: true, lines,
     terms: 'Conditions\n'.repeat(90) + 'FINAL-TERM', notes: [...Array(95).fill('Received'), 'FINAL-PAYMENT'] });
-  const pages = [...pdf.matchAll(/stream\n(BT |[\d.]+ )([\s\S]+?)\nendstream/g)];
+  const pages = contentPages(pdf);
   assert.ok(pages.length >= 4);
-  pages.forEach(([page], index) => {
+  pages.forEach((page, index) => {
     assert.ok(page.includes('DRAFT  /  ESTIMATE'));
     assert.ok(page.includes('Not issued'));
     assert.ok(page.includes('Page ' + (index + 1) + ' of ' + pages.length));

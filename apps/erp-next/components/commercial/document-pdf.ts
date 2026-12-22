@@ -1,3 +1,5 @@
+import logo from './demac-letterhead.json' with { type: 'json' };
+
 // Customer-facing projection only. The caller supplies a reconciled document or an explicit draft.
 export const canDownloadPdf = true;
 export type CustomerCopy = {
@@ -21,8 +23,8 @@ export type CustomerCopy = {
 // Customer-facing details supplied on DEMAC's reference invoice. These are not
 // an account selector, a payment instruction for the ledger, or a catalog rule.
 export const invoiceBrand = {
-  name: 'DEMAC',
-  subtitle: 'Professional Cooling Solutions',
+  logoSrc: 'data:image/png;base64,' + logo.png,
+  logoAlt: 'D.E.M.A.C Professional Cooling Solutions',
   legal: 'DEMAC Professional Cooling Solutions V.B.A.',
   address: 'Morgenster 88, Aruba',
   email: 'sales@demac-aruba.com',
@@ -240,11 +242,14 @@ export function buildDocumentPdf(copy: CustomerCopy): Uint8Array<ArrayBuffer> {
     const left = right ? x - length * scale : x;
     page.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${(100 * scale).toFixed(2)} Tz ${color} rg 1 0 0 1 ${left.toFixed(2)} ${792 - top} Tm (${literal(str)}) Tj ET`);
   };
+  function letterhead(x: number, top: number, w: number) {
+    const h = w * logo.height / logo.width;
+    page.push(`q ${w} 0 0 ${h.toFixed(3)} ${x} ${(792 - top - h).toFixed(3)} cm /Letterhead Do Q`);
+  }
   function newPage() {
     page = []; pages.push(page);
     if (pages.length === 1) {
-      text(brand.name, 36, 56, 30, true);
-      text(brand.subtitle, 37, 72, 10.5, false, blue);
+      letterhead(36, 30, 166);
       const contact = [brand.address, brand.phone, brand.email].filter(Boolean);
       contact.forEach((line, i) => text(line, 576, 71 - 14 * (contact.length - 1 - i), 9.5, false, muted, true));
       box(36, 89, 540, 1.4, blue);
@@ -265,8 +270,8 @@ export function buildDocumentPdf(copy: CustomerCopy): Uint8Array<ArrayBuffer> {
       }
       y += 6;
     } else {
-      text(brand.name, 36, 49, 18, true);
-      text(heading, 36, 64, 9, true, blue);
+      letterhead(36, 33, 112);
+      text(heading, 168, 52, 10, true, blue);
       text(number, 576, 49, 10, true, navy, true, 240);
       text(copy.customerName, 576, 64, 9, false, muted, true, 240);
       box(36, 78, 540, 1, blue);
@@ -402,15 +407,44 @@ export function buildDocumentPdf(copy: CustomerCopy): Uint8Array<ArrayBuffer> {
   return encodePdf(pages);
 }
 
+// The supplied wordmark is a lossless RGB PNG on the white page, retaining
+// every visible pixel. Reuse the PNG scanlines as one image in the entire PDF.
+// ASCIIHex keeps the PDF's byte offsets independent of UTF-8 encoding.
+function letterheadImage() {
+  const png = atob(logo.png);
+  const bytes = Uint8Array.from(png, char => char.charCodeAt(0));
+  const view = new DataView(bytes.buffer);
+  let hex = '';
+  for (let i = 8; i + 12 <= png.length;) {
+    const length = view.getUint32(i);
+    if (png.slice(i + 4, i + 8) === 'IDAT') {
+      hex += Array.from(bytes.subarray(i + 8, i + 8 + length), byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+    i += length + 12;
+  }
+  if (!hex || bytes[24] !== 8 || bytes[25] !== 2 || bytes[28] !== 0 ||
+      view.getUint32(16) !== logo.width || view.getUint32(20) !== logo.height) {
+    throw Error('Use a non-interlaced RGB PNG for the letterhead.');
+  }
+  return `<< /Type /XObject /Subtype /Image /Width ${logo.width} /Height ${logo.height}
+    /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode]
+    /DecodeParms [null << /Predictor 15 /Columns ${logo.width} /Colors 3 /BitsPerComponent 8 >>]
+    /Length ${hex.length + 1} >>
+stream
+${hex}>
+endstream`;
+}
+
 function encodePdf(pages: string[][]): Uint8Array<ArrayBuffer> {
   const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>', '',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+    letterheadImage()];
   const kids: string[] = [];
   for (const page of pages) {
     const id = objects.length, stream = page.join('\n');
     kids.push(id + ' 0 R');
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${id + 1} 0 R >>`,
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Letterhead 5 0 R >> /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${id + 1} 0 R >>`,
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
   }
   objects[2] = `<< /Type /Pages /Count ${pages.length} /Kids [${kids.join(' ')}] >>`;

@@ -71,7 +71,8 @@ const db = new TransactionalFirestore({
   },
   ['businessSettings/' + RESERVATION_POLICY_ID]: { active: true, mode: 'manual_release' },
 });
-const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: day }) });
+let documentStarts;
+const api = createCommercialWorkspace({ db, getConfig: () => ({ enabled: true, startDate: day, documentStarts }) });
 const inventory = createInventoryApi({ db, verifyIdToken: async () => ({ uid: 'demo-office' }) });
 const entry = `
   import './app/globals.css';
@@ -295,6 +296,7 @@ async function run() {
       const pdf = bytes.toString('latin1');
       assert.match(pdf, /^%PDF-/);
       assert.match(pdf, /%%EOF\s*$/);
+      assert.ok(pdf.includes('/Subtype /Image /Width 1006 /Height 267') && pdf.includes('/Letterhead Do'));
       assert.ok(pdf.includes(type.toUpperCase()));
       assert.ok(pdf.includes('Cliente de prueba') && pdf.includes(total));
       assert.doesNotMatch(pdf, /COSTE-PRIVADO|labor-split|residential-split|demo-office|Income account/i);
@@ -1320,8 +1322,67 @@ async function run() {
     assert.equal(uploads.length, 3);
     assert.deepEqual(uploads[2].bytes, directEstimate);
     assert.equal(documentCount(), beforeSave + 3);
+
+    // Activate both short series after issuing the legacy documents above.
+    documentStarts = { INV: '693594', EST: '431207' };
+    const beforeShort = documentCount();
+    const lookupNumber = async (type, id) => {
+      const field = page.getByLabel(type + ' number', { exact: true });
+      await field.fill(' ' + id.toLowerCase() + ' ');
+      await button('Find by Number').click();
+      await page.getByRole('heading', { name: id, exact: true }).waitFor();
+      assert.equal(await field.inputValue(), id);
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const [type, legacy, number] of [['Invoice', invoiceNo, 'INV-2027'], ['Estimate', firstEstimate.number, 'EST-431207']]) {
+      const url = origin + '/' + type.toLowerCase() + 's/';
+      assert.match(legacy, /^DEMAC-/);
+      await page.goto(url);
+      await lookupNumber(type, legacy);
+      await button('New ' + type).click();
+      await chooseClient();
+      await chooseItem(1, 'maintenance');
+      await button('Save').click();
+      await page.getByRole('heading', { name: number, exact: true }).waitFor();
+      await downloadPdf(type, 'Afl 125.00', number);
+      const [paper] = await Promise.all([page.waitForEvent('popup'), printDocument()]);
+      const mark = paper.locator('header img');
+      assert.deepEqual(await mark.evaluate(async img => {
+        await img.decode();
+        return [img.naturalWidth, img.naturalHeight, img.src.startsWith('data:image/png;base64,')];
+      }), [1006, 267, true]);
+      const paperText = await paper.locator('body').innerText();
+      assert.ok(paperText.includes(number));
+      assert.equal(paperText.includes('Please include ' + number + ' as your payment reference.'), type === 'Invoice');
+      await paper.close();
+      await page.goto(url);
+      await lookupNumber(type, number);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    await button('Convert to Invoice').click();
+    await page.getByLabel('Customer approval reference').fill('SHORT-QA');
+    await button('Confirm Approval').click();
+    await button('Issue Invoice').click();
+    await page.waitForURL('**/invoices/?id=INV-2028');
+    await page.getByRole('link', { name: 'View Original Estimate' }).click();
+    await page.waitForURL('**/estimates/?id=EST-431207');
+    await page.getByRole('link', { name: 'View Linked Invoice' }).click();
+    await page.waitForURL('**/invoices/?id=INV-2028');
+    await page.goto(origin + '/payments/');
+    await lookupNumber('Invoice', 'INV-2027');
+    await button('Record Payment').click();
+    await page.getByLabel('Amount in Afl').fill('25');
+    await page.getByLabel('Payment method', { exact: true }).selectOption('transfer');
+    await page.getByLabel('Reference', { exact: true }).fill('INV-2027');
+    await button('Confirm Payment').click();
+    await page.getByText('Balance Afl 100.00', { exact: true }).waitFor();
+    assert.equal(db.read('commercialWorkspaces/DEMAC/documents/INV-2027').balanceCents, 10000);
+    await button('Estimates').click();
+    await lookupNumber('Estimate', 'EST-431207');
+    assert.equal(documentCount(), beforeShort + 3);
     assert.deepEqual(errors, []);
     console.log(
+      'PASS: Legacy and short number lookup, short PDF names, conversion links and transfer by invoice number.',
       'PASS: Save + Edit, retry-safe issuance and revisions, numbered print and PDF, WhatsApp confirmation, queued/sent/failed/unconfirmed, duplicate and role guards, guided conversion.',
       'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, Afl and percentage discounts and permissions, capacity and matrix pricing, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',
     );

@@ -179,7 +179,7 @@ const customerStyles = `
     overflow-wrap: anywhere; print-color-adjust: exact; -webkit-print-color-adjust: exact }
   header, .details, .summary, .bank { display: flex; justify-content: space-between; gap: 20pt; break-inside: avoid }
   header { border-bottom: 1.4pt solid #155fc2; padding-bottom: 14pt; align-items: center; color: #155fc2 }
-  header strong { display: block; font: bold 30pt/1.08 Arial, sans-serif; color: #151e28; letter-spacing: 1pt }
+  header img { display: block; width: 166pt; height: auto; max-width: 48% }
   address { font: 9pt/1.5 Arial, sans-serif; color: #334e68; text-align: right }
   h1 { font-size: 21pt; margin: 0 0 12pt; line-height: 1.1; color: #155fc2; break-after: avoid }
   h2, .bank span { font-size: 8pt; text-transform: uppercase; letter-spacing: .5pt; margin: 0 0 4pt;
@@ -253,9 +253,14 @@ export function printCustomerCopy(source: CustomerCopy) {
       watermark.style.cssText = 'position:fixed;top:45%;left:24%;transform:rotate(-28deg);font:bold 86pt Arial;color:rgba(15,55,90,.09);pointer-events:none';
     }
     const header = add('header', '');
-    const brand = add('div', '', header);
-    add('strong', invoiceBrand.name, brand);
-    add('div', invoiceBrand.subtitle, brand);
+    const brand = doc.createElement('img');
+    brand.alt = invoiceBrand.logoAlt;
+    if (invoiceBrand.logoSrc) {
+      brand.src = invoiceBrand.logoSrc;
+      header.append(brand);
+    } else {
+      add('strong', invoiceBrand.logoAlt, header);
+    }
     const contact = add('address', '', header);
     for (const value of [invoiceBrand.address, invoiceBrand.phone, invoiceBrand.email])
       if (value) add('div', value, contact);
@@ -314,7 +319,7 @@ export function printCustomerCopy(source: CustomerCopy) {
     if (history.length) section('Payments & adjustments', history);
     const terms = remainingTerms(source);
     if (terms) section('Terms', [terms]);
-    if (invoice && !source.draft) {
+    if (invoice && !source.draft && invoiceBrand.account) {
       const payment = add('div', '');
       payment.className = 'payment';
       const bank = add('div', '', payment);
@@ -328,8 +333,17 @@ export function printCustomerCopy(source: CustomerCopy) {
     add('strong', invoiceBrand.legal, footer);
     add('div', invoiceBrand.registration + '  |  ' + invoiceBrand.tax, footer);
     add('div', invoiceBrand.thanks, footer);
-    popup.focus();
-    popup.print();
+    const print = () => {
+      if (popup.closed) return;
+      popup.focus();
+      popup.print();
+    };
+    // A cold print popup may be ready before its embedded PNG is decoded.
+    if (!invoiceBrand.logoSrc || (brand.complete && brand.naturalWidth)) print();
+    else {
+      brand.addEventListener('load', print, { once: true });
+      brand.addEventListener('error', () => add('p', 'Could not load the logo. Reopen Print or Download.'), { once: true });
+    }
   } catch (e) {
     popup.close();
     throw e;

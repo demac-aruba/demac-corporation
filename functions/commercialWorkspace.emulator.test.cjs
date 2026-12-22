@@ -30,14 +30,14 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
       {catalogItemId:'product',quantity:1},{catalogItemId:'install',quantity:1}]};
     const {quote}=await call('quote_document',input);
     const {document:est}=await write('create_estimate',{...input,quoteToken:quote.quoteToken});
-    assert.equal(est.number,'DEMAC-EST-2026-485446');
+    assert.equal(est.number,'EST-485446');
     const {document:approved}=await write('approve_estimate',{estimateId:est.id,expectedVersion:est.version,approvalReference:'FIRMA-PRUEBA'});
     const convert={date:day,estimateId:est.id,expectedVersion:approved.version};
     const id=randomUUID();
     const converted=await Promise.all([call('convert_estimate',convert,id),call('convert_estimate',convert,id)]);
     assert.equal(converted[0].document.id,converted[1].document.id);
     const invoice=converted[0].document;
-    assert.equal(invoice.number,'DEMAC-INV-2026-693594');
+    assert.equal(invoice.number,'INV-2027');
     assert.equal(invoice.totalCents,125000);
     const receipt={invoiceId:invoice.id,expectedVersion:invoice.version,method:'transfer',reference:'TEST-BANK',amount:'500',receivedDate:day};
     const payId=randomUUID();
@@ -80,6 +80,9 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     assert.deepEqual(totals,{invoice:125000,receipt:50000,expense:4000,inventory_purchase:60000});
     assert.equal(rows.find(r=>r.kind==='receipt').number,invoice.number);
     assert.deepEqual(rows.filter(r=>r.kind==='invoice').map(r=>r.accountCode),['4211','4160']);
+    const sale = { ...input, quoteToken:quote.quoteToken };
+    const issued = await Promise.all([write('create_invoice',sale),write('create_invoice',sale)]);
+    assert.deepEqual(issued.map(r=>r.document.number).sort(),['INV-2028','INV-2029']);
   } finally { await db.terminate(); }
 });
 

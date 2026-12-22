@@ -202,17 +202,34 @@ async function nextNumber(read, prefix, date, series) {
   if (previous && (!Number.isSafeInteger(previous.last) || previous.last < 1 || previous.last >= 999999)) {
     fail('invalid_counter', 'La serie necesita revisión antes de emitir.', 409);
   }
-  if ((!series && previous?.continuous) || (series && previous?.last > series.last))
+  if ((!series && previous?.continuous) || (series && previous?.last > series.last) ||
+      (previous?.shortLast !== undefined && (series?.shortLast === undefined || previous.continuous !== true ||
+        !Number.isSafeInteger(previous.shortLast) || previous.shortLast < series.shortStart ||
+        previous.shortLast !== series.shortLast - (series.last - previous.last))))
     fail('invalid_counter', 'The annual counter does not match the document series.', 409);
   if (series?.year) {
     const prior = series.year === year ? previous : await read(ROOT + '/counters/' + prefix + '-' + series.year);
-    if (prior?.continuous !== true || prior.last !== series.last)
+    if (prior?.continuous !== true || prior.last !== series.last || prior.shortLast !== series.shortLast)
       fail('invalid_counter', 'The active document series needs review.', 409);
+    if (series.shortLast !== undefined) {
+      const id = prefix + '-' + series.shortLast;
+      const issued = await read(documentPath(id));
+      if (issued?.id !== id || issued.number !== id || issued.type !== (prefix === 'INV' ? 'invoice' : 'estimate') ||
+          typeof issued.date !== 'string' || issued.date.slice(0, 4) !== series.year)
+        fail('invalid_counter', 'The last issued document does not match the short series.', 409);
+    }
   }
   const next = (series?.last ?? previous?.last ?? 0) + 1;
+  if (series) {
+    // Only live invoices and estimates have a continuous series. Keep advancing
+    // its original guard in lockstep with the shorter customer-facing sequence.
+    const shortLast = series.shortLast !== undefined ? series.shortLast + 1 :
+      prefix === 'INV' ? series.shortStart : Math.max(series.shortStart, next);
+    return { number: prefix + '-' + shortLast,
+      counter: { path: counterPath, value: { last: next, continuous: true, shortLast } } };
+  }
   const number = ['DEMAC', prefix, year, String(next).padStart(6, '0')].join('-');
-  const value = series ? { last: next, continuous: true } : { last: next };
-  return { number, counter: { path: counterPath, value } };
+  return { number, counter: { path: counterPath, value: { last: next } } };
 }
 
 async function issue({ read, readSeries, type, fields, actorId, now, sourceEstimate }) {
@@ -231,7 +248,8 @@ async function issue({ read, readSeries, type, fields, actorId, now, sourceEstim
   const writes = [counter, { path, value: document }];
   if (series) writes.push({
     path: ROOT + '/counters/' + prefix,
-    value: { ...series, year: fields.date.slice(0, 4), last: counter.value.last },
+    value: { start: series.start, startDate: series.startDate, shortYear: fields.date.slice(0, 4),
+      last: counter.value.last, shortLast: counter.value.shortLast },
   });
   if (type === 'invoice') writes.push(await captureOnIssue({ invoice: document, read, actorId, now, sourceEstimate }));
   return { writes, result: { document } };

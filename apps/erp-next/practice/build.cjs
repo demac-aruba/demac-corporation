@@ -39,7 +39,19 @@ async function compile() {
           };
           if (name === 'components/commercial/document-pdf.ts') return {
             loader: 'js',
-            contents: 'export const canDownloadPdf = false; export function buildDocumentPdf(){ throw Error("Use Print for a marked copy."); }',
+            // The isolated print fixture must never include actual bank details.
+            contents: `
+              export const canDownloadPdf = false;
+              export function buildDocumentPdf(){ throw Error("Use Print for a marked copy."); }
+              export const invoiceBrand = { logoAlt: 'DEMAC · PRUEBA', legal: 'SIN VALOR COMERCIAL' };
+              export const customerText = text => text;
+              export const customerDates = copy => [
+                {label:'Issue date', value:copy.date},
+                {label:copy.type === 'invoice' ? 'Due date' : 'Valid until', value:copy.dueDate}
+              ].filter(field => field.value);
+              export const customerPayments = copy => ({history:copy.notes});
+              export const remainingTerms = copy => copy.terms;
+            `,
           };
           const raw = fs.readFileSync(args.path,'utf8');
           const source = raw

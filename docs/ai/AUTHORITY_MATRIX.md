@@ -157,6 +157,8 @@ approved architecture decision and human approval for the new source-of-truth bo
 
 ## Accounting boundary
 
+**Short references proposed 2026-12-22.** The same gated writer assigns the full invoice or estimate number during issuance. Registers, Payments, print, PDF and WhatsApp consume the persisted identifier, including historical numbers. A preview never reserves a number. The business date remains authoritative for reporting. See the [transition and recovery plan](adrs/demac-native-commerce-20261207.md#short-commercial-references--22-december-2026).
+
 **Live opening approved 2026-12-18.** The existing commercial writer owns new DEMAC Invoices and Estimates with continuous suffixes and transaction-private invoice holds. Booking keeps appointment receipts, Inventory keeps physical balances and movements, and external history remains with the accountant. The separate exercise store has no live authority. See [opening decision](adrs/demac-native-commerce-20261207.md#approved-live-opening--18-december-2026).
 
 **Decision of 2026-12-07.** DEMAC chose native estimates, invoices, inventory control and expenses with an accountant export. The prior rules below apply to historical QuickBooks records and until the native cutover. After activation DEMAC exclusively numbers new documents in its own series. The accountant controls entries in the external books. See [native commercial documents and accountant handoff](adrs/demac-native-commerce-20261207.md).
