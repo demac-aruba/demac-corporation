@@ -1,6 +1,7 @@
+import { beginLogin, browserRevision, currentLogin, endLogin } from './login-revision';
 import { firebaseTransportUrl } from './isolated-preview';
 import { firebaseClientConfig, isFirebaseClientConfigured } from './client-config';
-import { fetchFirebaseResponse, firebaseResponseError, isTransientFirebaseError, readFirebaseJson } from './request-error';
+import { fetchFirebaseResponse, firebaseResponseError, isFirebaseAccessDenied, isTransientFirebaseError, readFirebaseJson } from './request-error';
 
 const SESSION_KEY = 'demac.erp-next.firebase.session.v1';
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
@@ -22,6 +23,7 @@ export type FirebaseWebSession = {
   refreshToken: string;
   expiresAt: number;
   displayName?: string;
+  browserRevision?: string;
 };
 
 type IdentityToolkitSignInResponse = {
@@ -76,7 +78,7 @@ export function loadFirebaseWebSession(): FirebaseWebSession | null {
   if (!raw) return null;
   try {
     const value: unknown = JSON.parse(raw);
-    if (isSession(value)) return value;
+    if (isSession(value) && currentLogin(value.browserRevision)) return value;
   } catch { /* Invalid stored data is not an authenticated session. */ }
   clearFirebaseWebSession();
   return null;
@@ -95,15 +97,18 @@ export async function signInWithFirebaseEmail(email: string, password: string) {
   // Explicit sign-in replaces the old session; late responses cannot restore it.
   clearFirebaseWebSession();
   const started = generation;
+  const previousRevision = browserRevision();
   const payload = await postJson<IdentityToolkitSignInResponse>(
     `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${firebaseClientConfig.apiKey}`,
     { email, password, returnSecureToken: true },
   );
-  if (generation !== started) throw new FirebaseSessionSupersededError();
+  if (generation !== started || browserRevision() !== previousRevision) throw new FirebaseSessionSupersededError();
   const session: FirebaseWebSession = {
     uid: payload.localId, email: payload.email, idToken: payload.idToken,
     refreshToken: payload.refreshToken, expiresAt: expiration(payload.expiresIn), displayName: payload.displayName,
   };
+  if (!isSession(session)) throw new Error('Invalid authentication response.');
+  session.browserRevision = beginLogin();
   persistFirebaseWebSession(session);
   return session;
 }
@@ -134,6 +139,7 @@ export function refreshFirebaseWebSession(session: FirebaseWebSession): Promise<
       // A timeout/5xx is not revocation. Keep the refresh credential for a later
       // explicit retry, but never return an expired token as a successful refresh.
       if (!isTransientFirebaseError(error)) {
+        if (isFirebaseAccessDenied(error)) endLogin(session.browserRevision, false);
         try { clearFirebaseWebSession(); }
         finally { for (const listener of invalidationListeners) { try { listener(); } catch { /* A UI subscriber cannot restore a rejected session. */ } } }
       }

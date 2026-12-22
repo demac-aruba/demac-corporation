@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { loginForRoute } from '@/lib/quickbooks-entry';
 import { defaultAuthenticatedRoute, isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { useAuth } from './auth-provider';
 
@@ -15,8 +16,7 @@ export function AuthGate({ children }: Readonly<{ children: React.ReactNode }>) 
   useEffect(() => {
     if (status === 'loading') return;
     if (!authenticated) {
-      const next = pathname && pathname !== '/' ? `?next=${encodeURIComponent(pathname)}` : '';
-      router.replace(`/login${next}`);
+      router.replace(loginForRoute(pathname, window.location.search));
       return;
     }
     if (!routeAllowed) router.replace(defaultAuthenticatedRoute(principal.role));

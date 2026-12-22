@@ -28,7 +28,7 @@ async function resetPreview() {
   await batch.commit();
 }
 const bootstrap = `<script>
-sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify({uid:'demo-office',email:'operator@example.invalid',idToken:'demo-office',refreshToken:'demo-only',expiresAt:Date.now()+86400000,displayName:'Operador de prueba'}));
+if (!sessionStorage.getItem('demac.erp-next.firebase.session.v1')) sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify({uid:'demo-office',email:'operator@example.invalid',idToken:'demo-office',refreshToken:'demo-only',expiresAt:Date.now()+86400000,displayName:'Operador de prueba'}));
 localStorage.setItem('demac-theme','light');
 const originalFetch=window.fetch.bind(window);
 window.fetch=function(input,init){const u=new URL(typeof input==='string'?input:input.url,location.href);if(u.hostname==='firestore.googleapis.com')return originalFetch('/_demo/firestore'+u.pathname+u.search,init);if(u.hostname==='us-central1-demo-demac-overtime.cloudfunctions.net'&&u.pathname==='/officeBookingAuthority')return originalFetch('/_demo/booking',init);if(u.origin!==location.origin)return Promise.reject(new Error('Isolated preview blocks external requests'));return originalFetch(input,init);};

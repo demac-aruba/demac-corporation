@@ -1,17 +1,61 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { erpLinkHash, qboLinkHash, validCatalogLink } from '../lib/quickbooks-links';
-import { quickBooksLoginDestination } from '../lib/quickbooks-entry';
+import { loginForRoute, quickBooksLoginDestination } from '../lib/quickbooks-entry';
+import { commercialWorkspaceEnabled, navigationGroups } from '../lib/navigation';
+import { sidebarGroups } from '../lib/sidebar-navigation';
 import { defaultAuthenticatedRoute } from '../lib/role-routing';
 import type { QuickBooksConnectionStatus } from '../lib/firebase/quickbooks-connection';
 import { scanCatalogs, comparisonRows, type CatalogCollection } from '../lib/quickbooks-catalog-scan';
 import { suggestCatalogMatches, validateCatalogResult, type CatalogResult } from '../lib/quickbooks-catalog';
 async function run() {
+  const roles = new Set(navigationGroups.flatMap(group => group.items.flatMap(item => item.roles)));
+  const login = (href: string) => '?next=' + encodeURIComponent(href);
+  for (const role of roles) {
+    const visible = new Set<string>();
+    for (const { items } of sidebarGroups(role)) {
+      for (const item of items) {
+        visible.add(item.href);
+        if (item.create) visible.add(item.href + '/?create=' + item.create.toLowerCase());
+      }
+    }
+    for (const href of visible) {
+      const { pathname, search } = new URL(href, 'https://erp.example');
+      const expected = pathname.replace(/\/$/, '') + '/' + search;
+      for (const path of [pathname.replace(/\/$/, ''), pathname.replace(/\/$/, '') + '/']) {
+        const signIn = loginForRoute(path, search);
+        assert.equal(signIn, '/login' + login(expected));
+        assert.equal(quickBooksLoginDestination(signIn.slice('/login'.length), role), expected, role + ' ' + href);
+      }
+    }
+    for (const { items } of navigationGroups) {
+      for (const item of items) {
+        if (!item.roles.includes(role)) assert.equal(quickBooksLoginDestination(login(item.href), role), defaultAuthenticatedRoute(role));
+      }
+    }
+    for (const href of ['/invoices/?create=invoice', '/estimates/?create=estimate', '/catalog/?create=product', '/catalog/?create=service']) {
+      if (!visible.has(href)) assert.equal(quickBooksLoginDestination(login(href), role), defaultAuthenticatedRoute(role));
+    }
+  }
+  assert.equal(quickBooksLoginDestination('?next=%2Finvoices%2F', 'super_admin'), '/invoices/');
+  assert.equal(quickBooksLoginDestination(login('/scheduling/dispatch'), 'operations'), '/scheduling/dispatch/');
+  assert.equal(quickBooksLoginDestination(login('/expenses/accountant-report'), 'finance'), commercialWorkspaceEnabled ? '/expenses/accountant-report/' : '/dashboard');
+  assert.equal(quickBooksLoginDestination(login('/expenses/accountant-report'), 'office_operator'), '/dashboard');
+  assert.equal(quickBooksLoginDestination(login('/expenses/new-internal-stock-item'), 'operations'), '/dashboard');
+  assert.equal(loginForRoute('/employees/', '?record=private'), '/login' + login('/employees/'));
+  assert.equal(loginForRoute('/catalog/', '?create=product&extra=private'), '/login' + login('/catalog/'));
+  assert.equal(loginForRoute('/crm/unlisted', ''), '/login');
+  assert.equal(quickBooksLoginDestination('?next=/invoices/&next=/crm/', 'super_admin'), '/dashboard');
+  console.log('Login destinations: PASS (' + roles.size + ' roles, commercial=' + commercialWorkspaceEnabled + ', all sidebar links and shortcuts).');
   for (const next of ['/pruebas/', '/quickbooks/connect/', '/quickbooks/disconnect/', '/quickbooks/compare/', '/integrations/']) {
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'super_admin'), next);
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'technician'), defaultAuthenticatedRoute('technician'));
   }
-  for (const next of ['/pruebas/../other', '/pruebas/?url=other', 'https://evil.example', '//evil.example', '/quickbooks/connect/?url=evil', '/quickbooks/connect/../evil', '/other']) {
+  for (const next of [
+    '/pruebas/../other', '/pruebas/?url=other', 'https://evil.example', '//evil.example', '/quickbooks/connect/?url=evil', '/quickbooks/connect/../evil', '/other',
+    '/login/', '/invoices/../settings/', '/invoices/%2e%2e/settings', '/crm/unlisted', '/invoices//', '/invoices/#fragment',
+    '/\\\\evil.example', 'javascript:alert(1)', '/invoices/\n', '/invoices/?create=estimate', '/catalog/?create=product&create=service',
+  ]) {
     assert.equal(quickBooksLoginDestination(`?next=${encodeURIComponent(next)}`, 'super_admin'), defaultAuthenticatedRoute('super_admin'));
   }
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = 'demo-qbo-synthetic';

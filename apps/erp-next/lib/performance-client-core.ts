@@ -1,3 +1,4 @@
+import { currentLogin } from './firebase/login-revision';
 import type { Observation, PerformanceMeasurement, Policy, TelemetryBatch } from './performance-types';
 
 // Pure client state machine: injected dependencies; telemetry never owns authentication.
@@ -8,6 +9,7 @@ export function existingCredential(storage: Pick<Storage, 'getItem'>, expectedUi
     const raw = storage.getItem(SESSION_KEY);
     if (!raw) return null;
     const value = JSON.parse(raw);
+    if (!currentLogin(value.browserRevision)) return null;
     if (typeof value.uid !== 'string' || !value.uid || (expectedUid !== null && value.uid !== expectedUid)) return null;
     if (typeof value.idToken !== 'string' || !value.idToken || !Number.isFinite(value.expiresAt) || value.expiresAt <= now + 30_000) return null;
     return { uid: value.uid, idToken: value.idToken };

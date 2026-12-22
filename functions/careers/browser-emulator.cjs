@@ -48,7 +48,7 @@ async function context(browser,admin,viewport){
   if(admin){
     const response=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=test-api-key`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'qa-admin@example.test',password:testPassword,returnSecureToken:true})});
     const token=await response.json();assert(token.idToken,'Auth emulator must sign in the test administrator');
-    await ctx.addInitScript(session=>{ if (window !== window.top) return; sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(session)); },{uid:'qa-admin',email:'qa-admin@example.test',idToken:token.idToken,refreshToken:token.refreshToken,expiresAt:Date.now()+3600000});
+    await ctx.addInitScript(session=>{ if (window !== window.top || sessionStorage.getItem('demac.erp-next.firebase.session.v1')) return; sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(session)); },{uid:'qa-admin',email:'qa-admin@example.test',idToken:token.idToken,refreshToken:token.refreshToken,expiresAt:Date.now()+3600000});
   }
   return ctx;
 }
@@ -246,8 +246,23 @@ async function context(browser,admin,viewport){
       assert.equal(await office.getByRole('button',{name:'Open profile',exact:true}).count(),1);
       await shot(office,'05-applicants');await office.getByRole('button',{name:'Open profile',exact:true}).click();await office.getByRole('heading',{name:`QA Candidate ${name}`,exact:true}).waitFor();
       await office.getByLabel('Recruitment stage',{exact:true}).selectOption('Interview');await office.getByText('Selection stage updated. No automated message was sent.',{exact:true}).waitFor();await settled();
-      await office.getByLabel('Private note',{exact:true}).fill('QA reviewed after candidate browser closed.');await office.getByRole('button',{name:'Save note',exact:true}).click();await office.getByText('QA reviewed after candidate browser closed.',{exact:true}).waitFor();
-      await office.reload();await office.getByText('QA reviewed after candidate browser closed.',{exact:true}).waitFor();assert.equal(await office.getByLabel('Recruitment stage',{exact:true}).inputValue(),'Interview');await office.getByAltText('Candidate profile photo').waitFor();
+      // WebKit also matches a textarea's uncommitted value. Require both a
+      // successful save response and the server-backed note before reloading.
+      const savedNote = 'QA reviewed after candidate browser closed.';
+      await office.getByLabel('Private note',{exact:true}).fill(savedNote);
+      const noteResponse = office.waitForResponse(response => {
+        if (response.url() !== api + '/careersAdmin' || response.request().method() !== 'POST') return false;
+        const request = response.request().postDataJSON();
+        return request.action === 'applications.update' && request.payload?.note === savedNote;
+      });
+      await office.getByRole('button',{name:'Save note',exact:true}).click();
+      const noteResult = await noteResponse;
+      assert.equal(noteResult.status(),200);
+      assert.equal((await noteResult.json()).ok,true);
+      const persistedNote = office.getByText(savedNote,{exact:true}).and(office.locator('p'));
+      await office.getByText('Note saved.',{exact:true}).waitFor();
+      await persistedNote.waitFor();
+      await office.reload();await persistedNote.waitFor();assert.equal(await office.getByLabel('Recruitment stage',{exact:true}).inputValue(),'Interview');await office.getByAltText('Candidate profile photo').waitFor();
       await shot(office,'06-profile');await office.setViewportSize({width:390,height:844});await shot(office,'07-profile-mobile');
       const snapshot=await db.collection(COLLECTIONS.applications).where('profile.email','==',`candidate-${name}@example.test`).get();assert.equal(snapshot.size,1);assert.equal((await db.collection(COLLECTIONS.mail).doc(snapshot.docs[0].id).get()).data().status,'queued');
       for(const collection of ['appointments','customers','staffProfiles'])assert.equal((await db.collection(collection).get()).size,0);

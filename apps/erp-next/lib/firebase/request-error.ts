@@ -12,6 +12,14 @@ const invalidCredentials = new Set([
   'INVALID_PASSWORD', 'EMAIL_NOT_FOUND', 'PERMISSION_DENIED', 'UNAUTHENTICATED',
 ]);
 
+// Only an authoritative rejection may lock other tabs. A local quota or
+// decoding failure still locks the affected tab, without discarding peer work.
+export function isFirebaseAccessDenied(error: unknown) {
+  return error instanceof FirebaseRequestError && (
+    invalidCredentials.has(error.code) || error.status === 401 || error.status === 403
+  );
+}
+
 export function isTransientFirebaseError(error: unknown): boolean {
   if (!(error instanceof FirebaseRequestError) || invalidCredentials.has(error.code)) return false;
   return error.status === 0 || error.status === 408 || error.status === 429

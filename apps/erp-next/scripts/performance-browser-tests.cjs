@@ -57,7 +57,7 @@ async function main() {
     try {
       const context = await browser.newContext({ viewport: { width: 1600, height: 1050 }, serviceWorkers: 'block' });
       const session = { uid: auth.localId, email: 'qa@example.test', idToken: auth.idToken, refreshToken: 'never-use-this-refresh-token', expiresAt: Date.now() + 3600000 };
-      await context.addInitScript((value) => sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify(value)), session);
+      await context.addInitScript((value) => sessionStorage.getItem('demac.erp-next.firebase.session.v1') || sessionStorage.setItem('demac.erp-next.firebase.session.v1', JSON.stringify(value)), session);
       // All external HTTP is intercepted. Never forward a production request.
       await context.route('**/*', async (route) => {
         const request = route.request();

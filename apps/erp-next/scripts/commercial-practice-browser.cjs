@@ -28,7 +28,7 @@ async function run() {
   page.on('pageerror', error => {errors.push(error.message); console.error(error.message);});
   page.on('console', message => {if (message.type()==='error') console.error(message.text().slice(0,220));});
   await page.addInitScript(()=>{
-    if (window===window.top) sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify({
+    if (window===window.top && !sessionStorage.getItem('demac.erp-next.firebase.session.v1')) sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify({
       uid:'practice-admin',email:'practice@example.invalid',idToken:'synthetic-test',refreshToken:'synthetic',expiresAt:Date.now()+3600000,
     }));
   });

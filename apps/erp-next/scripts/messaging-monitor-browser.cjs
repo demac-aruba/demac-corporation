@@ -12,7 +12,7 @@ async function main(){
   snapshot.incidents=snapshot.incidents.map(x=>({...x,openedAtMs:at,open:true,acknowledgement:null}));
   let unavailable=false;let requests=0;let acknowledgements=0;const errors=[];
   const context=await browser.newContext({viewport:{width:1600,height:1160},serviceWorkers:'block'});
-  await context.addInitScript(value=>sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(value)),{uid:'synthetic-operator',email:'qa@example.test',idToken:'synthetic-token',refreshToken:'never-use',expiresAt:at+3600000});
+  await context.addInitScript(value=>sessionStorage.getItem('demac.erp-next.firebase.session.v1') || sessionStorage.setItem('demac.erp-next.firebase.session.v1',JSON.stringify(value)),{uid:'synthetic-operator',email:'qa@example.test',idToken:'synthetic-token',refreshToken:'never-use',expiresAt:at+3600000});
   await context.route('**/*',async route=>{const request=route.request();const url=new URL(request.url());if(url.hostname==='127.0.0.1')return route.continue();const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','content-type':'application/json'};if(request.method()==='OPTIONS')return route.fulfill({status:204,headers,body:''});
     if(url.hostname==='firestore.googleapis.com'&&/\/users\/[^/]+$/.test(url.pathname))return route.fulfill({status:200,headers,body:JSON.stringify({fields:{role:{stringValue:'office'},active:{booleanValue:true},name:{stringValue:'Operaciones · DEMO'}}})});
     if(url.hostname==='firestore.googleapis.com'){
