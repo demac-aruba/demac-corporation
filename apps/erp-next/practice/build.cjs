@@ -32,6 +32,15 @@ async function compile() {
         b.onLoad({filter:/\.[jt]sx?$/}, args=>{
           const name = path.relative(app,args.path).replaceAll('\\','/');
           if (!/^(components|lib)\//.test(name)) return;
+          // Exclude the outbound media transport entirely from the isolated build.
+          if (name === 'components/commercial/document-whatsapp.ts') return {
+            loader: 'js',
+            contents: 'export const canShareDocument = () => false; export function queueDocumentPdf(){ throw Error("WhatsApp is unavailable here."); } export const loadDocumentRecipient = queueDocumentPdf;',
+          };
+          if (name === 'components/commercial/document-pdf.ts') return {
+            loader: 'js',
+            contents: 'export const canDownloadPdf = false; export function buildDocumentPdf(){ throw Error("Use Print for a marked copy."); }',
+          };
           const raw = fs.readFileSync(args.path,'utf8');
           const source = raw
             .replaceAll(van, localVan)

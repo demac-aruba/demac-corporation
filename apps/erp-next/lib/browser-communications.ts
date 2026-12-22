@@ -122,9 +122,10 @@ export function validateWhatsAppAttachment(file: Pick<File, 'name' | 'size' | 't
   }
 }
 
-async function uploadWhatsAppAttachment(file: File, kindOverride?: WhatsAppMediaKind) {
+async function uploadWhatsAppAttachment(file: File, kindOverride?: WhatsAppMediaKind, expectedUid?: string) {
   validateWhatsAppAttachment(file);
   const session = await requireFirebaseWebSession();
+  if (expectedUid && expectedUid !== session.uid) throw new Error('The sign-in session changed.');
   const contentType = String(file.type || '').split(';')[0].trim() || 'application/octet-stream';
   const response = await fetch(`${WACLI_MEDIA_UPLOAD_ENDPOINT}?fileName=${encodeURIComponent(file.name)}`, {
     method: 'POST',
@@ -270,8 +271,11 @@ export async function saveInternalCommunicationNote(conversationId: string, text
   return saveFirestoreDocument('communicationInternalNotes', { id, conversationId, text: text.trim(), createdByUserId: principal.userId, createdByName: principal.displayName, createdAt: new Date().toISOString() });
 }
 
-export async function startWhatsAppSend(conversationId: string, startedAt: number) {
-  const readTime = await getFirestoreDocumentReadTime('communicationConversations', conversationId);
+export async function startWhatsAppSend(
+  id: string, startedAt: number, collection: 'communicationConversations' | 'clients' = 'communicationConversations',
+) {
+  // A first outbound document can precede the customer's first conversation.
+  const readTime = await getFirestoreDocumentReadTime(collection, id);
   // The server observed the request somewhere between click and response. Use the
   // earliest possible click on its clock, including tab and network delays.
   const elapsed = performance.now() - startedAt;
@@ -290,14 +294,20 @@ export async function queueWhatsAppText(conversation: LiveConversation, text: st
   return saveFirestoreDocument('whatsappOutboundQueue', { id, provider: 'wacli', status: 'queued', type: 'text', to, text: text.trim(), conversationId: conversation.id, createdByUserId: principal.userId, createdByName: principal.displayName, sourceOccurredAtMs, createdAt: new Date(sourceOccurredAtMs).toISOString() });
 }
 
-export async function queueWhatsAppMedia(conversation: LiveConversation, file: File, text: string, principal: AuthPrincipal, provider: WhatsAppProvider, sourceOccurredAtMs: number, kindOverride?: WhatsAppMediaKind) {
+export async function queueWhatsAppMedia(
+  conversation: Pick<LiveConversation, 'id' | 'phone' | 'chatJid'>, file: File, text: string,
+  principal: AuthPrincipal, provider: WhatsAppProvider, sourceOccurredAtMs: number, kindOverride?: WhatsAppMediaKind,
+  command?: { id: string; clientId: string; beforeQueue: () => Promise<void> },
+) {
   if (provider !== 'wacli') throw new Error('Free-form ERP media replies are currently enabled through the wacli provider.');
   const to = conversation.chatJid || conversation.phone;
   if (!to) throw new Error('This conversation has no WhatsApp phone number or JID.');
-  const media = await uploadWhatsAppAttachment(file, kindOverride);
-  const id = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  const media = await uploadWhatsAppAttachment(file, kindOverride, command && principal.userId);
+  if (command) await command.beforeQueue();
+  const id = command?.id ?? `wa-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   return saveFirestoreDocument('whatsappOutboundQueue', {
     id,
+    ...(command && { clientId: command.clientId }),
     provider: 'wacli',
     status: 'queued',
     type: media.kind,
@@ -309,7 +319,7 @@ export async function queueWhatsAppMedia(conversation: LiveConversation, file: F
     createdByName: principal.displayName,
     sourceOccurredAtMs,
     createdAt: new Date(sourceOccurredAtMs).toISOString(),
-  });
+  }, command && { expectedUid: principal.userId, createOnly: true });
 }
 
 export { loadCommunicationCustomerContext, type CommunicationCustomerContext } from './communication-customer-context';

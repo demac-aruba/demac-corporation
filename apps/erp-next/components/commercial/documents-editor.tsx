@@ -16,9 +16,11 @@ import { catalogRateCents, discountValue, priceLine, quotedDiscounts } from './d
 import { DraftPreview, Icon, Totals, numberText, type DisplayLine } from './document-presentation';
 import { DocumentProperty } from './document-property';
 import { DocumentSearch } from './document-search';
+import { DocumentActions, type NextAction } from './document-actions';
+import type { CustomerCopy } from './document-pdf';
 import s from './document-editor.module.css';
 
-export type SubmitCommand = (action: string, data: Record<string, unknown>) => Promise<void>;
+export type SubmitCommand = (action: string, data: Record<string, unknown>, next?: NextAction) => Promise<void>;
 const keyOf = (item: { id: string }) => item.id;
 const customerTitle = (c: LiveCrmClient) => billingName(c) || c.id;
 const customerDetails = (c: LiveCrmClient) =>
@@ -59,6 +61,8 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   const [saved, setSaved] = useState(false);
   const [preview, setPreview] = useState(false);
   const [quote, setQuote] = useState<QuotedSale | null>(null);
+  const [next, setNext] = useState<NextAction>();
+  const editorForm = useRef<HTMLFormElement>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const [focusRow, setFocusRow] = useState('');
@@ -109,6 +113,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
 
   function change(values: Partial<FormData>) {
     setQuote(null);
+    setNext(undefined);
     setError('');
     setSaved(false);
     setForm(old => ({ ...old, ...values }));
@@ -135,6 +140,32 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
     change({ rows: [...rows, row] });
   }
 
+  function draftCopy(): CustomerCopy {
+    if (!party || !customer || (propertyId && !property)) throw Error('Choose a customer and check the selected property.');
+    if (!date || !lines.length || total === null || !editorForm.current?.checkValidity())
+      throw Error('Complete the lines and review any pending prices before printing.');
+    return {
+      type, draft: true, date, dueDate, terms, customerName: party, propertyName: site, totalCents: total,
+      notes: source ? ['Received at appointment ' + money(source.receivedCents)] : [],
+      lines: lines.map((line, i) => {
+        if (!line.name || line.totalCents == null || line.unitCents == null || !line.quantity)
+          throw Error('Complete line ' + (i + 1) + ' before printing.');
+        const inventoryUnit = source?.lines[i].inventoryUnit ?? quote?.lines[i].inventoryUnit ?? selectedRows[i]?.inventoryUnit;
+        return {
+          name: line.name, description: line.description, quantity: line.quantity, unitCents: line.unitCents,
+          rate: saleRate({ unitCents: line.unitCents, inventoryUnit }),
+          totalCents: line.totalCents, discountCents: line.discountCents || 0,
+        };
+      }),
+    };
+  }
+  function continueWith(action: NextAction) {
+    if (blocked || guard.current || !editorForm.current?.reportValidity()) return;
+    setNext(action);
+    // Shortcuts may request a review but never issue a document on their own.
+    if (!source && !quote) editorForm.current.requestSubmit();
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (blocked || guard.current || event.target !== event.currentTarget) return;
@@ -148,7 +179,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
         if (!source) throw Error('Reload the confirmed appointment closeout.');
         await onSubmit('create_appointment_invoice', {
           appointmentId, expectedChargeVersion: source.chargeVersion, date, dueDate, terms,
-        });
+        }, next);
         return;
       }
       if (!customer) throw Error('Choose a customer from the search results.');
@@ -180,7 +211,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
           await onSubmit(initial ? 'update_estimate' : 'create_' + type, {
             ...data, quoteToken: quote.quoteToken,
             ...(initial ? { estimateId: initial.id, expectedVersion: initial.version } : {}),
-          });
+          }, next);
           return;
         }
         if (quote || attempt) throw Error('Prices changed. Review the updated discounts before issuing.');
@@ -188,6 +219,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       }
     } catch (e) {
       setQuote(null);
+      setNext(undefined);
       setError(e instanceof Error ? e.message : 'Could not complete the request.');
     } finally {
       guard.current = false;
@@ -215,7 +247,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
         </div>
       </div>
       {error && <p role="alert">{error}</p>}
-    </div> : <form className={s.form} onSubmit={submit} onKeyDown={event => {
+    </div> : <form ref={editorForm} className={s.form} onSubmit={submit} onKeyDown={event => {
       if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
     }}>
       {dirs.error && <div className={s.error} role="alert">{dirs.error}
@@ -351,7 +383,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
                 <textarea aria-label="Terms" className={s.input} rows={3} maxLength={1500} value={notes}
                   onChange={e => change({ notes: e.target.value })} /></details>}
               <button type="button" className={s.refresh} disabled={busy || loading.source}
-                onClick={() => { setQuote(null); setError(''); dirs.refresh(); }}>
+                onClick={() => { setQuote(null); setNext(undefined); setError(''); dirs.refresh(); }}>
                 <Icon name="refresh" />{appointmentId ? 'Refresh appointment' : 'Refresh directory'}</button>
               {incomplete && !quote && <small>Final rates and totals are confirmed at review.</small>}
             </div>
@@ -373,9 +405,22 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       {discountLocked && <p className={s.error} role="alert">You need Finance permissions to edit this discounted {type}.</p>}
       {error && <p className={s.error} role="alert">{error}</p>}
       <footer className={s.footer}>
+        {next && (quote || source) && <div role="status" className={s.next}>
+          <span>{initial ? 'Save this revision' : 'Issue this ' + type} {next === 'share'
+            ? 'to confirm the WhatsApp recipient and send the PDF.'
+            : 'to record customer approval before creating the invoice.'}</span>
+          <button className={s.refresh} type="button" disabled={busy} onClick={() => setNext(undefined)}>Clear action</button>
+        </div>}
         <button className={s.secondary} type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+        <div className={s.outputs}>
+          <DocumentActions draftCopy={draftCopy} disabled={!!blocked} canSell={authorized}
+            onShare={() => continueWith('share')} />
+          {!invoice && <button type="button" className={s.secondary} disabled={!!blocked} onClick={() => continueWith('convert')}>
+            <Icon name="convert" />Convert to Invoice
+          </button>}
+        </div>
         <div className={s.actions}>
-          {standalone && <button type="button" className={s.secondary} disabled={busy || !authorized} title="Keep in this browser tab" onClick={save}>Save draft</button>}
+          {standalone && <button type="button" className={s.secondary} disabled={busy || !authorized} title="Save in this browser tab" onClick={save}>Save</button>}
           <button type="submit" className={s.primary} disabled={!!blocked}
             onClick={event => { if (event.detail > 1) event.preventDefault(); }}
             onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}>
