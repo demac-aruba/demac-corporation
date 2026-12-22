@@ -7,6 +7,7 @@ export type PendingCommand = {
 const actions = new Set([
   'create_estimate',
   'update_estimate',
+  'update_invoice',
   'create_invoice',
   'approve_estimate',
   'convert_estimate',

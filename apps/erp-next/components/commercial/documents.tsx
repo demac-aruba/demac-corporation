@@ -117,7 +117,10 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         if (active() && n === readGeneration.current) {
           if (result.document.type !== type || result.document.id !== id)
             throw Error('Check the document number and type.');
-          if (followUp && result.document.version === followUp.version) setNextAction(followUp.action);
+          if (followUp) {
+            if (result.document.version === followUp.version) setNextAction(followUp.action);
+            else setError('The saved document changed. Check the latest version before continuing.');
+          }
           if (changeCollection) setLookup(result.document.number);
           setSelected(result);
           setEditor(false);
@@ -181,6 +184,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
   async function send(command: PendingCommand, next?: NextAction) {
     if (flight.current || storageError || !active())
       throw Error('This action is unavailable. Refresh the page.');
+    const savingDocument = ['create_invoice', 'create_estimate', 'create_appointment_invoice', 'update_invoice', 'update_estimate'].includes(command.action);
     flight.current = true;
     setWriting(true);
     setError('');
@@ -215,6 +219,14 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         throw e;
       }
       if (!active()) return;
+      if (savingDocument) {
+        const doc = result.document;
+        const expectedType = command.action.endsWith('_invoice') ? 'invoice' : 'estimate';
+        if (!doc?.id || doc.number !== doc.id || doc.type !== expectedType || doc.status !== 'issued' ||
+            !Number.isSafeInteger(doc.version) || (command.action.startsWith('update_') &&
+              (doc.id !== command.data[expectedType + 'Id'] || doc.version !== Number(command.data.expectedVersion) + 1)))
+          throw Error('Could not verify the saved document. Use Recover Result before continuing.');
+      }
       if (result.document && (command.action === 'create_invoice' || command.action === 'create_estimate')) {
         discardDraft(window.sessionStorage, uid, result.document.type);
       }
@@ -247,13 +259,17 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           ? result.receipt.number + (command.action === 'record_estimate_payment'
             ? ' · Deposit recorded in Cash.'
             : ' · Payment recorded.')
+          : savingDocument
+          ? doc.number + ' · ' + documentLabel[doc.type] + ' saved.'
           : doc.number + ' · Operation recorded.');
         setEditor(false);
         setEditingDoc(null);
         setAppointment('');
         deferredRegister.current = false;
+        // Do not keep the copy dialog disabled while refreshing the register.
+        if (savingDocument) void loadList();
         await readDocument(doc.id, next && { action: next, version: doc.version });
-        await loadList();
+        if (!savingDocument) await loadList();
       } else if (command.action === 'update_invoice_stock') {
         setNotice('Inventory movement recorded.');
         await readDocument(String(command.data.invoiceId));

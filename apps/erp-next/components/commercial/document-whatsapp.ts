@@ -7,12 +7,18 @@ import type { AuthPrincipal } from '../../lib/security';
 type SendDocument = {
   customerId: string; principal: AuthPrincipal; recipient: string; file: File;
   caption: string; startedAt: number; requestId: string;
+  recheckCopy: () => Promise<void>;
 };
 type Settings = { id: string; whatsappProvider?: string; transactionalProvider?: string; transactionalOutboundEnabled?: boolean };
 type Receipt = {
   id: string; createdByUserId: string; clientId?: string; provider: string; to: string;
   text: string; type: string; status: string; media?: { fileName?: string };
+  cancellationReason?: string; lateTransportAck?: { sent?: boolean }; lastAcknowledgedSent?: boolean;
+  messageId?: string;
 };
+
+export type SendStatus = 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled' | 'unknown';
+export type SendTracker = { initial: SendStatus; check: () => Promise<SendStatus> };
 
 export function canShareDocument(principal: AuthPrincipal): boolean {
   return process.env.NEXT_PUBLIC_ISOLATED_PREVIEW !== 'true' && principal.active &&
@@ -80,27 +86,34 @@ async function checkDestination(input: SendDocument, chatId: string) {
   }
 }
 
-function verifyReceipt(saved: Receipt, input: SendDocument) {
+function receiptStatus(saved: Receipt, input: SendDocument): SendStatus {
   assertOperator(input.principal);
-  if (saved.provider !== 'wacli' || saved.type !== 'document' || saved.createdByUserId !== input.principal.userId ||
-      saved.clientId !== input.customerId || saved.to !== input.recipient.slice(1) ||
-      saved.media?.fileName !== input.file.name || saved.text !== input.caption.trim() ||
-      !['queued', 'processing', 'sent'].includes(saved.status)) {
+  if (saved.id !== 'wa-commercial-' + input.requestId || saved.provider !== 'wacli' || saved.type !== 'document' ||
+      saved.createdByUserId !== input.principal.userId || saved.clientId !== input.customerId ||
+      saved.to !== input.recipient.slice(1) || saved.media?.fileName !== input.file.name || saved.text !== input.caption.trim()) {
     throw Error('Check the previous WhatsApp request in the Communication Center before sharing again.');
   }
+  // Only the gateway can acknowledge a send. A queued PDF is not evidence of delivery.
+  if (saved.status === 'sent') return saved.lastAcknowledgedSent && saved.messageId ? 'sent' : 'unknown';
+  if (saved.status === 'cancelled') {
+    if (saved.lateTransportAck?.sent === true) return 'sent';
+    return saved.cancellationReason === 'whatsapp-delivery-unconfirmed' ? 'unknown' : 'cancelled';
+  }
+  if (saved.status === 'queued' || saved.status === 'processing' || saved.status === 'failed') return saved.status;
+  return 'unknown';
 }
 
-async function alreadyQueued(id: string, input: SendDocument) {
+async function readStatus(id: string, input: SendDocument) {
+  assertOperator(input.principal);
   const saved = await getFirestoreDocument<Receipt>('whatsappOutboundQueue', id, {
     expectedUid: input.principal.userId,
-    fieldPaths: ['provider', 'type', 'createdByUserId', 'clientId', 'to', 'media.fileName', 'text', 'status'],
+    fieldPaths: ['provider', 'type', 'createdByUserId', 'clientId', 'to', 'media.fileName', 'text', 'status',
+      'messageId', 'lastAcknowledgedSent', 'cancellationReason', 'lateTransportAck.sent'],
   });
-  if (!saved) return false;
-  verifyReceipt(saved, input);
-  return true;
+  return saved ? receiptStatus(saved, input) : null;
 }
 
-export async function queueDocumentPdf(input: SendDocument): Promise<void> {
+export async function queueDocumentPdf(input: SendDocument, signal?: AbortSignal): Promise<SendTracker> {
   const { principal, recipient, requestId, file, caption, customerId, startedAt } = input;
   assertOperator(principal);
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId) ||
@@ -111,10 +124,16 @@ export async function queueDocumentPdf(input: SendDocument): Promise<void> {
   const id = 'wa-commercial-' + requestId;
   const phone = recipient.slice(1);
   const chatId = phone + '@s.whatsapp.net';
+  const track = (initial: SendStatus): SendTracker => ({
+    initial, check: async () => (await readStatus(id, input)) ?? 'unknown',
+  });
+  signal?.throwIfAborted();
   const [exists, sourceOccurredAtMs] = await Promise.all([
-    alreadyQueued(id, input), startWhatsAppSend(customerId, startedAt, 'clients'), checkDestination(input, chatId),
+    readStatus(id, input), startWhatsAppSend(customerId, startedAt, 'clients'), checkDestination(input, chatId),
   ]);
-  if (exists) return;
+  signal?.throwIfAborted();
+  if (exists === 'failed' || exists === 'cancelled') throw Error('Check the previous WhatsApp request in Communication Center.');
+  if (exists) return track(exists);
 
   // The same explicit intent always addresses one create-only queue record. Never
   // retry automatically or claim a conversation on the operator's behalf.
@@ -123,16 +142,20 @@ export async function queueDocumentPdf(input: SendDocument): Promise<void> {
     const saved = await queueWhatsAppMedia({ id: chatId, phone }, file, caption, principal, 'wacli', sourceOccurredAtMs, 'document', {
       id, clientId: customerId,
       async beforeQueue() {
-        await checkDestination(input, chatId);
+        signal?.throwIfAborted();
+        // Upload can be slow. Reject an edit, payment or identity change made during upload.
+        await Promise.all([checkDestination(input, chatId), input.recheckCopy()]);
+        signal?.throwIfAborted();
         committing = true;
       },
     });
-    verifyReceipt(saved, input);
+    return track(receiptStatus(saved, input));
   } catch (error) {
     if (!committing) throw error;
     // The create may have reached Firestore even if its response was lost.
     assertOperator(principal);
-    if (await alreadyQueued(id, input).catch(() => false)) return;
+    const status = await readStatus(id, input).catch(() => null);
+    if (status) return track(status);
     throw Error('WhatsApp queue status is unknown. Retry in this window or check the Communication Center first.');
   }
 }

@@ -82,3 +82,41 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     assert.deepEqual(rows.filter(r=>r.kind==='invoice').map(r=>r.accountCode),['4211','4160']);
   } finally { await db.terminate(); }
 });
+
+test('revising an unpaid invoice retains one number and cannot race a receipt on Firestore', async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^(127\.0\.0\.1|localhost):\d+$/, 'Local emulator required');
+  const db = new Firestore({ projectId:'demo-revision-' + randomUUID().slice(0,8) });
+  const day = '2026-12-22', at = day + 'T17:00:00.000Z';
+  const root = 'commercialWorkspaces/DEMAC';
+  try {
+    await db.doc('users/owner').set({active:true,role:'admin'});
+    await db.doc('clients/customer').set({name:'Test customer',active:true});
+    await db.doc('services/service').set({name:'Service',itemType:'Servicio',basePrice:125,active:true});
+    const workspace = createCommercialWorkspace({ db, clock:()=>new Date(at), getConfig:()=>({enabled:true,startDate:day}) });
+    const call = (action, data, requestId) => workspace.execute('owner',{action,data,...(requestId ? {requestId} : {})});
+    await call('save_item_account',{catalogItemId:'service', accountId:'labor-split', expectedVersion:0},randomUUID());
+    async function sale(quantity) {
+      const input = {customerId:'customer',date:day,lines:[{catalogItemId:'service',quantity}]};
+      const { quote } = await call('quote_document',input);
+      return {...input,quoteToken:quote.quoteToken};
+    }
+    const { document } = await call('create_invoice',await sale(1),randomUUID());
+    const id = document.id;
+    const change = { ...await sale(2), invoiceId:id, expectedVersion:1 };
+    const key = randomUUID();
+    const results = await Promise.all([call('update_invoice',change,key),call('update_invoice',change,key)]);
+    assert.deepEqual(results[0],results[1]);
+    assert.equal(results[0].document.number, document.number);
+    assert.equal(results[0].document.balanceCents,25000);
+    assert.deepEqual((await db.doc(root + '/documents/' + id + '/revisions/1').get()).data(),document);
+    const edit = { ...await sale(3), invoiceId:id, expectedVersion:2 };
+    const payment = { invoiceId:id, expectedVersion:2, method:'cash', amount:'25', receivedDate:day };
+    const race = await Promise.allSettled([call('update_invoice',edit,randomUUID()),call('record_invoice_payment',payment,randomUUID())]);
+    assert.equal(race.filter(r=>r.status === 'fulfilled').length,1);
+    assert.equal(race.find(r=>r.status === 'rejected').reason.code,'version_conflict');
+    const fresh = await call('get_document',{id});
+    assert.equal(fresh.document.version,3);
+    assert.equal(fresh.paymentSummary.balanceCents,fresh.receipts.length ? 22500 : 37500);
+    assert.equal((await db.collection(root + '/documents').get()).size,1);
+  } finally { await db.terminate(); }
+});

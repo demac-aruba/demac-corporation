@@ -234,6 +234,10 @@ async function captureOnIssue({ invoice, read, actorId, now, sourceEstimate }) {
     read(snapshotPath(invoice.id)), read(pendingPath(invoice.id)), issuePolicies(invoice, read, taxBps, sourceEstimate),
   ]);
   if (existingSnapshot || existingPending) fail('failed-precondition', 'Ya existe una distribución vinculada al número que se intenta emitir.');
+  return captureAllocation(invoice, policies, taxBps, actorId, now);
+}
+
+async function captureAllocation(invoice, policies, taxBps, actorId, now) {
   await validateDiscounts({ lines: invoice.lines, date: invoice.date, policies });
   const lines = [], versions = [];
   for (const [i, line] of invoice.lines.entries()) {
@@ -250,6 +254,51 @@ async function captureOnIssue({ invoice, read, actorId, now, sourceEstimate }) {
   return { path: pendingPath(invoice.id), value: { invoiceId: invoice.id, capturedAt: now, taxBps, lines, policyVersions: versions,
     generalSuppliesAtDispatch: true,
     reason: freeWithCosts ? 'no_cash_base' : 'incomplete' } };
+}
+
+// The previous capture is private and follows the invoice into immutable revision
+// history. Retained items use the original approved cost/rate version even when
+// Finance has changed their defaults since issuance.
+async function reviseAllocation({ original, invoice, read, actorId, now }) {
+  verifiedInvoice(original, invoice.id);
+  verifiedInvoice(invoice, original.id);
+  const frozen = snapshotPath(invoice.id), pending = pendingPath(invoice.id);
+  const archive = frozen + '/revisions/' + original.version;
+  const [snapshot, partial, prior] = await Promise.all([read(frozen), read(pending), read(archive)]);
+  const previous = snapshot || partial;
+  const conflict = () => fail('failed-precondition', 'Finance must review the original allocation before changing this invoice.');
+  if (!previous || prior || (snapshot && (partial || snapshot.source !== 'issue' ||
+      snapshot.totalCents !== original.totalCents))) conflict();
+  const known = lockedLines(original, previous);
+  if ((snapshot && known.size !== original.lines.length) || known.size !== previous.policyVersions.length) conflict();
+  const taxBps = invoiceTaxBps(original, previous);
+  const versions = new Map();
+  for (const entry of previous.policyVersions) {
+    const saved = original.lines.find(line => line.id === entry.lineId);
+    if (!saved || !known.has(entry.lineId) || entry.catalogItemId !== saved.catalogItemId ||
+        !Number.isSafeInteger(entry.version) || entry.version < 1 ||
+        (versions.has(entry.catalogItemId) && versions.get(entry.catalogItemId) !== entry.version)) conflict();
+    known.delete(entry.lineId);
+    versions.set(entry.catalogItemId, entry.version);
+  }
+  const byItem = new Map();
+  async function resolve(line) {
+    const ref = target(line);
+    const version = versions.get(ref.catalogItemId);
+    const current = await read(ref.path);
+    const policy = approvedPolicy(!version || current?.version === version ? current :
+      await read(ref.path + '/revisions/' + version), ref, taxBps);
+    if (version && (policy?.version !== version || !applicable(policy, invoice.date, taxBps))) conflict();
+    return policy;
+  }
+  const policies = await Promise.all(invoice.lines.map(line => {
+    if (!byItem.has(line.catalogItemId)) byItem.set(line.catalogItemId, resolve(line));
+    return byItem.get(line.catalogItemId);
+  }));
+  const active = await captureAllocation(invoice, policies, taxBps, actorId, now);
+  const oldPath = snapshot ? frozen : pending;
+  return [{ path: archive, value: { snapshot, partial } }, active,
+    ...(active.path === oldPath ? [] : [{ path: oldPath, retireAllocation: true }])];
 }
 
 function invoiceTaxBps(invoice, pending) {
@@ -348,4 +397,4 @@ async function planAllocationSetting({ action, data, actorId, now, read }) {
   return { writes: [{ path: snapshotPath(invoiceId), value: snapshot }], result: { snapshot } };
 }
 
-module.exports = { allocationPolicyRead, planAllocationSetting, captureOnIssue, validateDiscounts, captureDiscountApproval };
+module.exports = { allocationPolicyRead, planAllocationSetting, captureOnIssue, reviseAllocation, validateDiscounts, captureDiscountApproval };
