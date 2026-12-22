@@ -18,24 +18,141 @@ export type CustomerCopy = {
   balanceCents?: number;
 };
 
-const navy = '0.055 0.14 0.24', blue = '0.035 0.35 0.81', muted = '0.25 0.33 0.42';
-const border = '0.83 0.87 0.92', light = '0.925 0.955 1';
+// Customer-facing details supplied on DEMAC's reference invoice. These are not
+// an account selector, a payment instruction for the ledger, or a catalog rule.
+export const invoiceBrand = {
+  name: 'DEMAC',
+  subtitle: 'Professional Cooling Solutions',
+  legal: 'DEMAC Professional Cooling Solutions V.B.A.',
+  address: 'Morgenster 88, Aruba',
+  email: 'sales@demac-aruba.com',
+  phone: '+297 564-2625',
+  bank: 'Aruba Bank',
+  beneficiary: 'DEMAC',
+  account: '6033680190',
+  registration: 'KVK # H55076.0',
+  tax: 'Tax ID 10038158',
+  warranty: 'All AC units purchased from us come with a standard 1-year warranty that covers the entire unit. ' +
+    'If installation is performed by our team, the warranty is extended to 2 years. Furthermore, if the unit is serviced ' +
+    'by our professional technicians at least every six months, as recommended for regular use ' +
+    '(with a more rigorous service schedule for heavy-duty use), the warranty can be extended for up to 5 years.',
+  thanks: 'Thank you for choosing DEMAC for your air conditioning needs.',
+} as const;
+
+// Fold styled alphabets before wrapping. Global NFKC would corrupt quantities
+// and units (½, m², µ). Recompose accented letters after folding their base.
+export function customerText(value: string) {
+  return value.replace(/[\u{1D400}-\u{1D7FF}\u2102-\u2149\uFB00-\uFB06\uFF01-\uFF5E]/gu,
+    c => c.normalize('NFKC')).normalize('NFC')
+    .replace(/(\d)(?=[⅛⅜⅝⅞])/g, '$1 ')
+    .replace(/[\u200B\u2060\uFEFF\uFE0E\uFE0F]/g, '');
+}
+
+function shortTerms(copy: CustomerCopy) {
+  const terms = customerText(copy.terms?.trim() || '');
+  return !/[\r\n]/.test(terms) && terms.length <= 28 ? terms : '';
+}
+
+export function remainingTerms(copy: CustomerCopy) {
+  return shortTerms(copy) ? '' : customerText(copy.terms?.trim() || '');
+}
+
+// A simple receipts summary belongs beside the invoice total. Preserve the
+// original order of any detailed adjustments and ledger entries below it.
+export function customerPayments(copy: CustomerCopy) {
+  const match = /^(Received|Deposits) (Afl [0-9,.]+)$/.exec(copy.notes[0] || '');
+  return {
+    received: match ? { label: match[1], value: match[2] } : undefined,
+    history: match ? copy.notes.slice(1) : copy.notes,
+  };
+}
+
+function calendarDate(date: string) {
+  // Format the stored calendar date without applying the viewer's time zone.
+  return date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1');
+}
+
+export function customerDates(copy: CustomerCopy) {
+  const fields = [{ label: copy.draft ? 'Date' : 'Issue date', value: calendarDate(copy.date) }];
+  if (copy.dueDate) fields.push({
+    label: copy.type === 'estimate' ? 'Valid until' : 'Due date', value: calendarDate(copy.dueDate),
+  });
+  const terms = shortTerms(copy);
+  if (terms) fields.push({ label: 'Terms', value: terms });
+  return fields;
+}
+
+const navy = '0.055 0.135 0.22', blue = '0.025 0.31 0.74', muted = '0.25 0.33 0.42';
+const border = '0.8 0.86 0.91', light = '0.919 0.967 0.997', sky = '0.856 0.945 0.995';
 const amount = (cents: number) => Math.floor(cents / 100).toLocaleString('en-US') + '.' + String(cents % 100).padStart(2, '0');
 const cents = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
-// PDF standard fonts use WinAnsi. Escape literal strings and keep byte offsets ASCII-only.
+// The PDF standard fonts use WinAnsi. Keep their literals and xref offsets
+// ASCII-only. Preserve punctuation with a WinAnsi code and common HVAC units.
+const winAnsi = '€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ';
 const substitutions: Record<string, string> = {
-  '–': '-', '—': '-', '−': '-', '’': "'", '‘': "'", '“': '"', '”': '"', '…': '...', '•': '·', '\t': ' ',
+  '−': '-', '‐': '-', '‑': '-', '″': '"', '′': "'", '⁄': '/', '☀': '(sun)', '❄': '*',
+  '✓': '(yes)', '✔': '(yes)', '℉': '°F', '℃': '°C', 'Ω': 'ohm', 'Δ': 'Delta', '⌀': 'Ø',
+  '≥': '>=', '≤': '<=', '≈': '~', '→': '->', '←': '<-', 'μ': 'µ', '₂': '2',
+  '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8',
 };
+function canEncode(char: string) {
+  const n = char.codePointAt(0)!;
+  return (n >= 32 && n <= 126) || (n >= 160 && n <= 255) || (n > 255 && winAnsi.includes(char));
+}
 function printable(value: string) {
-  return Array.from(value.normalize('NFC'), char => {
-    const n = char.codePointAt(0)!;
-    if ((n >= 32 && n <= 126) || (n >= 160 && n <= 255)) return char;
-    return substitutions[char] ?? '[U+' + n.toString(16).toUpperCase() + ']';
+  return Array.from(customerText(value), char => {
+    if (canEncode(char)) return char;
+    if (/\s/u.test(char)) return ' ';
+    return substitutions[char] ?? char;
   }).join('');
 }
 function literal(text: string) {
-  return text.replace(/[()\\\x80-\xff]/g, c => '\\' + c.charCodeAt(0).toString(8).padStart(3, '0'));
+  return text.replace(/[()\\\x80-\uffff]/g, c => {
+    const code = c.charCodeAt(0);
+    const byte = code <= 255 ? code : winAnsi.indexOf(c) + 128;
+    return '\\' + byte.toString(8).padStart(3, '0');
+  });
+}
+
+// For a line that needs another alphabet, use the browser's local fonts. A
+// one-bit inline mask keeps the PDF self-contained. ActualText carries the
+// original UTF-16 string, never executable PDF syntax or a list of code points.
+function localFontLine(value: string, x: number, baseline: number, size: number, bold: boolean,
+  color: string, right: boolean, max: number) {
+  const fallback = 'Use Print and select Save as PDF to keep the original text.';
+  if (typeof document === 'undefined') throw Error(fallback);
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) throw Error(fallback);
+  const resolution = 5;
+  const font = (bold ? 'bold ' : '') + size * resolution + 'px Arial, sans-serif';
+  context.font = font;
+  const w = Math.ceil(Math.min(max * resolution, context.measureText(value).width + 4));
+  const h = Math.ceil(size * 1.5 * resolution);
+  canvas.width = w;
+  canvas.height = h;
+  context.font = font;
+  const base = Math.round(size * resolution);
+  context.fillText(value, 2, base, Math.max(1, w - 4));
+  const pixels = context.getImageData(0, 0, w, h).data;
+  const stride = Math.ceil(w / 8);
+  const mask = new Uint8Array(stride * h);
+  for (let row = 0; row < h; row++) {
+    for (let col = 0; col < w; col++) {
+      if (pixels[(row * w + col) * 4 + 3] >= 100) mask[row * stride + (col >> 3)] |= 128 >> (col % 8);
+    }
+  }
+  const bits = Array.from(mask, byte => byte.toString(16).padStart(2, '0')).join('');
+  const actual = value.split('').map(unit => unit.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+  const left = right ? x - w / resolution : x;
+  return `/Span << /ActualText <FEFF${actual}> >> BDC
+q BT /F1 ${size} Tf 3 Tr 1 0 0 1 ${left} ${792 - baseline} Tm ( ) Tj ET
+${color} rg ${w / resolution} 0 0 ${h / resolution} ${left} ${792 - baseline - (h - base) / resolution} cm
+BI /W ${w} /H ${h} /IM true /BPC 1 /D [1 0] /F /AHx ID
+${bits}>
+EI Q
+EMC`;
 }
 
 // Standard Helvetica and Helvetica-Bold glyph advances, ASCII 32–126, in thousandths of an em.
@@ -68,13 +185,28 @@ function wrap(value: string, max: number, size: number, bold = false): string[] 
     for (let word of printable(part).split(/\s+/).filter(Boolean)) {
       if (line && width(line + ' ' + word, size, bold) > max) { lines.push(line); line = ''; }
       while (width(word, size, bold) > max) {
-        let i = 1;
-        while (i < word.length && width(word.slice(0, i + 1), size, bold) <= max) i++;
-        lines.push(word.slice(0, i)); word = word.slice(i);
+        let split = 0, used = 0;
+        for (const char of word) {
+          used += width(char, size, bold);
+          if (used > max && split) break;
+          split += char.length;
+        }
+        lines.push(word.slice(0, split)); word = word.slice(split);
       }
       line = line ? line + ' ' + word : word;
     }
     if (line) lines.push(line);
+  }
+  return lines;
+}
+
+// A short service suffix separated by a dash reads best on one line.
+function itemName(name: string, max: number, size: number) {
+  const lines = wrap(name, max, size, true);
+  const split = name.lastIndexOf(' - ');
+  if (lines.length === 2 && split > 0 && !/[\r\n]/.test(name)) {
+    const parts = [name.slice(0, split + 2), name.slice(split + 3)].map(printable);
+    if (parts.every(part => part && width(part, size, true) <= max)) return parts;
   }
   return lines;
 }
@@ -87,13 +219,22 @@ export function buildDocumentPdf(copy: CustomerCopy): Uint8Array<ArrayBuffer> {
       copy.lines.reduce((sum, line) => sum + line.totalCents, 0) !== copy.totalCents) {
     throw Error('Review the document and amounts before downloading.');
   }
-  const title = copy.type === 'invoice' ? 'Invoice' : 'Estimate';
+  const invoice = copy.type === 'invoice';
+  const title = invoice ? 'Invoice' : 'Estimate';
+  const heading = (copy.draft ? 'DRAFT  /  ' : '') + title.toUpperCase();
+  const number = copy.draft ? 'Not issued' : copy.number!;
+  const brand = invoiceBrand;
   const pages: string[][] = [];
+  const limit = 715;
   let page: string[], y = 0;
   const box = (x: number, top: number, w: number, h: number, color: string) =>
     page.push(`${color} rg ${x} ${792 - top - h} ${w} ${h} re f`);
   const text = (value: string, x: number, top: number, size: number, bold = false, color = navy, right = false, max = 540) => {
     const str = printable(value);
+    if (!Array.from(str).every(canEncode)) {
+      page.push(localFontLine(str, x, top, size, bold, color, right, max));
+      return;
+    }
     const length = width(str, size, bold);
     const scale = length > max ? max / length : 1;
     const left = right ? x - length * scale : x;
@@ -101,117 +242,162 @@ export function buildDocumentPdf(copy: CustomerCopy): Uint8Array<ArrayBuffer> {
   };
   function newPage() {
     page = []; pages.push(page);
-    box(36, 31, 540, 3, blue);
-    text('DEMAC', 36, 64, 23, true, blue);
-    text('Professional Cooling Solutions V.B.A.', 36, 80, 10, false, muted);
-    text((copy.draft ? 'DRAFT  /  ' : '') + title.toUpperCase(), 576, 62, 18, true, navy, true);
-    text(copy.draft ? 'Not issued' : copy.number!, 576, 80, 10, true, copy.draft ? '0.65 0.29 0' : muted, true, 292);
-    box(36, 95, 540, 1, border);
-    y = 111;
+    if (pages.length === 1) {
+      text(brand.name, 36, 56, 30, true);
+      text(brand.subtitle, 37, 72, 10.5, false, blue);
+      const contact = [brand.address, brand.phone, brand.email].filter(Boolean);
+      contact.forEach((line, i) => text(line, 576, 71 - 14 * (contact.length - 1 - i), 9.5, false, muted, true));
+      box(36, 89, 540, 1.4, blue);
+      text(heading, 36, 124, 21, true, blue);
+      const metadata = [{ label: title + ' no.', value: number }, ...customerDates(copy)];
+      metadata.forEach(({ label, value }, i) => {
+        text(label, 350, 120 + i * 18, 9.5, false, muted);
+        text(value, 576, 120 + i * 18, 10, i === 0, navy, true, 160);
+      });
+      y = 151;
+      text(invoice ? 'BILL TO' : 'PREPARED FOR', 36, y, 8, true, muted);
+      y += 17;
+      for (const part of wrap(copy.customerName, 290, 12, true)) {
+        ensure(16); text(part, 36, y, 12, true); y += 16;
+      }
+      for (const part of wrap(copy.propertyName || '', 290, 10)) {
+        ensure(14); text(part, 36, y, 10, false, muted); y += 14;
+      }
+      y += 6;
+    } else {
+      text(brand.name, 36, 49, 18, true);
+      text(heading, 36, 64, 9, true, blue);
+      text(number, 576, 49, 10, true, navy, true, 240);
+      text(copy.customerName, 576, 64, 9, false, muted, true, 240);
+      box(36, 78, 540, 1, blue);
+      y = 96;
+    }
   }
-  function ensure(height: number) { if (y + height > 733) newPage(); }
+  function ensure(height: number) { if (y + height > limit) newPage(); }
   newPage();
-  const fields = [
-    { x: 36, w: 170, label: 'CUSTOMER', value: copy.customerName },
-    { x: 220, w: 183, label: 'PROPERTY', value: copy.propertyName },
-    { x: 412, w: 164, label: copy.draft ? 'DATE' : 'ISSUE DATE', value: copy.date },
-  ];
-  const details = fields.map(f => wrap(f.value || '', f.w, 10, true));
-  fields.forEach((f, i) => { if (details[i].length) text(f.label, f.x, y, 8, true, muted); });
-  y += 16;
-  for (let i = 0; i < Math.max(...details.map(d => d.length)); i++) {
-    ensure(14);
-    fields.forEach((f, j) => { if (details[j][i]) text(details[j][i], f.x, y, 10, true, navy, false, f.w); });
-    y += 14;
-  }
-  if (copy.dueDate) {
-    ensure(16);
-    text((copy.type === 'estimate' ? 'Valid until' : 'Due date') + '   ' + copy.dueDate, 412, y + 2, 9, false, muted, false, 164);
-    y += 16;
-  }
-  y += 7;
-  const qty = discount ? 347 : 411, rate = discount ? 417 : 486;
+
+  const qty = discount ? 376 : 430, rate = discount ? 436 : 494;
+  const quantityWidth = Math.min(58, Math.max(24, ...copy.lines.map(line => width(printable(line.quantity), 9.5, false))));
+  const itemWidth = qty - 58 - quantityWidth;
+  const compact = copy.lines.length >= 3;
+  const leading = compact ? 11.5 : 14;
+  const inset = compact ? 14 : 21;
+  const nameSize = compact ? 10 : 10.5;
+  const descriptionSize = compact ? 9 : 9.5;
   function tableHeader() {
-    box(36, y, 540, 24, navy);
-    text('Product / Service', 46, y + 16, 9, true, '1 1 1');
+    box(36, y, 540, 26, sky);
+    text('Product / Service', 46, y + 17, 9, true, blue);
     const labels: [string, number][] = [['Qty', qty], ['Rate', rate], ['Amount (Afl)', 566]];
-    if (discount) labels.splice(2, 0, ['Discount', 486]);
-    for (const [name, end] of labels) text(name, end, y + 16, 9, true, '1 1 1', true);
-    y += 24;
+    if (discount) labels.splice(2, 0, ['Discount', 494]);
+    for (const [label, end] of labels) text(label, end, y + 17, 9, true, blue, true);
+    y += 26;
   }
+  const warranty = invoice ? wrap(brand.warranty, 268, 8.6) : [];
+  const showBank = invoice && !copy.draft;
+  const requestPayment = copy.balanceCents == null || copy.balanceCents > 0;
+  const bankHeight = showBank ? (requestPayment ? 96 : 65) : 0;
+  const { received, history } = customerPayments(copy);
+  const rowHeight = compact ? 16 : 20;
+  const summaryRows = (received ? 1 : 0) + (discount ? 2 : 0) + (copy.balanceCents != null ? 1 : 0);
+  const summaryHeight = Math.max(41 + warranty.length * 11, 59 + summaryRows * rowHeight);
   for (const [index, line] of copy.lines.entries()) {
     const parts = [
-      ...wrap(line.name, qty - 115, 10, true).map(value => ({ value, bold: true })),
-      ...wrap(line.description, qty - 115, 9).map(value => ({ value, bold: false })),
+      ...itemName(line.name, itemWidth, nameSize).map(value => ({ value, bold: true })),
+      ...wrap(line.description, itemWidth, descriptionSize).map(value => ({ value, bold: false })),
     ];
-    const quantities = wrap(line.quantity, 58, 9);
+    const quantities = wrap(line.quantity, quantityWidth, 9.5);
     const unit = line.rate?.match(/ \/ (.+)$/)?.[1];
     const rates = [amount(line.unitCents)];
     if (unit) {
       const withUnit = rates[0] + ' / ' + unit;
-      if (width(printable(withUnit), 9, false) <= 61) rates[0] = withUnit;
-      else rates.push(...wrap('/ ' + unit, 61, 9));
+      if (width(printable(withUnit), 9.5, false) <= 53) rates[0] = withUnit;
+      else rates.push(...wrap('/ ' + unit, 53, 9.5));
     }
     const count = Math.max(rates.length, parts.length, quantities.length);
-    // Keep ordinary items together. Long descriptions continue under repeated column headings.
-    const height = Math.min(20 + count * 13, 598);
-    if (index === 0 || y + height > 733) { ensure(24 + height); tableHeader(); }
-    y += 17;
+    // Only move a row intact if it can fit on a fresh page. Otherwise start
+    // it here, repeating column labels on overflow but never repeating charges.
+    const height = inset + 3 + count * leading;
+    const space = index > 0 && height + 26 <= limit - 96 ? height : Math.min(height, 66);
+    if (index === 0 || y + space > limit) { ensure(26 + space); tableHeader(); }
+    y += inset;
     for (let row = 0; row < count; row++) {
-      if (y + 6 > 733) { newPage(); tableHeader(); y += 17; }
+      if (y + leading + 3 > limit) { newPage(); tableHeader(); y += inset; }
       const part = parts[row];
-      if (part) text(part.value, 46, y, part.bold ? 10 : 9, part.bold, part.bold ? navy : muted, false, qty - 115);
-      if (quantities[row]) text(quantities[row], qty, y, 9, false, navy, true, 58);
-      if (rates[row]) text(rates[row], rate, y, 9, false, navy, true, 61);
+      if (part) text(part.value, 46, y, part.bold ? nameSize : descriptionSize, part.bold, part.bold ? navy : muted, false, itemWidth);
+      if (quantities[row]) text(quantities[row], qty, y, 9.5, false, navy, true, quantityWidth);
+      if (rates[row]) text(rates[row], rate, y, 9.5, false, navy, true, 53);
       if (row === 0) {
-        if (discount) text(amount(line.discountCents), 486, y, 9, false, navy, true, 61);
-        text(amount(line.totalCents), 566, y, 9, true, navy, true, 72);
+        if (discount) text(amount(line.discountCents), 494, y, 9.5, false, navy, true, 53);
+        text(amount(line.totalCents), 566, y, 10, true, navy, true, 65);
       }
-      y += 13;
+      y += leading;
     }
     box(36, y + 2, 540, .7, border); y += 3;
   }
-  const terms = wrap(copy.terms || '', 255, 9);
-  const inline = terms.length > 0 && terms.length <= 4;
-  ensure(Math.max(inline ? 92 : 0, 52 + (discount ? 38 : 0) + (copy.balanceCents != null ? 24 : 0)));
+
+  const terms = remainingTerms(copy);
+  const notes = history.flatMap(note => wrap(note, 540, 9));
+  const detailSpace = notes.length ? 35 + 13 * notes.length : 0;
+  // Keep compact totals, warranty and payment instructions together.
+  ensure(summaryHeight + bankHeight + (detailSpace <= 90 ? detailSpace : 0));
   const summaryStart = y;
-  if (inline) {
-    text('TERMS', 36, y + 23, 8, true, muted);
-    terms.forEach((part, i) => text(part, 36, y + 39 + 13 * i, 9));
+  if (warranty.length) {
+    text('Warranty information', 36, y + 26, 9.5, true);
+    warranty.forEach((line, i) => text(line, 36, y + 43 + i * 11, 8.6, false, muted));
   }
-  y += 12;
+  y += 14;
+  function amountRow(label: string, value: string) {
+    text(label, 336, y + 12, 10, false, muted);
+    text(value, 566, y + 12, 10, false, navy, true, 146);
+    y += rowHeight;
+  }
   if (discount) {
-    text('Subtotal', 326, y + 12, 10);
-    text('Afl ' + amount(copy.totalCents + discount), 566, y + 12, 10, false, navy, true, 154);
-    text('Discounts', 326, y + 29, 10);
-    text('-Afl ' + amount(discount), 566, y + 29, 10, false, navy, true, 154);
-    y += 38;
+    amountRow('Subtotal', 'Afl ' + amount(copy.totalCents + discount));
+    amountRow('Discounts', '-Afl ' + amount(discount));
   }
-  box(316, y, 260, 31, light);
-  text(title + ' total', 326, y + 20, 11, true);
-  text('Afl ' + amount(copy.totalCents), 566, y + 20, 12, true, blue, true, 154);
-  y += 34;
-  if (copy.balanceCents != null) {
-    text(copy.balanceCents < 0 ? 'Credit' : 'Balance', 326, y + 15, 10, true);
-    text('Afl ' + amount(Math.abs(copy.balanceCents)), 566, y + 15, 10, true, navy, true, 154);
-    y += 24;
+  const balance = copy.balanceCents;
+  if (balance != null) amountRow(title + ' total', 'Afl ' + amount(copy.totalCents));
+  if (received) amountRow(received.label, received.value);
+  const label = balance == null ? title + ' total' : balance < 0 ? 'Credit' : invoice ? 'Balance due' : 'Balance';
+  box(326, y + 5, 250, 37, light);
+  text(label, 336, y + 28, 11, true);
+  text('Afl ' + amount(Math.abs(balance ?? copy.totalCents)), 566, y + 29, 14, true, blue, true, 146);
+  y = summaryStart + summaryHeight;
+
+  function section(label: string, lines: string[]) {
+    if (!lines.length) return;
+    ensure(48);
+    text(label, 36, y + 16, 8, true, muted);
+    y += 33;
+    for (const part of lines) { ensure(13); text(part, 36, y, 9); y += 13; }
+    y += 2;
   }
-  if (inline) y = Math.max(y, summaryStart + 39 + terms.length * 13);
-  function section(label: string, paragraphs: string[]) {
-    ensure(47);
-    text(label, 36, y + 19, 8, true, muted);
-    y += 36;
-    for (const paragraph of paragraphs) {
-      for (const part of wrap(paragraph, 540, 9)) { ensure(13); text(part, 36, y, 9); y += 13; }
-      y += 4;
+  section('PAYMENTS & ADJUSTMENTS', notes);
+  section('TERMS', wrap(terms, 540, 9));
+
+  if (showBank) {
+    ensure(bankHeight);
+    const top = Math.max(y, limit - 1 - bankHeight) + 14;
+    box(36, top, 540, bankHeight - 14, light);
+    box(36, top, 2.5, bankHeight - 14, blue);
+    for (const [label, value, x] of [
+      ['BANK', brand.bank, 51], ['ACCOUNT NAME', brand.beneficiary, 230], ['ACCOUNT NUMBER', brand.account, 405],
+    ] as const) {
+      text(label, x, top + 18, 8, true, blue);
+      text(value, x, top + 35, 11.5, true);
+    }
+    if (requestPayment) {
+      box(51, top + 47, 510, .55, border);
+      text('Please include ' + number + ' as your payment reference.', 51, top + 66, 9.5, false, navy, false, 510);
     }
   }
-  if (copy.notes.length) section('PAYMENTS & ADJUSTMENTS', copy.notes);
-  if (terms.length && !inline) section('TERMS', [copy.terms!]);
   pages.forEach((p, i) => {
-    page = p; box(36, 749, 540, 1, border);
-    text('DEMAC   /   Aruban florins (AWG)', 36, 765, 8, false, muted);
-    text(`Page ${i + 1} of ${pages.length}`, 576, 765, 8, false, muted, true);
+    page = p;
+    box(36, 731, 540, .7, border);
+    text(brand.legal, 36, 748, 8.5, true);
+    text(brand.registration + '   |   ' + brand.tax, 576, 748, 8.5, false, muted, true);
+    text(brand.thanks, 36, 763, 8.5, false, muted);
+    text(`Page ${i + 1} of ${pages.length}`, 576, 763, 8.5, false, muted, true);
   });
   return encodePdf(pages);
 }

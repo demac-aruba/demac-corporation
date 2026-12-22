@@ -1083,6 +1083,7 @@ async function run() {
       { catalogItemId: 'deep', accountId: 'labor-split', version: 1 });
     db.write('commercialWorkspaces/DEMAC/allocationPolicies/item-deep',
       { ...policy, catalogItemId: 'deep', unitEquipmentCostCents: 0 });
+    await page.getByLabel('Customer-facing description').first().fill('𝗣𝗿𝗲𝗺𝗶𝘂𝗺 𝗦𝗲𝗿𝘃𝗶𝗰𝗲\nČeský servis');
     // Hold the quote in flight to verify the operator gets immediate feedback
     // instead of seeing a brief pause and an unchanged editor.
     let finishQuote;
@@ -1134,6 +1135,12 @@ async function run() {
     assert.equal(await button('Send PDF').count(), 0);
     await button('Done').click();
     const issuedPdf = await downloadPdf('Invoice', 'Afl 1,043.75', shared.number);
+    const outputText = issuedPdf.toString('ascii');
+    assert.match(outputText, /Premium Service/);
+    assert.match(outputText, /Aruba Bank/);
+    assert.match(outputText, /Morgenster 88, Aruba/);
+    assert.match(outputText, /ActualText <FEFF010c0065/i, 'Preserve the original text for fonts outside WinAnsi');
+    assert.doesNotMatch(outputText, /\[U\+[0-9A-F]+\]/i);
     assert.deepEqual(upload.bytes, issuedPdf, 'Send the same customer copy available for download');
     assert.equal(documentCount(), originalCount + 1, 'Sharing does not reissue the invoice');
 
