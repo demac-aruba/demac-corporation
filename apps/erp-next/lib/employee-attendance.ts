@@ -412,8 +412,12 @@ export function hasAttendanceTimeChange(schedule: AttendanceSchedule, draft: Pic
 }
 
 export function scheduleForRecordedAttendance<T extends AttendanceSchedule>(schedule: T, entry?: EmployeeTimesheetEntry): T {
-  if (!(typeof entry?.partTimePremium === 'boolean' || entry?.workIntervals?.length || entry?.overtimePayAllocations !== undefined || entry?.attendanceShiftOverride) || !entry.scheduledStartTime || !entry.scheduledEndTime) return schedule;
-  return { ...schedule, partTime: typeof entry.partTimePremium === 'boolean' || schedule.partTime, startTime: entry.scheduledStartTime, endTime: entry.scheduledEndTime, endDayOffset: entry.scheduledEndDayOffset ?? 0,
+  if (!entry?.scheduledStartTime || !entry.scheduledEndTime || !Number.isFinite(entry.scheduledWorkHours)) return schedule;
+  const flexible = typeof entry.partTimePremium === 'boolean';
+  if (!(flexible || hasRecordedWork(entry) || entry.overtimePayAllocations !== undefined || entry.attendanceShiftOverride)) return schedule;
+  const samePlan = entry.scheduledStartTime === schedule.startTime && entry.scheduledEndTime === schedule.endTime
+    && Math.round(entry.scheduledWorkHours * 60) === schedule.scheduledMinutes;
+  return { ...schedule, partTime: flexible || (samePlan && schedule.partTime), startTime: entry.scheduledStartTime, endTime: entry.scheduledEndTime, endDayOffset: entry.scheduledEndDayOffset ?? 0,
     scheduledMinutes: Math.round(entry.scheduledWorkHours * 60), paidFreeMinutes: entry.scheduledPaidFreeMinutes ?? schedule.paidFreeMinutes,
     expectedBreakMinutes: entry.scheduledBreakMinutes ?? scheduledBreakMinutes(schedule),
     label: `Recorded schedule · ${entry.scheduledStartTime}–${entry.scheduledEndTime}${entry.scheduledEndDayOffset ? ' (+1 day)' : ''}` };

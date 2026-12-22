@@ -10,7 +10,7 @@ import {
 import { activeSalaryAdvance } from './employee-advances';
 import { resolveEmployeeSchedule } from './employee-work-schedule';
 
-import { overtimeRateTotals } from './employee-attendance-calculation';
+import { attendanceExceptionTotals, overtimeRateTotals } from './employee-attendance-calculation';
 
 export const MONTHLY_HOURS_FACTOR = 4.333;
 
@@ -122,9 +122,14 @@ function dayFromTimesheet(entry: EmployeeTimesheetEntry, scheduledHours: number,
   const rates = overtimeRateTotals(entry);
   // Posted decimal hours are rounded for compatibility. Aggregate the actual
   // minutes so that three one-minute days do not become four in the period.
-  const overtimeMinutes = entry.overtimeMinutes;
-  const exactOvertime = typeof overtimeMinutes === 'number' && Number.isSafeInteger(overtimeMinutes) && overtimeMinutes >= 0;
-  const regularMinutes = exactOvertime && entry.workedMinutes != null ? entry.workedMinutes - overtimeMinutes : undefined;
+  const overtimeMinutes = typeof entry.overtimeMinutes === 'number' && Number.isSafeInteger(entry.overtimeMinutes) && entry.overtimeMinutes >= 0
+    ? entry.overtimeMinutes : Math.round(roundHours(entry.overtimeHours) * 60);
+  const regularMinutes = entry.workedMinutes != null ? entry.workedMinutes - overtimeMinutes : undefined;
+  const decisions = Array.isArray(entry.attendanceExceptions) ? attendanceExceptionTotals(entry.attendanceExceptions) : undefined;
+  // Keep legacy amounts where detailed evidence is absent or disagrees.
+  const recordedHours = (hours: number, minutes?: number) =>
+    minutes != null && Number.isSafeInteger(minutes) && minutes >= 0 && minutes === Math.round(hours * 60)
+      ? minutes / 60 : roundHours(hours);
   return {
     overtime150Hours: rates.at150 / 60,
     overtime200Hours: rates.at200 / 60,
@@ -133,13 +138,12 @@ function dayFromTimesheet(entry: EmployeeTimesheetEntry, scheduledHours: number,
     employeeId: entry.employeeId,
     date: entry.date,
     scheduledWorkHours: roundHours(entry.scheduledWorkHours ?? scheduledHours),
-    paidFreeHours: roundHours(entry.paidFreeHours ?? scheduledPaidFree),
-    regularHours: regularMinutes !== undefined && regularMinutes >= 0 && regularMinutes === Math.round(entry.regularHours * 60)
-      ? regularMinutes / 60 : roundHours(entry.regularHours),
-    overtimeHours: exactOvertime ? overtimeMinutes / 60 : roundHours(entry.overtimeHours),
+    paidFreeHours: recordedHours(entry.paidFreeHours ?? scheduledPaidFree, decisions && decisions.paidMinutes + (entry.scheduledPaidFreeMinutes ?? 0)),
+    regularHours: recordedHours(entry.regularHours, regularMinutes),
+    overtimeHours: overtimeMinutes / 60,
     aoHours: roundHours(entry.aoHours),
     vacationHours: roundHours(entry.vacationHours ?? 0),
-    noWorkNoPayHours: roundHours(entry.noWorkNoPayHours),
+    noWorkNoPayHours: recordedHours(entry.noWorkNoPayHours, decisions?.noWorkNoPayMinutes),
     status: entry.status || entry.attendanceStatus || 'Regular',
     notes: entry.notes ?? '',
     source: 'timesheet',

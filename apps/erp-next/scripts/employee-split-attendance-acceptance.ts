@@ -137,6 +137,16 @@ async function main() {
     assert.deepEqual([recalculated.regularHours,recalculated.overtimeMinutes,recalculated.paidFreeHours,recalculated.noWorkNoPayHours,recalculated.attendanceExceptions], [8,0,0,0,[]]);
     assert.deepEqual(recalculated.attendanceHistory?.at(-1)?.before?.attendanceExceptions, paidDecision.attendanceExceptions);
     assert.ok(!('recalculateWorkedTime' in recalculated));
+    // The posted plan also applies to ordinary clocks if the active template changes.
+    const previousClock = { ...prior, id: 'synthetic-ordinary_2026-12-15', employeeId: 'synthetic-ordinary',
+      clockOutTime: '17:00', breakMinutes: 60, workIntervals: undefined, overtimePayAllocations: undefined };
+    docs[previousClock.id] = previousClock;
+    const restored = await saveAttendanceDay({ ...netDay, employee: { ...employee, id: previousClock.employeeId },
+      schedule: { ...schedule, partTime: true, startTime: '13:00', endTime: '17:00', scheduledMinutes: 240 },
+      existingEntry: previousClock, draft: { ...netDay.draft, clockOutTime: '17:00', breakMinutes: 60,
+        workIntervals: undefined, recalculateWorkedTime: true } });
+    assert.deepEqual([restored.scheduledStartTime,restored.scheduledEndTime,restored.scheduledWorkHours,restored.regularHours,restored.overtimeMinutes,restored.partTimePremium],
+      ['09:00','18:00',8,8,0,undefined]);
     // Decimal compatibility fields round 1 minute to 0.02 h. Calendar and
     // accounting must still show exactly three minutes across three days.
     const minuteDays = [];
@@ -151,6 +161,14 @@ async function main() {
     const minutePayroll = summarizeEmployee({ ...minuteInput, period: minutePeriod });
     const minuteCalendar = summarizeAttendancePeriod({ ...minuteInput, period: { id: minutePeriod.id, start: minutePeriod.startDate, end: minutePeriod.endDate } });
     assert.deepEqual([minutePayroll.overtimeHours, minutePayroll.overtime150Hours, minuteCalendar.overtime, minuteCalendar.overtime150], [3/60,3/60,3/60,3/60]);
+    const legacyDays = minuteDays.map(day => ({ ...day, overtimeMinutes: undefined }));
+    const legacyCalendar = summarizeAttendancePeriod({ ...minuteInput, attendance: { ...minuteInput.attendance, timesheets: legacyDays },
+      period: { id: minutePeriod.id, start: minutePeriod.startDate, end: minutePeriod.endDate } });
+    assert.deepEqual([legacyCalendar.overtime,legacyCalendar.overtime150], [3/60,3/60]);
+    const missingDays = minuteDays.map(day => ({ ...day, workedMinutes: 479, regularHours: 7.98, overtimeMinutes: 0, overtimeHours: 0,
+      noWorkNoPayHours: 0.02, attendanceExceptions: [{ kind: 'partial_day' as const, minutes: 1, treatment: 'no_work_no_pay' as const, reason: 'Synthetic' }] }));
+    const shortPayroll = summarizeEmployee({ ...minuteInput, attendance: { ...minuteInput.attendance, timesheets: missingDays }, period: minutePeriod });
+    assert.deepEqual([shortPayroll.actualRegularHours,shortPayroll.noWorkNoPayHours], [23.95,0.05]);
     // Existing records across days: exact user example, with no backfill or history mutation.
     const historical = { ...first, id: 'historical', date: '2026-10-23', overtimeMinutes: 2275, overtimeHours: 2275 / 60, overtimePayAllocations: undefined };
     const special = { ...first, date: '2026-10-26', overtimePayAllocations: [{ rate: 200 as const, minutes: 570 }] };
