@@ -5,6 +5,7 @@ import type { PayrollInputAudit } from './payroll-input-corrections';
 import { saveCanonicalStaffAbsence } from './canonical-operations-mutations';
 import {
   attendanceExceptionTotals,
+  calculateAttendancePay,
   calculateAttendanceVarianceWithWorkSegments,
   classifyAttendanceExceptions,
   hasValidWorkedTimeRange,
@@ -456,6 +457,25 @@ export function updateAttendanceClockDraft(draft: AttendanceDayDraft, changes: P
   return next;
 }
 
+export function validateFlexibleOvertime(draft: AttendanceDayDraft, schedule: AttendanceSchedule, overtimeMinutes: number) {
+  if (schedule.partTime && overtimeMinutes > 0 && draft.status !== 'Present' && draft.status !== 'Late') {
+    throw new Error('Review the worked hours before recording an absence. Overtime requires Present or Late status.');
+  }
+}
+
+export function requiresAttendanceChangeReason(draft: AttendanceDayDraft, existing?: EmployeeTimesheetEntry) {
+  return Boolean(draft.attendanceShiftOverride || existing?.attendanceShiftOverride
+    || draft.workIntervals?.length || existing?.workIntervals?.length
+    || draft.overtimePayAllocations !== undefined || existing?.overtimePayAllocations !== undefined
+    || !!draft.partTimePremium !== !!existing?.partTimePremium);
+}
+
+// Firestore can return map keys in a different order from a freshly normalized interval.
+function comparison(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
+}
+
 export async function saveAttendanceDay(input: {
   employee: CanonicalStaffProfile;
   date: string;
@@ -479,30 +499,34 @@ export async function saveAttendanceDay(input: {
   const exceptionStatus = draft.status === 'Sick' || draft.status === 'Vacation' || draft.status === 'Absent';
   const workedStatus = draft.status === 'Present' || draft.status === 'Late';
   const workOrderAttendanceSegments = existingEntry?.workOrderAttendanceSegments ?? [];
-  const enhanced = Boolean(draft.attendanceShiftOverride || existingEntry?.attendanceShiftOverride || draft.workIntervals?.length || draft.overtimePayAllocations !== undefined || existingEntry?.workIntervals?.length || existingEntry?.overtimePayAllocations !== undefined);
+  const enhanced = requiresAttendanceChangeReason(draft, existingEntry);
   const requestedIntervals = workIntervalsForDraft(draft);
   const workIntervals = requestedIntervals?.length ? normalizeAttendanceIntervals(requestedIntervals).map(({ start: _start, end: _end, ...row }) => row) : undefined;
-  const ratesOnly = Boolean(existingEntry && !!draft.partTimePremium === !!existingEntry.partTimePremium && JSON.stringify(draft.attendanceShiftOverride) === JSON.stringify(existingEntry.attendanceShiftOverride) && JSON.stringify(workIntervals) === JSON.stringify(existingEntry.workIntervals)
-    && draft.overtimePayAllocations !== undefined
+  // A note or rate edit must not retroactively reprice an existing flexible day.
+  const preserveRecordedHours = Boolean(existingEntry && !!draft.partTimePremium === !!existingEntry.partTimePremium
+    && comparison(draft.attendanceShiftOverride) === comparison(existingEntry.attendanceShiftOverride)
+    && comparison(workIntervals) === comparison(existingEntry.workIntervals)
+    && (draft.overtimePayAllocations !== undefined || (schedule.partTime && workedStatus))
     && draft.clockInTime === (existingEntry.clockInTime ?? schedule.startTime)
     && draft.clockOutTime === (existingEntry.clockOutTime ?? schedule.endTime)
     && draft.breakMinutes === (existingEntry.breakMinutes ?? scheduledBreakMinutesValue)
     && draft.status === (existingEntry.attendanceStatus ?? statusFromRecords(existingEntry, undefined, schedule.scheduledMinutes))
-    && JSON.stringify(draft.attendanceExceptionClassifications ?? []) === JSON.stringify((existingEntry.attendanceExceptions ?? []).map(({ kind, treatment, reason }) => ({ kind, treatment, reason }))));
+    && comparison(draft.attendanceExceptionClassifications ?? []) === comparison((existingEntry.attendanceExceptions ?? []).map(({ kind, treatment, reason }) => ({ kind, treatment, reason }))));
   if (existingEntry?.attendanceShiftOverride && !draft.attendanceShiftOverride) throw new Error('Keep the recorded daily shift. Edit its times explicitly instead of removing the adjustment.');
   if (existingEntry?.workIntervals?.length && !workIntervals) throw new Error('Keep the recorded work intervals. Edit them explicitly instead of removing split mode.');
   if (enhanced && existingAbsence?.active !== false && existingAbsence) throw new Error('Resolve the active absence before recording worked intervals or overtime rates.');
   if (enhanced && !workedStatus) throw new Error('Work intervals and overtime rates require Present or Late status.');
   if (enhanced && (!updatedByUserId || !draft.changeReason?.trim())) throw new Error('Enter a reason for this attendance or overtime-rate change.');
 
-  if (workedStatus && schedule.scheduledMinutes > 0 && !workIntervals && !ratesOnly) {
+  if (workedStatus && schedule.scheduledMinutes > 0 && !workIntervals && !preserveRecordedHours) {
     if (!draft.clockInTime || !draft.clockOutTime) throw new Error('Clock In and Clock Out are required for a worked attendance day.');
     if (!hasValidWorkedTimeRange(draft.clockInTime, draft.clockOutTime)) throw new Error('Clock Out must be later than Clock In.');
   }
 
   const hasBaseAttendance = Boolean(workIntervals) || hasValidWorkedTimeRange(draft.clockInTime, draft.clockOutTime);
-  const variance = calculateAttendanceVarianceWithWorkSegments({
+  const variance = calculateAttendancePay({
     workDate: date,
+    partTimePremium: draft.partTimePremium,
     schedule,
     clockInTime: draft.clockInTime,
     clockOutTime: draft.clockOutTime,
@@ -510,7 +534,8 @@ export async function saveAttendanceDay(input: {
     workSegments: workOrderAttendanceSegments,
     workIntervals,
   });
-  const attendanceExceptions = ratesOnly ? existingEntry?.attendanceExceptions ?? [] : workedStatus
+  validateFlexibleOvertime(draft, schedule, variance.overtimeMinutes);
+  const attendanceExceptions = preserveRecordedHours ? existingEntry?.attendanceExceptions ?? [] : workedStatus
     ? classifyAttendanceExceptions(variance, draft.attendanceExceptionClassifications)
     : [];
   const partialTotals = attendanceExceptionTotals(attendanceExceptions);
@@ -530,15 +555,14 @@ export async function saveAttendanceDay(input: {
   const vacationHours = draft.status === 'Vacation' ? exceptionHours : 0;
   const fullDayNoWorkNoPayHours = draft.status === 'Absent' ? exceptionHours : 0;
 
-  const regularExtension = schedule.partTime && !draft.partTimePremium ? variance.overtimeMinutes : 0;
   const regularMinutesValue = workedStatus
-    ? Math.max(0, schedule.scheduledMinutes - variance.missingScheduledMinutes + regularExtension)
+    ? variance.regularWorkedMinutes
     : Math.max(0, schedule.scheduledMinutes - Math.round((sickHours + vacationHours + fullDayNoWorkNoPayHours) * 60));
   const paidFreeMinutesValue = scheduledPaidFreeMinutes + (workedStatus ? partialTotals.paidMinutes : 0);
   const noWorkNoPayMinutesValue = workedStatus
     ? partialTotals.noWorkNoPayMinutes
     : Math.round(fullDayNoWorkNoPayHours * 60);
-  const overtimeMinutesValue = ratesOnly || preserveUnknownLegacyOvertime ? existingOvertimeMinutes : variance.overtimeMinutes - regularExtension;
+  const overtimeMinutesValue = preserveRecordedHours || preserveUnknownLegacyOvertime ? existingOvertimeMinutes : variance.overtimeMinutes;
   const overtimePayAllocations = draft.overtimePayAllocations === undefined
     ? workIntervals && overtimeMinutesValue === 0 ? [] : existingEntry?.overtimePayAllocations
     : validateOvertimePayAllocations(draft.overtimePayAllocations, overtimeMinutesValue);
@@ -584,7 +608,7 @@ export async function saveAttendanceDay(input: {
     updatedByUserId,
     updatedByName,
   };
-  if (ratesOnly) entry = { ...existingEntry!, notes: draft.notes.trim(), overtimePayAllocations, ...(draft.attendanceShiftOverride ? { attendanceShiftRevision: shiftRevision + 1 } : {}), updatedAt: now, updatedByUserId, updatedByName };
+  if (preserveRecordedHours) entry = { ...existingEntry!, notes: draft.notes.trim(), ...(draft.overtimePayAllocations !== undefined ? { overtimePayAllocations } : {}), ...(draft.attendanceShiftOverride ? { attendanceShiftRevision: shiftRevision + 1 } : {}), updatedAt: now, updatedByUserId, updatedByName };
 
   if (enhanced || (workedStatus && input.adjacentEntries !== undefined)) {
     const reason = draft.changeReason?.trim() || 'Attendance update';
@@ -593,7 +617,6 @@ export async function saveAttendanceDay(input: {
     const previousDate = new Date(Date.parse(`${date}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
     const nextDate = new Date(Date.parse(`${date}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
     const readIds = [...adjacent.map((row) => row.id), `${employee.id}_${previousDate}`, `${employee.id}_${nextDate}`];
-    const comparison = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
     const snapshot = (value: EmployeeTimesheetEntry) => {
       const { attendanceHistory: _history, ...rest } = value;
       return rest as Record<string, unknown>;
@@ -606,7 +629,7 @@ export async function saveAttendanceDay(input: {
       if (current && comparable(current) === comparable(entry) && current.attendanceChangeReason === reason) return null;
       if (comparison(current) !== comparison(existingEntry ?? null)) throw new Error('This attendance record changed. Refresh and review the latest values before saving.');
       const intervalRows = workIntervals ?? [{ startTime: draft.clockInTime, endTime: draft.clockOutTime, startDayOffset: 0, endDayOffset: 0, breakMinutes: draft.breakMinutes }];
-      const normalized = ratesOnly ? [] : normalizeAttendanceIntervals(intervalRows);
+      const normalized = preserveRecordedHours ? [] : normalizeAttendanceIntervals(intervalRows);
       const nextStart = input.nextScheduledStartTime;
       if (normalized.some((row) => row.endDayOffset && nextStart && row.end > 1440 + Number(nextStart.slice(0, 2)) * 60 + Number(nextStart.slice(3, 5)))) throw new Error('This interval overlaps the next scheduled workday. Record that day separately.');
       for (const other of Object.values(records)) {

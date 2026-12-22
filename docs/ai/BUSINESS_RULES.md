@@ -335,6 +335,16 @@ Production activation remains separately owner-approved through the server-side 
   15:00–05:00 next day and zero break yields 840 worked, 480 regular, 360 overtime minutes.
   Manual 200% selection applies to all 360m; absent selection defaults to150%.
   Preserve the daily snapshot and actor/reason history; old clients must not overwrite it.
+- `OPS-STAFF-ATTENDANCE-PART-TIME` (2026-12-22). For recorded flexible part-time
+  days, count distinct worked minutes across all intervals and Work Order evidence.
+  Deduct actual breaks once as unpaid time. A declared meal is not an absence.
+  Preserve actual clock gaps, late arrivals and early departures for separate review.
+  Up to 480 net minutes are regular. Excess minutes are automatically overtime.
+  Explicit outside-shift premium approval can start overtime earlier, never twice.
+  Example: a 13:00–18:00 plan, actual 08:00–18:15 with 60 minutes of break, gives
+  480 regular and 75 overtime minutes without a missing-time classification.
+  No historical backfill. Note-only or rate-only edits retain recorded hours.
+  Work Orders add only unique new time without reclassifying prior pay.
 - `OPS-STAFF-ATTENDANCE-OT-RATE`: operators explicitly allocate net overtime minutes to
   150% or 200%. The sum must equal overtime on explicit selection. Owner clarification
   2026-10-26: regular overtime defaults to 150%, including historical/new evidence without

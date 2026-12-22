@@ -8,6 +8,7 @@ const { scheduleForDate, scheduleLane } = require("./vanRosterHistory");
 const { TIME_ZONE } = require("./operatingCalendarService");
 const {
   calculateAttendanceVarianceWithWorkSegments,
+  partTimeOvertimeMinutes,
   hasValidWorkedTimeRange,
   attendanceWorkWindows,
   resolveAttendanceShift,
@@ -172,8 +173,8 @@ function attendanceSegment(workOrder, completion) {
 function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule, actor }) {
   const shiftRevision = existing.attendanceShiftRevision ?? 0;
   if (existing.attendanceShiftOverride && (!Number.isSafeInteger(shiftRevision) || shiftRevision < 1 || shiftRevision >= Number.MAX_SAFE_INTEGER)) throw new Error('The recorded shift revision needs review before applying Work Order evidence.');
-  const partTimeRegular = existing.partTimePremium === false;
-  const enhanced = typeof existing.partTimePremium === 'boolean' || Array.isArray(existing.workIntervals) || Array.isArray(existing.overtimePayAllocations) || Boolean(existing.attendanceShiftOverride);
+  const partTime = typeof existing.partTimePremium === 'boolean';
+  const enhanced = partTime || Array.isArray(existing.workIntervals) || Array.isArray(existing.overtimePayAllocations) || Boolean(existing.attendanceShiftOverride);
   if (enhanced && existing.scheduledStartTime && existing.scheduledEndTime) schedule = {
     ...schedule, startTime: existing.scheduledStartTime, endTime: existing.scheduledEndTime, endDayOffset: existing.scheduledEndDayOffset ?? 0,
     scheduledMinutes: Math.round(Number(existing.scheduledWorkHours || 0) * 60),
@@ -206,8 +207,18 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
   const alreadyAuthorityCalculated = cleanText(existing.overtimeCalculationSource, 120).startsWith("attendance_authority");
   const overtimeReconciliationRequired = !hasBaseAttendance && !alreadyAuthorityCalculated && existingOvertime > 0;
   const beforeVariance = enhanced ? calculateAttendanceVarianceWithWorkSegments({ workDate, schedule, clockInTime, clockOutTime, breakMinutes, workSegments: existingSegments, workIntervals: existing.workIntervals }) : null;
-  const regularExtension = partTimeRegular && beforeVariance ? Math.max(0, variance.overtimeMinutes - beforeVariance.overtimeMinutes) : 0;
-  const overtimeMinutes = partTimeRegular ? existingOvertime : beforeVariance ? existingOvertime + Math.max(0, variance.overtimeMinutes - beforeVariance.overtimeMinutes) : overtimeReconciliationRequired
+  const addedWorkedMinutes = beforeVariance ? Math.max(0, variance.workedMinutes - beforeVariance.workedMinutes) : 0;
+  const addedOutsideMinutes = beforeVariance ? Math.max(0, variance.overtimeMinutes - beforeVariance.overtimeMinutes) : 0;
+  const priorRegularHours = Number(existing.regularHours) || 0;
+  const priorRegularMinutes = Math.round(priorRegularHours * 60);
+  // An emergency can start before this employee's own shift ends. Apply the
+  // daily cap to all unique new work, keeping prior regular and premium minutes
+  // frozen even when a historical entry already exceeded eight regular hours.
+  const addedOvertime = partTime
+    ? Math.min(addedWorkedMinutes, partTimeOvertimeMinutes(priorRegularMinutes + addedWorkedMinutes, existing.partTimePremium ? addedOutsideMinutes : 0))
+    : addedOutsideMinutes;
+  const regularExtension = partTime ? addedWorkedMinutes - addedOvertime : 0;
+  const overtimeMinutes = beforeVariance ? existingOvertime + addedOvertime : overtimeReconciliationRequired
     ? Math.max(existingOvertime, variance.overtimeMinutes)
     : variance.overtimeMinutes;
   const scheduledHours = roundHours(schedule.scheduledMinutes);
@@ -222,7 +233,7 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
     date: workDate,
     scheduledWorkHours: Number.isFinite(Number(existing.scheduledWorkHours)) ? Number(existing.scheduledWorkHours) : scheduledHours,
     paidFreeHours: Number.isFinite(Number(existing.paidFreeHours)) ? Number(existing.paidFreeHours) : 0,
-    regularHours: (Number(existing.regularHours) || 0) + roundHours(regularExtension),
+    regularHours: regularExtension ? roundHours(priorRegularMinutes + regularExtension) : priorRegularHours,
     overtimeHours: roundHours(overtimeMinutes),
     overtimeMinutes,
     aoHours: Number.isFinite(Number(existing.aoHours)) ? Number(existing.aoHours) : 0,
@@ -234,7 +245,7 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
     clockOutTime: clockOutTime || undefined,
     breakMinutes,
     lateMinutes: Number.isFinite(Number(existing.lateMinutes)) ? Number(existing.lateMinutes) : 0,
-    workedMinutes: beforeVariance ? Number(existing.workedMinutes ?? beforeVariance.workedMinutes) + Math.max(0, variance.workedMinutes - beforeVariance.workedMinutes) : variance.workedMinutes,
+    workedMinutes: beforeVariance ? Number(existing.workedMinutes ?? beforeVariance.workedMinutes) + addedWorkedMinutes : variance.workedMinutes,
     scheduledStartTime: schedule.startTime || undefined,
     scheduledEndTime: schedule.endTime || undefined,
     ...(existing.attendanceShiftOverride ? { scheduledEndDayOffset: schedule.endDayOffset ?? 0, attendanceShiftRevision: shiftRevision + (sourceExists ? 0 : 1) } : {}),

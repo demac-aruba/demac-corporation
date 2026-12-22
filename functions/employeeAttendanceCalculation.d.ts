@@ -22,6 +22,7 @@ export type AttendanceExceptionSegment = DetectedAttendanceException & {
 export type AttendanceShiftOverride = { startTime: string; endTime: string; endDayOffset: 0 | 1; breakMinutes: number };
 
 export type AttendanceScheduleForCalculation = {
+  partTime?: boolean;
   endDayOffset?: 0 | 1;
   startTime: string;
   endTime: string;
@@ -94,6 +95,10 @@ export function calculateAttendanceVarianceWithWorkSegments(input: {
   workSegments?: AttendanceWorkSegment[];
   workIntervals?: AttendanceWorkInterval[];
 }): AttendanceVarianceWithWorkSegments;
+export function partTimeOvertimeMinutes(workedMinutes: number, premiumMinutes?: number): number;
+export function calculateAttendancePay(input: Parameters<typeof calculateAttendanceVarianceWithWorkSegments>[0] & {
+  partTimePremium?: boolean;
+}): AttendanceVarianceWithWorkSegments & { regularWorkedMinutes: number };
 export function classifyAttendanceExceptions(
   variance: AttendanceVariance,
   classifications: AttendanceExceptionClassification[] | undefined,

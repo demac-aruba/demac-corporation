@@ -147,7 +147,9 @@ function calculateAttendanceVariance(input) {
   );
   const remainingAfterClockGaps = Math.max(0, remainingAfterLateArrival - earlyDepartureMinutes);
 
-  const extendedBreakMinutes = Math.min(
+  // Flexible shifts may expand from a no-lunch schedule to a full day.
+  // A declared unpaid break already reduced workedMinutes. It is not leave.
+  const extendedBreakMinutes = schedule.partTime ? 0 : Math.min(
     remainingAfterClockGaps,
     Math.max(0, actualBreakMinutes - expectedBreakMinutes),
   );
@@ -332,6 +334,35 @@ function calculateAttendanceVarianceWithWorkSegments(input) {
   };
 }
 
+// Work outside the planned window and overtime eligible for a premium are
+// different measures on flexible days. Apply the daily cap once, after the
+// union of manual intervals and work-order evidence, in integer minutes.
+function partTimeOvertimeMinutes(workedMinutes, premiumMinutes = 0) {
+  return Math.max(0, workedMinutes - 8 * 60, premiumMinutes);
+}
+
+function calculateAttendancePay(input) {
+  if (input.schedule.partTime && !input.workIntervals?.length && hasValidWorkedTimeRange(input.clockInTime, input.clockOutTime)) {
+    const pause = input.breakMinutes;
+    if (!Number.isInteger(pause) || pause < 0 || pause >= minutesBetween(input.clockInTime, input.clockOutTime)) {
+      throw new Error('Break minutes must be a whole number smaller than the work interval.');
+    }
+  }
+  const variance = calculateAttendanceVarianceWithWorkSegments(input);
+  const scheduledWorked = Math.max(0, input.schedule.scheduledMinutes - variance.missingScheduledMinutes);
+  if (!input.schedule.partTime) return { ...variance, regularWorkedMinutes: scheduledWorked };
+
+  // If an operator explicitly approves outside-shift premiums, count only
+  // net extension minutes. Never add the same minutes again at the 8 h cap.
+  // A break on the manual clock interval cannot consume a separate order.
+  const manualWorked = variance.workedMinutes - variance.workSegmentMinutes;
+  const manualOutside = variance.overtimeMinutes - variance.workSegmentOvertimeMinutes;
+  const netExtension = Math.min(manualOutside, Math.max(0, manualWorked - scheduledWorked))
+    + variance.workSegmentOvertimeMinutes;
+  const overtimeMinutes = partTimeOvertimeMinutes(variance.workedMinutes, input.partTimePremium ? netExtension : 0);
+  return { ...variance, overtimeMinutes, regularWorkedMinutes: variance.workedMinutes - overtimeMinutes };
+}
+
 // Opt-in attendance intervals. The legacy calculation above is unchanged for every
 // existing record without these fields. Off-duty gaps are never worked minutes.
 function normalizeAttendanceIntervals(intervals) {
@@ -359,13 +390,14 @@ function calculateSplitAttendance(input) {
   const scheduled = Math.max(0, Number(schedule.scheduledMinutes) || 0);
   const scheduleStart = minutesOfDay(schedule.startTime), scheduleEnd = scheduledEndMinute(schedule);
   const expectedBreak = scheduledBreakMinutes(schedule);
-  let insideWorked = 0, outsideWorked = 0, earlyStart = 0, lateFinish = 0;
+  let insideWorked = 0, outsideWorked = 0, earlyStart = 0, lateFinish = 0, insideBreak = 0;
   for (const row of rows) {
     const inside = scheduled > 0 && scheduleStart !== undefined && scheduleEnd !== undefined
       ? Math.max(0, Math.min(row.end, scheduleEnd) - Math.max(row.start, scheduleStart)) : 0;
     // A duration-only break consumes regular-window time first, matching the
     // existing daily attendance policy. Outside-only intervals deduct their own break.
     const regularBreak = Math.min(inside, row.breakMinutes);
+    insideBreak += regularBreak;
     insideWorked += inside - regularBreak;
     outsideWorked += row.end - row.start - inside - (row.breakMinutes - regularBreak);
     if (scheduled > 0) {
@@ -379,7 +411,10 @@ function calculateSplitAttendance(input) {
   const evidenceMinutes = intervalMinutes(unique);
   const evidenceOvertime = intervalMinutes(outsideScheduleIntervals(unique, schedule));
   const regularMinutes = Math.min(scheduled, insideWorked);
-  const missing = Math.max(0, scheduled - regularMinutes);
+  // Exclude unplanned meal minutes from absence classification only. Do not
+  // fill actual clock gaps with early starts, late finishes or external work.
+  const unpaidBreak = schedule.partTime ? Math.max(0, insideBreak - expectedBreak) : 0;
+  const missing = Math.max(0, scheduled - regularMinutes - unpaidBreak);
   const extraInside = Math.max(0, insideWorked - scheduled);
   const first = rows[0], last = rows[rows.length - 1];
   return {
@@ -436,6 +471,8 @@ function overtimeRateTotals(entry) {
 }
 
 module.exports = {
+  partTimeOvertimeMinutes,
+  calculateAttendancePay,
   resolveAttendanceShift,
   attendanceExceptionKindLabel,
   attendanceExceptionTotals,

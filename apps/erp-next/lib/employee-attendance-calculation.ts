@@ -1,6 +1,7 @@
 export {
   attendanceExceptionKindLabel,
   attendanceExceptionTotals,
+  calculateAttendancePay,
   calculateAttendanceVariance,
   calculateAttendanceVarianceWithWorkSegments,
   classifyAttendanceExceptions,
