@@ -8,9 +8,13 @@ import styles from './documents.module.css';
 
 type Snapshot = { date: string; method: string; amountCents: number; status: string; reference: string };
 type History = {
-  createdBy: string; createdAt: string;
-  changes: { version:number; actorName:string; at:string; reason:string; before:Snapshot; after:Snapshot }[];
+  createdBy: string; createdByName?: string | null; createdAt: string;
+  changes: { version:number; actorId:string; actorName:string | null; at:string; reason:string; before:Snapshot; after:Snapshot }[];
+  refundNames?: Record<string,string | null>;
 };
+// Older responses only included an ID, or used it as the correction label.
+const operator = (uid: string, name?: string | null) =>
+  typeof name === 'string' && name.trim() && name.trim() !== uid && !name.includes('@') ? name.trim() : 'Name unavailable';
 const describe = (s: Snapshot) => [s.status === 'voided' ? 'VOID' : '', s.date, methodLabel[s.method], money(s.amountCents), s.reference].filter(Boolean).join(' · ');
 const when = (date: string) => new Date(date).toLocaleString('en-US', { timeZone: 'America/Aruba' });
 
@@ -82,13 +86,13 @@ export function PaymentReview({ doc, receipt, locked, onSubmit }: {
       </button>
     </div>
     {history && <div className={styles.entry}>
-      <p>Recorded by {history.createdBy} · {when(history.createdAt)} Aruba</p>
+      <p>Recorded by <strong>{operator(history.createdBy, history.createdByName)}</strong> · {when(history.createdAt)} Aruba</p>
       {history.changes.map(change => <div key={change.version}>
-        <strong>{change.actorName} · {when(change.at)} Aruba</strong>
+        <p>{change.after.status === 'voided' ? 'Voided' : 'Corrected'} by <strong>{operator(change.actorId, change.actorName)}</strong> · {when(change.at)} Aruba</p>
         <p>{describe(change.before)} → {describe(change.after)}</p>
         <p>Reason · {change.reason}</p>
       </div>)}
-      {refunds.map(event => <p key={event.id}>{event.number} · {event.createdBy} · {event.reason}</p>)}
+      {refunds.map(event => <p key={event.id}>{event.number} · {operator(event.createdBy, history.refundNames?.[event.id])} · {event.reason}</p>)}
     </div>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {operation && <form onSubmit={save} aria-label="Review payment">

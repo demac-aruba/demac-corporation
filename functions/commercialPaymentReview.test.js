@@ -63,6 +63,43 @@ test('Finance corrects a payment once and voids it with dated, attributable befo
   assert.deepEqual(await pages('get_bank_reconciliation','entries'),[]);
   assert.equal((await run('get_customer_balance',{customerId:'customer'})).amountDueCents,12500);
 });
+test('history resolves the original operator separately from a correction without exposing profiles or rewriting evidence',async()=>{
+  const {run,data,review,db,receipt}=await setup();
+  await review({operation:'edit',amount:'25',method:'pos',reference:'POS-1',receivedDate:second});
+  db.write('users/office',{active:false,role:'office',name:'  ',displayName:'Alex  Gómez',email:'private@example.invalid'});
+  db.write('users/finance',{active:true,role:'finance',name:'New name'});
+  const revision=db.revision;
+  const audit=await run('get_payment_history',{...data,createdBy:'finance',createdByName:'Client supplied'});
+  assert.equal(audit.createdBy,'office');
+  assert.equal(audit.createdByName,'Alex Gómez');
+  assert.equal(audit.changes[0].actorName,'Reviewer');
+  assert.equal(audit.changes[0].actorId,'finance');
+  assert.doesNotMatch(JSON.stringify(audit),/private@example|Client supplied|New name/);
+  assert.equal(db.revision,revision);
+  assert.equal(db.read('payments/'+receipt.id).createdByName,undefined);
+  await assert.rejects(run('get_payment_history',{...data,documentId:'different'}),{code:'failed-precondition'});
+});
+test('missing names and raw ID placeholders stay anonymous unless a matching profile is available',async()=>{
+  const {run,data,review,db,receipt}=await setup();
+  db.write('users/finance',{role:'finance',active:true});
+  await review({operation:'void',confirmed:true});
+  const audit=()=>run('get_payment_history',data);
+  const unknown=await audit();
+  assert.equal(unknown.createdByName,null);
+  assert.equal(unknown.changes[0].actorName,null);
+  db.write('users/finance',{role:'finance',active:true,displayName:'Correction Operator'});
+  db.write('users/office',{name:'office',displayName:'private@example.invalid'});
+  assert.equal((await audit()).changes[0].actorName,'Correction Operator');
+  assert.equal((await audit()).createdByName,null);
+  const path='payments/'+receipt.id;
+  const stored=db.read(path);
+  for (const uid of ['unknown','../finance','finance/other/operator','__bad__','',null]) {
+    db.write(path,{...stored,createdBy:uid});
+    assert.equal((await audit()).createdByName,null);
+  }
+  db.write(path,{...stored,createdByName:'Original Operator'});
+  assert.equal((await audit()).createdByName,'Original Operator');
+});
 test('duplicate references, original appointment payments, conflicting revisions and credits are protected',async()=>{
   const {run,id,review,db}=await setup();
   await run('record_invoice_payment',{invoiceId:id,expectedVersion:2,receivedDate:second,amount:'10',method:'transfer',reference:'Bank-B'});
@@ -88,6 +125,9 @@ test('real deposit refund has its own date, reference and signed cash across con
   assert.deepEqual(returned,await review(data,key));
   assert.equal(returned.adjustment.number,'DEMAC-DR-2026-000001');
   assert.equal(returned.document.balanceCents,9500);
+  const audit=await run('get_payment_history',{documentId:id,receiptId:receipt.id});
+  assert.equal(audit.createdByName,null);
+  assert.deepEqual(audit.refundNames,{[returned.adjustment.id]:'Reviewer'});
   assert.deepEqual(db.read('payments/'+receipt.id),receipt);
   await assert.rejects(review({...data,expectedVersion:4}),{code:'payment_reference'});
   await assert.rejects(review({...data,expectedVersion:4,reference:'RET-2',amount:'30.01'}),{code:'payment_balance'});

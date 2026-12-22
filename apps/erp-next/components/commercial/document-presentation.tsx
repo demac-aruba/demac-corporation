@@ -17,6 +17,9 @@ const paths = {
   arrow: 'M4 12h16m-6-6 6 6-6 6',
   plus: 'M5 12h14M12 5v14',
   refresh: 'M20 5v6h-6m6 0a8 8 0 1 0-1 6',
+  payment: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM2 10h20M6 15h4',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4M17 3v4M3 10h18M12 13v5M9.5 15.5h5',
+  edit: 'm15 5 4 4M4 16l-1 5 5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0Z',
 };
 export function Icon({ name }: { name: keyof typeof paths }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"

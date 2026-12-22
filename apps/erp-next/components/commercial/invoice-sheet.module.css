@@ -1,0 +1,183 @@
+/* The command bar and receipt history follow the ERP theme. The document
+   keeps the same white stock and ink colors as the customer PDF. */
+.invoice {
+  container: invoice / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.toolbar, .secondary, .primary, .paymentHead, .footer, .title {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  flex-wrap: wrap;
+}
+.toolbar, .paymentHead, .footer { justify-content: space-between; }
+.secondary:empty { display: none; }
+.secondary small { max-width: 16rem; }
+.primary { margin-left: auto; }
+.primary > button, .secondary > button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: .45rem;
+  min-height: 2.55rem;
+  font-size: .875rem;
+  font-weight: 650;
+  border-radius: 10px;
+  padding: .55rem .85rem;
+  box-shadow: none;
+}
+.primary > button:disabled, .secondary > button:disabled { opacity: .55; }
+.paymentForm {
+  display: grid;
+  gap: .85rem;
+  padding: 1rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  border-radius: 12px;
+}
+.paymentForm fieldset { min-width: 0; }
+.paymentForm button { min-height: 2.45rem; font-size: .85rem; font-weight: 650; }
+.paymentHead { font-size: .96rem; }
+.paymentHead span { font-weight: 650; }
+.paper {
+  --ink: #102841;
+  --note: #475e75;
+  --blue: #1258b9;
+  --rule: #d5e1ec;
+  margin-inline: auto;
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.2rem;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: clamp(1rem, 3cqi, 2.4rem);
+  font-size: .96rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.letterhead, .heading, .bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 33%);
+  align-items: start;
+  gap: 1.2rem;
+}
+.letterhead {
+  align-items: center;
+  border-bottom: 2px solid var(--blue);
+  padding-bottom: 1rem;
+}
+.letterhead img { width: min(13.6rem, 100%); height: auto; display: block; }
+.letterhead address { font-size: .86rem; font-style: normal; text-align: right; color: var(--note); }
+.title { margin-bottom: .75rem; gap: .8rem; }
+.title > :first-child {
+  text-transform: uppercase;
+  color: var(--blue);
+  font-weight: 780;
+  font-size: 1.7rem;
+  line-height: 1.05;
+  letter-spacing: .012em;
+}
+.status {
+  display: inline-flex;
+  gap: .4rem;
+  align-items: center;
+  font-size: .78rem;
+  padding: .25rem .67rem;
+  border-radius: 1rem;
+  color: #925109;
+  background: #fff2d6;
+  font-weight: 680;
+}
+.status::before { content: ''; width: .4rem; height: .4rem; border-radius: 50%; background: currentColor; }
+.status[data-tone='paid'] { background: #dff7ec; color: #076247; }
+.status[data-tone='alert'] { background: #ffe9ed; color: #a01d33; }
+.caption, .billTo { text-transform: uppercase; font-size: .72rem; font-weight: 750; letter-spacing: .075em; color: var(--note); }
+.billTo { margin-bottom: .18rem; }
+.heading strong { font-size: 1.06rem; }
+.heading p { color: var(--note); font-size: .915rem; }
+.dates, .totals { display: grid; gap: .34rem; }
+.dates > div, .totals > :is(strong,span) {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .65rem;
+  color: var(--note);
+  font-size: .925rem;
+}
+.dates span { flex-shrink: 0; }
+.dates h2, .dates b, .totals b { text-align: right; color: var(--ink); font-weight: 620; }
+.dates h2 { font-size: 1.02rem; font-weight: 750; }
+.paper .items :is(th,td) { padding: .8rem 1rem; border-color: var(--rule); }
+.paper .items th { background: #def1ff; color: var(--blue); border: 0; font-weight: 700; font-size: .85rem; }
+.items :is(td,th):not(:first-child) { white-space: nowrap; text-align: right; }
+.items :is(td,th):first-child { width: 100%; }
+.items td:last-child { font-weight: 700; }
+.paper .items td small {
+  color: var(--note);
+  font-size: .86rem;
+  max-width: 96ch;
+  white-space: pre-line;
+  line-height: 1.5;
+}
+.paper .items td .account { font-size: .77rem; margin-top: .6rem; color: #566b82; }
+.bottom { align-items: start; }
+.notes { display: grid; gap: .8rem; white-space: pre-line; }
+.bank { border-left: 3px solid var(--blue); padding: .35rem 1rem; font-size: .89rem; }
+.bank strong { display: block; margin: .25rem 0; }
+.bank p { color: var(--note); }
+.bank b { margin-left: .4rem; color: var(--ink); }
+.totals > :is(strong,span) { padding: .1rem .85rem; }
+.totals > strong { color: var(--ink); }
+.totals > .balance { background: #e9f5ff; font-size: 1.075rem; padding-block: .68rem; margin-top: .2rem; }
+.totals .balance b { color: var(--blue); font-weight: 780; }
+.totals p { color: #9b1d33; }
+.footer { border-top: 1px solid var(--rule); padding-top: .8rem; color: var(--note); font-size: .78rem; }
+.receipts h3 { padding-block: .4rem .7rem; }
+@container invoice (max-width: 58rem) {
+  .toolbar { flex-direction: column-reverse; align-items: flex-start; }
+  .primary { margin-left: 0; }
+}
+@container invoice (max-width: 44rem) {
+  .paper { gap: .95rem; }
+  .heading, .bottom { grid-template-columns: minmax(0,1fr); gap: .85rem; }
+  .title { margin-bottom: .55rem; }
+  .letterhead { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .6rem; }
+  .letterhead address { font-size: .72rem; }
+  .notes:empty { display: none; }
+  .totals { grid-row: 1; }
+  .paper .items thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .items, .items tbody { display: block; }
+  .items tr { display: flex; flex-wrap: wrap; gap: .65rem; padding: .7rem 0; border-block: 1px solid var(--rule); }
+  .items tr + tr { border-top: 0; }
+  .paper .items td { border: 0; padding: 0; }
+  .items td:not(:first-child) { flex: auto; font-size: .86rem; }
+  .items td:nth-child(2) { text-align: left; }
+  .items td:not(:first-child)::before {
+    display: block; content: attr(data-label); color: var(--blue); font-size: .74rem; font-weight: 700;
+  }
+}
+@container invoice (max-width: 35rem) {
+  .toolbar > div { width: 100%; gap: .4rem; align-items: stretch; }
+  .primary > button, .secondary > button { flex: 1 1 auto; padding-inline: .55rem; font-size: .82rem; }
+  .primary > button { gap: .35rem; padding-inline: .35rem; flex: 1 1 45%; min-width: 0; white-space: normal; text-wrap: balance; }
+  .primary > button[aria-expanded] { flex-basis: 100%; }
+  .dates > div { font-size: .82rem; }
+  .dates h2 { font-size: .88rem; }
+  .totals > :is(strong,span) { padding-inline: .5rem; }
+  .footer { font-size: .72rem; }
+}
+@container invoice (max-width: 24rem) {
+  .letterhead { grid-template-columns: 1fr; }
+  .letterhead img { width: 10.7rem; }
+  .letterhead address { text-align: left; }
+  .bank b { display: block; margin-left: 0; }
+  .dates > div:first-child { flex-wrap: wrap; gap: .2rem; }
+  .title > :first-child { font-size: 1.38rem; }
+}

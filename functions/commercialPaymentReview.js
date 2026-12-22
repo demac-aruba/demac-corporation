@@ -26,6 +26,38 @@ function revisionCollection(root, receiptId) {
   return root.collection('paymentReviews').doc(receiptId).collection('revisions');
 }
 
+// A correction can have its own historical name. Original receipts normally
+// have only an operator ID. Resolve each missing label once, inside the
+// authorized history read, without accepting user IDs from the request.
+function operatorId(uid) {
+  return typeof uid === 'string' && uid.length > 0 && uid.length <= 180 &&
+    uid === uid.trim() && !/[/\\\x00-\x1f\x7f]/.test(uid) && !/^\.{1,2}$|^__.*__$/.test(uid);
+}
+function operatorName(uid, value) {
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/g,' ') : '';
+  return operatorId(uid) && name && name !== uid && !name.includes('@') && name !== '[object Object]'
+    ? name.slice(0,160) : null;
+}
+async function historyNames(db, tx, receipt, changes, refunds) {
+  const missing = new Set();
+  function collect(uid, name) {
+    if (operatorId(uid) && !operatorName(uid,name)) missing.add(uid);
+  }
+  collect(receipt.createdBy,receipt.createdByName);
+  for (const c of changes) collect(c.actorId,c.actorName);
+  for (const r of refunds) collect(r.createdBy,r.createdByName);
+  const names = new Map();
+  if (missing.size) {
+    const profiles = await tx.getAll(...Array.from(missing,uid=>db.collection('users').doc(uid)),
+      { fieldMask:['name','displayName'] });
+    for (const profile of profiles) {
+      const user = profile.data();
+      names.set(profile.id, operatorName(profile.id,user?.name) || operatorName(profile.id,user?.displayName));
+    }
+  }
+  return (uid,name) => operatorName(uid,name) || names.get(uid) || null;
+}
+
 async function paymentHistory({ db, root, tx, data }) {
   const receiptId = identifier(data.receiptId);
   const receipt = (await tx.get(db.collection('payments').doc(receiptId))).data();
@@ -37,7 +69,21 @@ async function paymentHistory({ db, root, tx, data }) {
   const changes = snapshots.docs.map(d => d.data()).sort((a,b) => a.version-b.version);
   check(changes.length === rev && changes.every((c,i) =>
     c.version === i+1 && c.receiptId === receiptId && c.documentId === data.documentId));
-  return { changes, createdBy:receipt.createdBy, createdAt:receipt.createdAt };
+  let refunds = [];
+  if (receipt.estimateId) {
+    const estimate = (await tx.get(root.collection('documents').doc(data.documentId))).data();
+    check(estimate?.id === receipt.estimateId && estimate.type === 'estimate' &&
+      estimate.customerId === receipt.customerId && (estimate.propertyId || '') === (receipt.propertyId || ''));
+    const entries = estimate.depositRefunds ?? [];
+    check(Array.isArray(entries) && entries.length <= 100);
+    refunds = entries.filter(event => event?.originalReceiptId === receiptId);
+  }
+  const name = await historyNames(db,tx,receipt,changes,refunds);
+  return {
+    createdBy:receipt.createdBy, createdByName:name(receipt.createdBy,receipt.createdByName), createdAt:receipt.createdAt,
+    changes:changes.map(c=>({...c,actorName:name(c.actorId,c.actorName)})),
+    refundNames:Object.fromEntries(refunds.map(r=>[r.id,name(r.createdBy,r.createdByName)])),
+  };
 }
 
 // The estimate is the internal counterpart of every numbered cash outflow.
