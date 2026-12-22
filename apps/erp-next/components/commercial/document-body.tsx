@@ -1,15 +1,17 @@
 import type { DocumentRead } from './documents-detail';
 import { customerDates, customerText, invoiceBrand, remainingTerms } from './document-pdf';
-import { money, paymentStatus, saleQuantity, saleRate } from './documents-types';
+import { documentLabel, money, paymentStatus, saleQuantity, saleRate } from './documents-types';
 import styles from './documents.module.css';
 import sheet from './invoice-sheet.module.css';
 
 type Props = { result: DocumentRead; canClassify: boolean; discountCents: number };
 
-function InvoiceHeading({ result }: Pick<Props, 'result'>) {
+function DocumentHeading({ result }: Pick<Props, 'result'>) {
   const doc = result.document;
+  const label = documentLabel[doc.type];
   const status = paymentStatus({ ...doc, ...result.paymentSummary, paymentWarning: result.paymentWarning });
-  const tone = ['Paid', 'Fully credited', 'No charge'].includes(status) ? 'paid'
+  const tone = status === 'Issued' ? 'issued'
+    : ['Approved', 'Invoiced', 'Paid', 'Fully credited', 'No charge'].includes(status) ? 'paid'
     : status.startsWith('Overdue') || status === 'Check balance' ? 'alert' : 'open';
   const dates = customerDates({ ...doc, draft: false });
   return <>
@@ -22,7 +24,7 @@ function InvoiceHeading({ result }: Pick<Props, 'result'>) {
     <div className={sheet.heading}>
       <div>
         <div className={sheet.title}>
-          <span>Invoice</span>
+          <span>{label}</span>
           <span className={sheet.status} data-tone={tone}>{status}</span>
         </div>
         <div className={sheet.billTo}>Bill to</div>
@@ -30,7 +32,7 @@ function InvoiceHeading({ result }: Pick<Props, 'result'>) {
         {doc.propertyName && <p>{customerText(doc.propertyName)}</p>}
       </div>
       <div className={sheet.dates}>
-        <div><span>Invoice no.</span><h2>{doc.number}</h2></div>
+        <div><span>{label} no.</span><h2>{doc.number}</h2></div>
         {dates.map(field => <div key={field.label}><span>{field.label}</span><b>{field.value}</b></div>)}
       </div>
     </div>
@@ -40,18 +42,17 @@ function InvoiceHeading({ result }: Pick<Props, 'result'>) {
 export function DocumentBody({ result, canClassify, discountCents }: Props) {
   const { document: doc, paymentSummary: summary } = result;
   const invoice = doc.type === 'invoice';
-  const terms = invoice ? remainingTerms({ ...doc, draft: false }) : doc.terms;
+  const terms = remainingTerms({ ...doc, draft: false });
   const transfer = invoice && invoiceBrand.account && summary && summary.balanceCents > 0 &&
     !result.paymentWarning && !doc.paymentWarning && paymentStatus({ ...doc, ...summary }) !== 'Check balance';
   const items = (
     <div className={styles.scroll}>
-      <table className={invoice ? sheet.items : undefined}>
+      <table className={sheet.items}>
         <thead>
           <tr>
-            <th>{invoice ? 'Product / Service' : 'Item'}</th>
-            {!invoice && canClassify && <th>Income account</th>}
+            <th>Product / Service</th>
             <th>Qty.</th>
-            <th>{invoice ? 'Rate' : 'Price'}</th>
+            <th>Rate</th>
             {discountCents > 0 && <th>Discount</th>}
             <th>Amount</th>
           </tr>
@@ -61,11 +62,10 @@ export function DocumentBody({ result, canClassify, discountCents }: Props) {
             const account = line.account ? line.account.code + ' · ' + line.account.name : line.accountId;
             return <tr key={line.id}>
               <td>
-                {invoice ? <strong>{customerText(line.label)}</strong> : line.label}
-                {line.description && <small>{invoice ? customerText(line.description) : line.description}</small>}
-                {invoice && canClassify && account && <small className={sheet.account}>Income account · {account}</small>}
+                <strong>{customerText(line.label)}</strong>
+                {line.description && <small>{customerText(line.description)}</small>}
+                {canClassify && account && <small className={sheet.account}>Income account · {account}</small>}
               </td>
-              {!invoice && canClassify && <td>{account}</td>}
               <td data-label="Qty.">{saleQuantity(line)}</td>
               <td data-label="Rate">{saleRate(line)}</td>
               {discountCents > 0 && <td data-label="Discount">{line.discountCents ? money(line.discountCents) : '—'}</td>}
@@ -77,12 +77,12 @@ export function DocumentBody({ result, canClassify, discountCents }: Props) {
     </div>
   );
   const totals = (
-    <div className={invoice ? sheet.totals : styles.summary}>
+    <div className={sheet.totals}>
       {discountCents > 0 && <>
         <span>Subtotal <b>{money(doc.totalCents + discountCents)}</b></span>
         <span>Discounts <b>−{money(discountCents)}</b></span>
       </>}
-      <strong>Total <b>{money(doc.totalCents)}</b></strong>
+      <strong className={!invoice && (!summary || doc.status === 'converted') ? sheet.balance : undefined}>Total <b>{money(doc.totalCents)}</b></strong>
       {!!doc.creditedCents && <>
         <span>Credit notes <b>−{money(doc.creditedCents)}</b></span>
         <strong>Net sales <b>{money(doc.totalCents - doc.creditedCents)}</b></strong>
@@ -92,28 +92,17 @@ export function DocumentBody({ result, canClassify, discountCents }: Props) {
         {!!doc.refundedCents && <span>Refunded <b>{money(doc.refundedCents)}</b></span>}
         {!!doc.refundDueCents && <strong>Refund due <b>{money(doc.refundDueCents)}</b></strong>}
         {!invoice && doc.status === 'converted'
-          ? <p>See the linked invoice for the current balance.</p>
-          : <strong className={invoice ? sheet.balance : undefined}>
+          ? <p className={sheet.linked}>See the linked invoice for the current balance.</p>
+          : <strong className={sheet.balance}>
               {summary.balanceCents < 0 ? 'Credit' : 'Balance'} <b>{money(Math.abs(summary.balanceCents))}</b>
             </strong>}
       </>}
       {result.paymentWarning && <p role="alert">{result.paymentWarning}</p>}
     </div>
   );
-  if (!invoice) return <>
-    <div className={styles.meta}>
-      <span>Customer<strong>{doc.customerName}</strong></span>
-      {doc.propertyName && <span>Property<strong>{doc.propertyName}</strong></span>}
-      <span>Issue date<strong>{doc.date}</strong></span>
-      {doc.dueDate && <span>Valid until<strong>{doc.dueDate}</strong></span>}
-    </div>
-    {items}
-    {totals}
-    {terms && <p>{terms}</p>}
-  </>;
   return (
-    <article className={sheet.paper} aria-label="Invoice details">
-      <InvoiceHeading result={result} />
+    <article className={sheet.paper} aria-label={documentLabel[doc.type] + ' details'}>
+      <DocumentHeading result={result} />
       {items}
       <div className={sheet.bottom}>
         <div className={sheet.notes}>

@@ -14,7 +14,6 @@ import {
   parseAfl,
   saleQuantity,
   invoiceDueDate,
-  paymentStatus,
   type CommercialDocument,
   type SaleLine,
   type SourceReceipt,
@@ -292,11 +291,10 @@ export function DocumentDetail({
   access,
   locked,
   onSubmit,
-  reload,
   edit,
   schedule,
   nextAction,
-}: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void; schedule?: () => void; nextAction?: NextAction }) {
+}: Shared & { result: DocumentRead; access: Access; edit: () => void; schedule?: () => void; nextAction?: NextAction }) {
   const doc = result.document;
   const canConvert = access.canSell && doc.type === 'estimate' && !doc.invoiceId && !result.paymentWarning &&
     (doc.status === 'issued' || (doc.status === 'approved' && !!result.paymentSummary));
@@ -392,48 +390,38 @@ export function DocumentDetail({
       startOutput={nextAction === 'output'} />
   );
   const management = (
-      <>
-        {schedule && (
-          <button type="button" className="btn" disabled={locked || !!mode} onClick={schedule}>
-            {!estimate && <Icon name="calendar" />}Schedule Appointment
-          </button>
-        )}
-        {access.canSell && doc.status === 'issued' && (estimate || result.canEditInvoice) && (
-          <>
-            <button
-              type="button"
-              className="btn"
-              disabled={locked || !!mode || (discountCents > 0 && !access.canDiscount)}
-              onClick={edit}
-            >
-              {!estimate && <Icon name="edit" />}Edit {documentLabel[doc.type]}
-            </button>
-            {discountCents > 0 && !access.canDiscount && (
-              <small>Only Finance or Management can edit a discounted {doc.type}.</small>
-            )}
-          </>
-        )}
-        {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
-          <button type="button" disabled={locked} className="btn primary" onClick={() => open('approve')}>
-            Record Approval
-          </button>
-        )}
-        {access.canSell && estimate && !doc.invoiceId && doc.status !== 'converted' && (
+    <>
+      {schedule && (
+        <button type="button" className="btn" disabled={locked || !!mode} onClick={schedule}>
+          <Icon name="calendar" />Schedule Appointment
+        </button>
+      )}
+      {access.canSell && doc.status === 'issued' && (estimate || result.canEditInvoice) && (
+        <>
           <button
             type="button"
-            className="btn primary"
-            disabled={locked || !canConvert}
-            onClick={() => open(doc.status === 'approved' ? 'convert' : 'approve', true)}
+            className="btn"
+            disabled={locked || !!mode || (discountCents > 0 && !access.canDiscount)}
+            onClick={edit}
           >
-            Convert to Invoice
+            <Icon name="edit" />Edit {documentLabel[doc.type]}
           </button>
-        )}
-      </>
+          {discountCents > 0 && !access.canDiscount && (
+            <small>Only Finance or Management can edit a discounted {doc.type}.</small>
+          )}
+        </>
+      )}
+      {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
+        <button type="button" disabled={locked || !!mode} className="btn" onClick={() => open('approve')}>
+          <Icon name="approve" />Record Approval
+        </button>
+      )}
+    </>
   );
   const collect = canCollect && (
-    <button type="button" className={estimate ? 'btn' : 'btn primary'} disabled={locked || mode === 'payment'}
+    <button type="button" className={estimate ? 'btn' : 'btn primary'} disabled={locked || !!mode}
       aria-expanded={mode === 'payment'} onClick={() => open('payment')}>
-      {estimate ? 'Record Deposit' : <><Icon name="payment" />Record Payment</>}
+      <Icon name="payment" />{estimate ? 'Record Deposit' : 'Record Payment'}
     </button>
   );
   const body = (
@@ -443,44 +431,40 @@ export function DocumentDetail({
       {doc.sourceEstimateId && (
         <a href={'/estimates/?id=' + encodeURIComponent(doc.sourceEstimateId)}>View Original Estimate</a>
       )}
-      {doc.invoiceId && (
-        <a href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>View Linked Invoice</a>
-      )}
       {doc.sourceAppointmentId && (
         <p>Linked appointment · {doc.sourceAppointmentId}. Record additional payments from the appointment.</p>
       )}
     </>
   );
   return (
-    <section className={estimate ? styles.panel : styles.panel + ' ' + sheet.invoice}>
-      {estimate ? <>
-        <header className={styles.panelHead}>
-          <div>
-            <h2>{doc.number}</h2>
-            <p>{documentLabel[doc.type]} · {paymentStatus({ ...doc, ...summary, paymentWarning: result.paymentWarning })}</p>
-          </div>
-          <div className={styles.actions}>
-            <button className="btn" type="button" disabled={locked} onClick={reload}>Refresh</button>
-            {outputs}
-          </div>
-        </header>
-        {body}
-        <div className={styles.actions}>{management}{collect}</div>
-      </> : (
-        <div role="group" aria-label="Invoice actions" className={sheet.toolbar}>
-          <div className={sheet.secondary}>{management}</div>
-          <div className={sheet.primary}>{outputs}{collect}</div>
+    <section className={styles.panel + ' ' + sheet.invoice}>
+      <div role="group" aria-label={documentLabel[doc.type] + ' actions'} className={sheet.toolbar}>
+        <div className={sheet.secondary}>{management}{estimate && collect}</div>
+        <div className={sheet.primary}>
+          {outputs}
+          {!estimate && collect}
+          {estimate && access.canSell && !doc.invoiceId && doc.status !== 'converted' && (
+            <button type="button" className="btn primary" disabled={locked || !canConvert || !!mode}
+              onClick={() => open(doc.status === 'approved' ? 'convert' : 'approve', true)}>
+              <Icon name="convert" />Convert to Invoice
+            </button>
+          )}
+          {doc.invoiceId && (
+            <a className="btn" href={'/invoices/?id=' + encodeURIComponent(doc.invoiceId)}>
+              View Linked Invoice<Icon name="arrow" />
+            </a>
+          )}
         </div>
-      )}
+      </div>
       {error && (
         <p role="alert" className={styles.error}>
           {error}
         </p>
       )}
       {mode && (
-        <form onSubmit={submit} aria-label={estimate ? 'Estimate action' : 'Record Payment'} className={estimate ? undefined : sheet.paymentForm}>
-          {!estimate && summary && <div className={sheet.paymentHead}>
-            <strong>Record payment · {doc.customerName}</strong>
+        <form onSubmit={submit} aria-label={estimate ? 'Estimate action' : 'Record Payment'} className={sheet.paymentForm}>
+          {mode === 'payment' && summary && <div className={sheet.paymentHead}>
+            <strong>{estimate ? 'Record deposit' : 'Record payment'} · {doc.customerName}</strong>
             <span>Outstanding {money(summary.balanceCents)}</span>
           </div>}
           <fieldset disabled={locked} className={styles.fields}>
@@ -599,12 +583,12 @@ export function DocumentDetail({
           </fieldset>
         </form>
       )}
-      {!estimate && body}
+      {body}
       {receipts.length > 0 && (
-        <div className={estimate ? undefined : sheet.receipts}>
+        <div className={sheet.receipts}>
           <h3>{estimate ? 'Recorded Deposits' : 'Recorded Payments'}</h3>
           {receipts.map((r) => (
-            <div className={estimate ? styles.entry : styles.receipt} key={[doc.id,doc.version,r.id].join('/')}>
+            <div className={styles.receipt} key={[doc.id,doc.version,r.id].join('/')}>
               <p>
                 {r.status === 'voided' && 'VOID · '}
                 {r.number && <><strong>{r.number}</strong> · </>}
