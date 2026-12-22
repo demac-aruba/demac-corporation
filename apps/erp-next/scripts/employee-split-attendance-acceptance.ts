@@ -184,7 +184,7 @@ async function main() {
       assert.deepEqual([saved.scheduledWorkHours, saved.workedMinutes, saved.regularHours, saved.overtimeMinutes], [5, 555, 8, 75]);
       assert.deepEqual([saved.noWorkNoPayHours, saved.paidFreeHours, saved.attendanceExceptions], [0, 0, []]);
       assert.deepEqual(overtimeRateTotals(saved), { at150: 75, at200: 0, unassigned: 0, requiresReview: false });
-      const count = commits;
+      const count: number = commits;
       await saveAttendanceDay(request);
       assert.equal(commits, count, 'A retry must not add another record');
       const totals = summarizeEmployee({ employee: worker, operations, period: payrollPeriodFromDates(day, day),
