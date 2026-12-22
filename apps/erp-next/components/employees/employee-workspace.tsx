@@ -11,6 +11,7 @@ import {
 import {
   ATTENDANCE_STATUS_LABELS,
   dateKey,
+  employmentOverlapsPayrollPeriod,
   hasAttendanceTimeChange,
   hasRecordedWork,
   usesRecordedWork,
@@ -113,8 +114,7 @@ export function EmployeeWorkspace() {
       setOperations(canonical);
       const active = canonical.staffProfiles.filter((profile) => profile.active !== false);
       const first = active[0] ?? canonical.staffProfiles[0];
-      setSelectedEmployeeId((current) => active.some((profile) => profile.id === current) ? current : first?.id ?? '');
-      setAdvanceDraft((current) => ({ ...current, employeeId: active.some((profile) => profile.id === current.employeeId) ? current.employeeId : '' }));
+      setSelectedEmployeeId((current) => canonical.staffProfiles.some((profile) => profile.id === current) ? current : first?.id ?? '');
       if (canManageSensitiveAttendance) {
         try { setAttendance(await loadEmployeeAttendanceState()); setPayrollLoaded(true); }
         catch (cause) { setPayrollLoaded(false); setError(`Attendance/payroll records are restricted or unavailable: ${errorText(cause)}`); }
@@ -149,6 +149,14 @@ export function EmployeeWorkspace() {
   const employees = useMemo(() => (operations?.staffProfiles ?? []).filter(profile => tab === 'calendar'
     ? belongsToPayrollPeriod(profile, period.start, period.end, attendance.timesheets)
     : profile.active !== false), [operations, tab, period, attendance.timesheets]);
+  // Report evidence may retain an archived employee. Only employment
+  // overlapping this specific period qualifies them for a new advance.
+  const profilesById = useMemo(() => new Map(operations?.staffProfiles.map(profile => [profile.id, profile] as const)), [operations]);
+  const advanceEmployees = useMemo(() => canManageSensitiveAttendance && payrollLoaded
+    ? (operations?.staffProfiles ?? []).filter(profile => employmentOverlapsPayrollPeriod(profile, period.start, period.end))
+    : [], [operations, period, canManageSensitiveAttendance, payrollLoaded]);
+  const advanceEmployee = advanceEmployees.find(profile => profile.id === advanceDraft.employeeId);
+  const advanceDateInPeriod = advanceDraft.date >= period.start && advanceDraft.date <= period.end;
   const selectedEmployee = allEmployees ? null : employees.find((profile) => profile.id === selectedEmployeeId) ?? employees[0] ?? null;
   const bonusReport = useMemo(() => payrollBonusReport(attendance.payrollSettings, operations?.staffProfiles ?? [], period), [attendance.payrollSettings, operations?.staffProfiles, period]);
   const accountingEmployees = useMemo(() => payrollReportEmployees(
@@ -235,7 +243,9 @@ export function EmployeeWorkspace() {
   }), { overtime: 0, ao: 0, vacation: 0, nwnp: 0, advances: 0 }), [periodSummaries]);
 
   const periodAdvances = useMemo(() => (attendance.advances ?? []).filter((advance) => activeSalaryAdvance(advance) && advance.payrollPeriodId === period.id).sort((a, b) => b.date.localeCompare(a.date)), [attendance.advances, period.id]);
-  const ledgerAdvances = useMemo(() => (attendance.advances ?? []).filter((advance) => advance.payrollPeriodId === period.id && (!advanceDraft.employeeId || advance.employeeId === advanceDraft.employeeId)).sort((a, b) => b.date.localeCompare(a.date)), [attendance.advances, period.id, advanceDraft.employeeId]);
+  const ledgerAdvances = useMemo(() => !canManageSensitiveAttendance || !payrollLoaded ? [] : (attendance.advances ?? [])
+    .filter(advance => advance.payrollPeriodId === period.id && (!advanceEmployee || advance.employeeId === advanceEmployee.id))
+    .sort((a, b) => b.date.localeCompare(a.date)), [attendance.advances, period.id, advanceEmployee, canManageSensitiveAttendance, payrollLoaded]);
   const visibleActiveAdvances = ledgerAdvances.filter(activeSalaryAdvance);
   const selectedSummary = periodSummaries.find((summary) => summary.employee.id === selectedEmployee?.id);
   const calendarSummary = allEmployees ? periodSummaries.reduce((sum, row) => ({
@@ -334,15 +344,25 @@ export function EmployeeWorkspace() {
     await load(false);
   }
 
+  function selectPayrollDate(date: string) {
+    const next = payrollPeriodBounds(date);
+    if (next.id !== period.id) {
+      // Do not carry a former employee, an amount or a receipt into another payroll.
+      setAdvanceDraft({ employeeId: '', date: today >= next.start && today <= next.end ? today : next.end,
+        amount: '', method: 'Bank Transfer', reference: '', notes: '' });
+      setMessage('');
+      if (tab === 'advances' && payrollLoaded) setError('');
+    }
+    setPeriodAnchor(date);
+    setSelectedDate(date);
+  }
+
   function movePayrollPeriod(offset: number) {
-    const shifted = shiftPayrollPeriod(payrollPeriodFromDates(period.start, period.end), offset);
-    setPeriodAnchor(shifted.endDate);
-    setSelectedDate(shifted.endDate);
+    selectPayrollDate(shiftPayrollPeriod(payrollPeriodFromDates(period.start, period.end), offset).endDate);
   }
 
   function goToToday() {
-    setPeriodAnchor(today);
-    setSelectedDate(today);
+    selectPayrollDate(today);
   }
 
   function updateAttendanceClassification(kind: AttendanceExceptionKind, changes: { treatment?: AttendancePaymentTreatment; reason?: string }) {
@@ -420,15 +440,12 @@ export function EmployeeWorkspace() {
   }
 
   async function recordAdvance() {
-    if (!canManageSensitiveAttendance) return;
-    const employee = employees.find((profile) => profile.id === advanceDraft.employeeId);
-    if (!employee) return;
+    if (busy || !canManageSensitiveAttendance || !payrollLoaded || !advanceEmployee || !advanceDateInPeriod) return;
     setBusy(true); setError(''); setMessage('');
     try {
-      const saved = await saveSalaryAdvance({ employee, date: advanceDraft.date, amount: Number(advanceDraft.amount), method: advanceDraft.method, reference: advanceDraft.reference, notes: advanceDraft.notes, recordedByUserId: principal.userId, recordedByName: principal.displayName });
+      const saved = await saveSalaryAdvance({ employee: advanceEmployee, payrollPeriodId: period.id, date: advanceDraft.date, amount: Number(advanceDraft.amount), method: advanceDraft.method, reference: advanceDraft.reference, notes: advanceDraft.notes, recordedByUserId: principal.userId, recordedByName: principal.displayName });
       setAttendance((current) => ({ ...current, advances: [...(current.advances ?? []), saved] }));
-      setAdvanceDraft((current) => ({ ...current, amount: '', reference: '', notes: '' }));
-      setPeriodAnchor(advanceDraft.date);
+      setAdvanceDraft(current => current === advanceDraft ? { ...current, amount: '', reference: '', notes: '' } : current);
       setMessage('Salary advance recorded. No automatic payroll deduction was applied.');
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
@@ -437,7 +454,7 @@ export function EmployeeWorkspace() {
   if (loading) return <div className={styles.loadingCard}>Loading Employees…</div>;
   if (!operations) return <div className={styles.error}>Employee registry is unavailable. {error}</div>;
 
-  const profileEmployee = profileTargetId === undefined || profileTargetId === null ? null : operations.staffProfiles.find((profile) => profile.id === profileTargetId) ?? null;
+  const profileEmployee = profileTargetId === undefined || profileTargetId === null ? null : profilesById.get(profileTargetId) ?? null;
 
   return (
     <div className={styles.workspace}>
@@ -505,7 +522,7 @@ export function EmployeeWorkspace() {
             <div className={styles.avatarLarge}>{allEmployees ? 'ALL' : selectedEmployee ? initials(staffDisplayName(selectedEmployee)) : '—'}</div>
             <div className={styles.employeeIdentityCopy}>
               <div className={styles.employeeNameLine}><strong>{allEmployees ? 'Todos' : selectedEmployee ? staffDisplayName(selectedEmployee) : 'No employee selected'}</strong>{selectedEmployee && <span className={styles.activeStatus}>{selectedEmployee.active === false ? 'Former employee' : <><i />Active</>}</span>}</div>
-              <div className={styles.employeeSubline}>{allEmployees ? `${employees.length} active employees · Select a day for the breakdown` : `${selectedEmployee?.role ?? selectedEmployee?.employeeType ?? 'Employee'} · ${selectedSummary?.vanLabel ?? 'UNASSIGNED'}`}</div>
+              <div className={styles.employeeSubline}>{allEmployees ? `${employees.length} employees in this period · Select a day for the breakdown` : `${selectedEmployee?.role ?? selectedEmployee?.employeeType ?? 'Employee'} · ${selectedSummary?.vanLabel ?? 'UNASSIGNED'}`}</div>
               <select className={styles.changeEmployee} aria-label="Calendar employee" value={allEmployees ? '' : selectedEmployee?.id ?? ''} onChange={(event) => { setAllEmployees(!event.target.value); if (event.target.value) setSelectedEmployeeId(event.target.value); }}><option value="">Todos</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{staffDisplayName(employee)} · {employee.role ?? employee.employeeType ?? 'Employee'}</option>)}</select>
             </div>
           </div>
@@ -577,7 +594,9 @@ export function EmployeeWorkspace() {
               {canManageSensitiveAttendance && payrollLoaded ? <div className={styles.dailySummary}><SummaryRow icon="timer" label="Total Overtime" value={hours(dailyTotals.overtime)} tone="orange" /><SummaryRow icon="timer" label="Regular overtime · 150%" value={hours(dailyTotals.overtime150)} tone="orange" /><SummaryRow icon="timer" label="Special overtime · 200%" value={hours(dailyTotals.overtime200)} tone="orange" /></div> : null}
             </section> : <><section className={styles.dailyCard}>
               <div className={styles.dailyHeader}><div><h2>Daily Record</h2><span>Selected Date</span><strong><Icon name="calendar" />{formatDate(selectedDate)}</strong><small>{selectedCalculation.error && draft?.attendanceShiftOverride ? 'Adjusted shift · calculation pending' : selectedSchedule?.label ?? 'No configured schedule'}</small></div><span className={styles.statusChip} data-tone={draft?.status ?? 'Present'}>{selectedRecord?.assumedRegular && !selectedRecord.entry ? 'Regular' : draft ? statusShort(draft.status) : 'No shift'}⌄</span></div>
-              {draft && selectedRecord ? <div className={styles.dailyForm}>
+              {selectedEmployee && !selectedRecord?.entry && !employmentOverlapsPayrollPeriod(selectedEmployee, selectedDate, selectedDate)
+                ? <p className={styles.notice}>No hours are scheduled outside the employment dates.</p>
+                : draft && selectedRecord ? <div className={styles.dailyForm}>
                 {selectedRecord.assumedRegular ? <div className={styles.notice}>Normal scheduled attendance is already counted automatically. Enter each work interval and only the breaks taken within it. Overtime starts after 8 hours worked.</div> : null}
                 <Field label="Status" full><select className={styles.control} value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value as AttendanceStatus, exceptionHours: ['Sick', 'Vacation', 'Absent'].includes(event.target.value) ? (draft.exceptionHours ?? selectedRecord.schedule.scheduledMinutes / 60) : undefined })}>{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{ATTENDANCE_STATUS_LABELS[status]}</option>)}</select></Field>
                 {['Sick', 'Vacation', 'Absent'].includes(draft.status) ? <Field label="Exception Hours" full><input className={styles.control} type="number" min="0" max={selectedRecord.schedule.scheduledMinutes / 60} step="0.25" value={draft.exceptionHours ?? ''} onChange={(event) => setDraft({ ...draft, exceptionHours: Number(event.target.value) })} /></Field> : null}
@@ -647,8 +666,20 @@ export function EmployeeWorkspace() {
       </> : null}
 
       {tab === 'advances' ? <div className={styles.advancesLayout}>
-        <section className={styles.advanceLedger}><div className={styles.sectionHeader}><div><span className={styles.sectionEyebrow}>Payroll input ledger</span><h2>Salary Advances</h2><p>Cash and bank-transfer advances tied to the selected payroll period.</p><div><button type="button" aria-label="Previous advance payroll period" onClick={() => movePayrollPeriod(-1)}>‹</button> <span>{period.start} → {period.end}</span> <button type="button" aria-label="Next advance payroll period" onClick={() => movePayrollPeriod(1)}>›</button> <button type="button" onClick={goToToday}>Current Period</button></div></div><span className={styles.totalPill}>{visibleActiveAdvances.length} active · {money(visibleActiveAdvances.reduce((sum, advance) => sum + advance.amount, 0))}</span></div><div className={styles.tableWrap}><table className={styles.advanceTable}><thead><tr><th>Date</th><th>Employee</th><th>Method</th><th>Reference</th><th>Amount</th><th>Recorded by</th><th>Actions</th></tr></thead><tbody>{ledgerAdvances.map((advance: EmployeeSalaryAdvance) => <tr key={advance.id}><td>{shortDate(advance.date)}</td><td>{advance.employeeName}</td><td><span className={styles.methodPill}>{advance.method}</span></td><td>{advance.reference || '—'}</td><td><strong>{money(advance.amount)}</strong></td><td>{advance.recordedByName || '—'}</td><td>{canManageSensitiveAttendance && payrollLoaded ? <PayrollInputActions kind="advance" record={advance} onSaved={(saved) => { setAttendance((current) => ({ ...current, advances: (current.advances ?? []).map((item) => item.id === saved.id ? saved : item) })); setMessage('Salary advance updated. The change is recorded in History.'); }} /> : null}</td></tr>)}</tbody></table></div>{!ledgerAdvances.length ? <div className={styles.empty}>{advanceDraft.employeeId ? 'No salary advances recorded for this employee in this payroll period.' : 'No salary advances recorded for this payroll period.'}</div> : null}</section>
-        <section className={styles.advanceFormCard}><span className={styles.sectionEyebrow}>New payroll input</span><h2>Record Salary Advance</h2><p>This records the advance only; it does not apply an automatic deduction.</p><div className={styles.dailyForm}><Field label="Employee" full><select className={styles.control} aria-label="Salary advance employee" value={advanceDraft.employeeId} onChange={(event) => setAdvanceDraft({ ...advanceDraft, employeeId: event.target.value })}><option value="">Todos</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{staffDisplayName(employee)} · {employee.role ?? employee.employeeType ?? 'Employee'}</option>)}</select></Field>{!advanceDraft.employeeId ? <p className={`${styles.fieldFull} ${styles.notice}`}>Showing advances for all employees. Select an employee to record a new advance.</p> : null}<Field label="Date"><input className={styles.control} type="date" value={advanceDraft.date} onChange={(event) => setAdvanceDraft({ ...advanceDraft, date: event.target.value })} /></Field><Field label="Amount (Afl.)"><input className={styles.control} type="number" min="0" step="0.01" value={advanceDraft.amount} onChange={(event) => setAdvanceDraft({ ...advanceDraft, amount: event.target.value })} /></Field><Field label="Method"><select className={styles.control} value={advanceDraft.method} onChange={(event) => setAdvanceDraft({ ...advanceDraft, method: event.target.value as SalaryAdvanceMethod })}><option value="Bank Transfer">Bank Transfer</option><option value="Cash">Cash</option></select></Field><Field label="Reference / Receipt"><input className={styles.control} value={advanceDraft.reference} onChange={(event) => setAdvanceDraft({ ...advanceDraft, reference: event.target.value })} placeholder="Optional reference" /></Field><Field label="Notes" full><textarea className={`${styles.control} ${styles.notes}`} value={advanceDraft.notes} onChange={(event) => setAdvanceDraft({ ...advanceDraft, notes: event.target.value })} placeholder="Reason or internal note…" /></Field><button className={styles.saveButton} type="button" disabled={busy || !canManageSensitiveAttendance || !payrollLoaded || !advanceDraft.employeeId || !advanceDraft.amount} onClick={() => void recordAdvance()}>{busy ? 'Saving…' : 'Record Advance'}</button></div></section>
+        <section className={styles.advanceLedger}><div className={styles.sectionHeader}><div><span className={styles.sectionEyebrow}>Payroll input ledger</span><h2>Salary Advances</h2><p>Cash and bank-transfer advances tied to the selected payroll period.</p><div><button type="button" disabled={busy} aria-label="Previous advance payroll period" onClick={() => movePayrollPeriod(-1)}>‹</button> <span>{period.start} → {period.end}</span> <button type="button" disabled={busy} aria-label="Next advance payroll period" onClick={() => movePayrollPeriod(1)}>›</button> <button type="button" disabled={busy} onClick={goToToday}>Current Period</button></div></div><span className={styles.totalPill}>{visibleActiveAdvances.length} active · {money(visibleActiveAdvances.reduce((sum, advance) => sum + advance.amount, 0))}</span></div><div className={styles.tableWrap}><table className={styles.advanceTable}><thead><tr><th>Date</th><th>Employee</th><th>Method</th><th>Reference</th><th>Amount</th><th>Recorded by</th><th>Actions</th></tr></thead><tbody>{ledgerAdvances.map((advance: EmployeeSalaryAdvance) => <tr key={advance.id}><td>{shortDate(advance.date)}</td><td>{advance.employeeName}</td><td><span className={styles.methodPill}>{advance.method}</span></td><td>{advance.reference || '—'}</td><td><strong>{money(advance.amount)}</strong></td><td>{advance.recordedByName || '—'}</td><td>{canManageSensitiveAttendance && payrollLoaded ? <PayrollInputActions kind="advance" record={advance} employee={profilesById.get(advance.employeeId)} onSaved={(saved) => { setAttendance((current) => ({ ...current, advances: (current.advances ?? []).map((item) => item.id === saved.id ? saved : item) })); setMessage('Salary advance updated. The change is recorded in History.'); }} /> : null}</td></tr>)}</tbody></table></div>{!ledgerAdvances.length ? <div className={styles.empty}>{advanceEmployee ? 'No salary advances recorded for this employee in this payroll period.' : 'No salary advances recorded for this payroll period.'}</div> : null}</section>
+        <section className={styles.advanceFormCard}><span className={styles.sectionEyebrow}>New payroll input</span><h2>Record Salary Advance</h2><p>Recording an advance does not automatically deduct it from pay.</p>
+          <div className={styles.dailyForm}>
+            <Field label="Employee" full><select className={styles.control} aria-label="Salary advance employee" disabled={busy || !canManageSensitiveAttendance || !payrollLoaded} value={advanceEmployee?.id ?? ''} onChange={(event) => setAdvanceDraft({ ...advanceDraft, employeeId: event.target.value })}><option value="">Todos</option>{advanceEmployees.map((employee) => <option key={employee.id} value={employee.id}>{staffDisplayName(employee)} · {employee.role ?? employee.employeeType ?? 'Employee'}{employee.active === false ? ' · Former employee' : ''}</option>)}</select></Field>
+            {!advanceEmployee ? <p className={`${styles.fieldFull} ${styles.notice}`}>Showing advances for all employees. Select an employee to record a new advance.</p> : null}
+            <Field label="Date"><input className={styles.control} type="date" min={period.start} max={period.end} value={advanceDraft.date} onChange={(event) => setAdvanceDraft({ ...advanceDraft, date: event.target.value })} /></Field>
+            <Field label="Amount (Afl.)"><input className={styles.control} type="number" min="0" step="0.01" value={advanceDraft.amount} onChange={(event) => setAdvanceDraft({ ...advanceDraft, amount: event.target.value })} /></Field>
+            {!advanceDateInPeriod ? <p role="alert" className={`${styles.fieldFull} ${styles.error}`}>Choose a date from {period.start} through {period.end}.</p> : null}
+            <Field label="Method"><select className={styles.control} value={advanceDraft.method} onChange={(event) => setAdvanceDraft({ ...advanceDraft, method: event.target.value as SalaryAdvanceMethod })}><option value="Bank Transfer">Bank Transfer</option><option value="Cash">Cash</option></select></Field>
+            <Field label="Reference / Receipt"><input className={styles.control} value={advanceDraft.reference} onChange={(event) => setAdvanceDraft({ ...advanceDraft, reference: event.target.value })} placeholder="Optional reference" /></Field>
+            <Field label="Notes" full><textarea className={`${styles.control} ${styles.notes}`} value={advanceDraft.notes} onChange={(event) => setAdvanceDraft({ ...advanceDraft, notes: event.target.value })} placeholder="Reason or internal note…" /></Field>
+            <button className={styles.saveButton} type="button" disabled={busy || !canManageSensitiveAttendance || !payrollLoaded || !advanceEmployee || !advanceDateInPeriod || !advanceDraft.amount} onClick={() => void recordAdvance()}>{busy ? 'Saving…' : 'Record Advance'}</button>
+          </div>
+        </section>
       </div> : null}
 
       {tab === 'bonuses' && canManageSensitiveAttendance ? payrollLoaded ? <EmployeeBonusesPanel key={period.id} employees={operations.staffProfiles} settings={attendance.payrollSettings} period={period} onMovePeriod={movePayrollPeriod} onCurrentPeriod={goToToday} onSaved={(record) => setAttendance((current) => ({ ...current, payrollSettings: [...current.payrollSettings.filter((item) => item.id !== record.id), record] }))} /> : <div className={styles.error}>Payroll records must load before bonuses can be managed. <button type="button" onClick={() => void load()}>Retry</button></div> : null}

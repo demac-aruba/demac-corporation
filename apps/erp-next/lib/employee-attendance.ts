@@ -1,7 +1,7 @@
 import { listFirestoreCollection, saveFirestoreDocument, updateFirestoreDocument, mutateFirestoreDocumentWithReads } from './firebase/firestore-rest';
 import type { CanonicalStaffAbsence, CanonicalStaffProfile } from './canonical-operations';
 import type { PayrollAdjustment } from './employee-bonuses';
-import type { PayrollInputAudit } from './payroll-input-corrections';
+import { payrollInputDate, type PayrollInputAudit } from './payroll-input-corrections';
 import { saveCanonicalStaffAbsence } from './canonical-operations-mutations';
 import {
   attendanceExceptionTotals,
@@ -214,6 +214,14 @@ export function payrollPeriodBounds(date: string): PayrollPeriodBounds {
   return { id, start, end };
 }
 
+// Employment dates are inclusive. Payroll can settle advances throughout
+// the final 27–26 period without extending the employee's work schedule.
+export function employmentOverlapsPayrollPeriod(employee: CanonicalStaffProfile, start: string, end: string) {
+  const profile = employee as CanonicalStaffProfile & { employmentStartedAt?: string; employmentEndedAt?: string };
+  if (profile.employmentStartedAt && profile.employmentStartedAt > end) return false;
+  return profile.employmentEndedAt ? profile.employmentEndedAt >= start : profile.active !== false;
+}
+
 export function lateMinutes(clockInTime: string, scheduledStartTime: string) {
   if (!clockInTime || !scheduledStartTime) return 0;
   return Math.max(0, minutesBetween(scheduledStartTime, clockInTime));
@@ -371,6 +379,7 @@ export async function saveEmployeeHalfDaySettings(input: {
 
 export async function saveSalaryAdvance(input: {
   employee: CanonicalStaffProfile;
+  payrollPeriodId: string;
   date: string;
   amount: number;
   method: SalaryAdvanceMethod;
@@ -379,6 +388,11 @@ export async function saveSalaryAdvance(input: {
   recordedByUserId?: string;
   recordedByName?: string;
 }) {
+  const period = payrollPeriodBounds(payrollInputDate(input.date));
+  if (input.payrollPeriodId !== period.id) throw new Error('Advance date must be inside the selected payroll period.');
+  if (!employmentOverlapsPayrollPeriod(input.employee, period.start, period.end)) {
+    throw new Error('This employee was not employed during the selected payroll period.');
+  }
   const amount = Math.round(Math.max(0, Number(input.amount) || 0) * 100) / 100;
   if (!amount) throw new Error('Advance amount must be greater than zero.');
   const now = new Date().toISOString();
@@ -389,7 +403,7 @@ export async function saveSalaryAdvance(input: {
     employeeId: input.employee.id,
     employeeName: input.employee.name ?? input.employee.id,
     date: input.date,
-    payrollPeriodId: payrollPeriodForDate(input.date),
+    payrollPeriodId: period.id,
     amount,
     method: input.method,
     reference: input.reference?.trim() || undefined,
@@ -514,6 +528,10 @@ export async function saveAttendanceDay(input: {
   nextScheduledStartTime?: string;
 }) {
   const { employee, date, draft, existingEntry, existingAbsence, updatedByUserId, updatedByName } = input;
+  // Settling the last payroll period does not extend the last workday.
+  if (!existingEntry && !employmentOverlapsPayrollPeriod(employee, date, date)) {
+    throw new Error('Cannot create attendance outside the employment dates.');
+  }
   const schedule = scheduleForAttendanceDraft(scheduleForRecordedAttendance(input.schedule, existingEntry), draft);
   const shiftRevision = existingEntry?.attendanceShiftRevision ?? 0;
   if (draft.attendanceShiftOverride && (!Number.isSafeInteger(shiftRevision) || shiftRevision < 0 || shiftRevision >= Number.MAX_SAFE_INTEGER || (existingEntry?.attendanceShiftOverride && shiftRevision < 1))) throw new Error('The recorded shift revision needs review before saving.');

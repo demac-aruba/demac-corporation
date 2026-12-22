@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { CanonicalOperationsState, CanonicalStaffProfile } from '../lib/canonical-operations';
-import { payrollPeriodBounds, type EmployeeAttendanceState, type EmployeeSalaryAdvance } from '../lib/employee-attendance';
+import { employmentOverlapsPayrollPeriod, payrollPeriodBounds, saveAttendanceDay, saveSalaryAdvance, type EmployeeAttendanceState, type EmployeeSalaryAdvance } from '../lib/employee-attendance';
 import {
   buildEmployeeScheduleChanges,
   defaultEmployeeWeeklySchedule,
@@ -131,3 +131,52 @@ assert.deepEqual(
   ['closing-day-hire', 'future-hire', 'next-advance'].sort(),
   'A later report excludes departed staff without new attendance or adjustments.',
 );
+
+async function finalPeriodAdvances() {
+  const departed = { ...employee, active: false, employmentStartedAt: '2026-11-01', employmentEndedAt: '2026-12-15' };
+  const next = payrollPeriodBounds('2026-12-27');
+  const eligible = (person: CanonicalStaffProfile & { employmentStartedAt?: string; employmentEndedAt?: string }) => employmentOverlapsPayrollPeriod(person, december.start, december.end);
+  assert.deepEqual(profiles.filter(person => employmentOverlapsPayrollPeriod(person, november.start, november.end)).map(person => person.id),
+    [novemberDeparture.id, 'closing-day-hire', 'opening-day-departure']);
+  assert.equal(eligible(departed), true);
+  assert.equal(eligible({ ...employee, active: false }), false);
+  assert.equal(eligible({ ...departed, employmentEndedAt: '2026-11-26' }), false);
+  assert.equal(eligible({ ...departed, active: true, employmentStartedAt: next.start, employmentEndedAt: undefined }), false);
+  assert.equal(employmentOverlapsPayrollPeriod(departed, next.start, next.end), false);
+  assert.equal(belongsToPayrollPeriod(departed, next.start, next.end, []), false);
+  const lastDay = calculatePayrollDay({ ...input, employee: departed, date: '2026-12-15' });
+  assert.deepEqual([lastDay.scheduledWorkHours, lastDay.regularHours], [8,8]);
+  for (const date of ['2026-12-16', '2026-12-26', '2026-12-28', '2027-01-05']) {
+    const day = calculatePayrollDay({ ...input, employee: departed, date });
+    assert.deepEqual([day.scheduledWorkHours, day.regularHours, day.overtimeHours], [0,0,0]);
+    await assert.rejects(saveAttendanceDay({ employee: departed, date,
+      schedule: { startTime: '09:00', endTime: '18:00', scheduledMinutes: 480, paidFreeMinutes: 0, label: 'Fixture' },
+      draft: { status: 'Present', clockInTime: '09:00', clockOutTime: '18:00', breakMinutes: 60, overtimeMinutes: 0, notes: '' },
+    }), /outside the employment dates/);
+  }
+  const storage = require('../lib/firebase/firestore-rest') as typeof import('../lib/firebase/firestore-rest');
+  const original = storage.saveFirestoreDocument;
+  const written: EmployeeSalaryAdvance[] = [];
+  storage.saveFirestoreDocument = async (collection, record) => {
+    assert.equal(collection, 'employeePayrollSettings');
+    written.push(structuredClone(record) as unknown as EmployeeSalaryAdvance);
+    return record;
+  };
+  try {
+    const draft = { employee: departed, payrollPeriodId: december.id, date: '2026-12-22', amount: 72.50, method: 'Cash' as const, recordedByUserId: 'finance-user' };
+    for (const date of [december.start, departed.employmentEndedAt, draft.date, december.end]) {
+      const result = await saveSalaryAdvance({ ...draft, date });
+      assert.deepEqual([result.employeeId, result.payrollPeriodId, result.date, result.amount, result.recordedByUserId], [departed.id,december.id,date,72.5,'finance-user']);
+    }
+    await assert.rejects(saveSalaryAdvance({ ...draft, date: next.start }), /inside the selected payroll period/);
+    await assert.rejects(saveSalaryAdvance({ ...draft, date: next.start, payrollPeriodId: next.id }), /not employed/);
+    await assert.rejects(saveSalaryAdvance({ ...draft, date: '2026-11-31' }), /valid date/);
+    await assert.rejects(saveSalaryAdvance({ ...draft, employee: { ...employee, active: false } }), /not employed/);
+    assert.equal(written.length, 4);
+    assert.equal(departed.active, false);
+    const settled = { ...attendance, advances: written };
+    assert.deepEqual(payrollReportEmployees([departed], december, settled, {}), [departed]);
+    assert.deepEqual(payrollReportEmployees([departed], next, settled, {}), []);
+  } finally { storage.saveFirestoreDocument = original; }
+}
+finalPeriodAdvances().catch(error => { console.error(error); process.exitCode = 1; });
