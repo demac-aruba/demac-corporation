@@ -60,14 +60,20 @@ async function main() {
     assert.equal(updated.id, 'legacy-id'); assert.equal(updated.overtimeMinutes, 123); assert.deepEqual((updated as typeof legacy).unknownMetadata, { preserve: true });
     await assert.rejects(saveAttendanceDay({ ...input, existingAbsence: { id: 'absence', active: true } as never }), /active absence/);
     const partialEmployee = { id: 'synthetic-partial', name: 'Synthetic Partial' };
-    const partialDraft: AttendanceDayDraft = { ...draft, overtimePayAllocations: [{ rate: 150, minutes: 60 }],
-      workIntervals: [{startTime:'08:00',endTime:'12:00',startDayOffset:0,endDayOffset:0,breakMinutes:0}, {startTime:'14:00',endTime:'17:00',startDayOffset:0,endDayOffset:0,breakMinutes:0}, {startTime:'19:00',endTime:'20:00',startDayOffset:0,endDayOffset:0,breakMinutes:0}],
-      clockOutTime: '12:00', breakMinutes: 0, attendanceExceptionClassifications: [{ kind: 'partial_day', treatment: 'paid', reason: 'Synthetic permission' }] };
+    const block = (startTime: string, endTime: string) => ({ startTime, endTime, startDayOffset: 0 as const, endDayOffset: 0 as const, breakMinutes: 0 });
+    const threeBlocks: AttendanceDayDraft = { ...draft, clockOutTime: '12:00', breakMinutes: 0, overtimePayAllocations: undefined,
+      workIntervals: [block('08:00','12:00'), block('14:00','17:00'), block('19:00','20:00')] };
+    const covered = await saveAttendanceDay({ ...input, employee: { ...employee, id: 'synthetic-covered' }, draft: threeBlocks });
+    assert.deepEqual([covered.workedMinutes, covered.regularHours, covered.overtimeMinutes, covered.attendanceExceptions], [480,8,0,[]]);
+    const partialDraft: AttendanceDayDraft = { ...threeBlocks,
+      workIntervals: [block('08:00','12:00'), block('14:00','16:00'), block('19:00','20:00')],
+      attendanceExceptionClassifications: [{ kind: 'partial_day', treatment: 'paid', reason: 'Synthetic permission' }] };
+    await assert.rejects(saveAttendanceDay({ ...input, employee: partialEmployee, draft: { ...partialDraft, attendanceExceptionClassifications: [] } }), /Choose Paid or No Work No Pay/);
     const partial = await saveAttendanceDay({ ...input, employee: partialEmployee, draft: partialDraft });
     assert.equal(partial.paidFreeHours, 1);
     const reclassified = await saveAttendanceDay({ ...input, employee: partialEmployee, existingEntry: partial, schedule: { ...schedule, endTime: '13:00', scheduledMinutes: 240 }, draft: { ...partialDraft, attendanceExceptionClassifications: [{ kind: 'partial_day', treatment: 'no_work_no_pay', reason: 'Synthetic correction' }] } });
     assert.equal(reclassified.paidFreeHours, 0); assert.equal(reclassified.noWorkNoPayHours, 1);
-    assert.equal(reclassified.overtimeMinutes, 60);
+    assert.deepEqual([reclassified.workedMinutes, reclassified.regularHours, reclassified.overtimeMinutes], [420,7,0]);
     const defaultEmployee = { id: 'synthetic-default', name: 'Synthetic Default' };
     const defaultInput = { ...input, employee: defaultEmployee, draft: { ...draft, overtimePayAllocations: undefined } };
     const defaultSplit = await saveAttendanceDay(defaultInput);
@@ -92,6 +98,77 @@ async function main() {
     const fromEmpty = await saveAttendanceDay({ ...defaultInput, existingEntry: emptyRates });
     assert.deepEqual(overtimeRateTotals(fromEmpty), { at150: 570, at200: 0, unassigned: 0, requiresReview: false });
     const operations = { staffProfiles: [employee], vans: [], vanHalfDaySchedules: [], staffAbsences: [] } as unknown as CanonicalOperationsState;
+    // Work on either side of a three-hour gap counts once toward the daily threshold.
+    const splitEmployee = { ...employee, id: 'synthetic-net-day' };
+    const netDay = { ...input, employee: splitEmployee, date: '2026-12-15', schedule: { ...schedule, startTime: '09:00', endTime: '18:00' },
+      draft: { ...threeBlocks, clockOutTime: '10:00', overtimeMinutes: 120, workIntervals: [block('08:00','10:00'), block('13:00','19:00')] } };
+    const eight = await saveAttendanceDay(netDay);
+    assert.deepEqual([eight.workedMinutes,eight.regularHours,eight.overtimeMinutes,eight.paidFreeHours,eight.noWorkNoPayHours,eight.attendanceExceptions], [480,8,0,0,0,[]]);
+    assert.deepEqual(eight.workIntervals, netDay.draft.workIntervals);
+    const countBeforeRetry: number = commits;
+    await saveAttendanceDay(netDay);
+    assert.equal(commits, countBeforeRetry);
+    await assert.rejects(saveAttendanceDay({ ...netDay, existingEntry: eight, draft: { ...netDay.draft,
+      overtimePayAllocations: [{ rate: 150, minutes: 120 }] } }), /exactly match/);
+    const netPeriod = payrollPeriodFromDates(netDay.date, netDay.date);
+    const dayInput = { employee: splitEmployee, operations, attendance: { timesheets: [eight], payrollSettings: [], advances: [] } };
+    const netTotals = summarizeEmployee({ ...dayInput, period: netPeriod });
+    const netCalendar = summarizeAttendancePeriod({ ...dayInput, period: { id: netPeriod.id, start: netDay.date, end: netDay.date } });
+    assert.deepEqual([netTotals.actualRegularHours,netTotals.overtimeHours,netTotals.noWorkNoPayHours,netCalendar.regular,netCalendar.overtime,netCalendar.nwnp], [8,0,0,8,0,0]);
+    const extra = await saveAttendanceDay({ ...netDay, existingEntry: eight, draft: { ...netDay.draft,
+      workIntervals: [block('08:00','10:00'), block('13:00','19:15')] } });
+    assert.deepEqual([extra.workedMinutes,extra.regularHours,extra.overtimeMinutes,overtimeRateTotals(extra).at150], [495,8,15,15]);
+    const specialExtra = await saveAttendanceDay({ ...netDay, existingEntry: extra, draft: { ...netDay.draft,
+      workIntervals: extra.workIntervals, overtimePayAllocations: [{ rate: 200, minutes: 15 }] } });
+    assert.deepEqual(overtimeRateTotals(specialExtra), { at150: 0, at200: 15, unassigned: 0, requiresReview: false });
+    // Unchanged inputs on a legacy split must not trigger a silent reclassification.
+    const prior = { ...eight, regularHours: 6, overtimeMinutes: 120, overtimeHours: 2, noWorkNoPayHours: 2,
+      attendanceExceptions: [{ kind: 'partial_day' as const, minutes: 120, treatment: 'no_work_no_pay' as const, reason: 'Historical decision' }] };
+    docs[prior.id] = prior;
+    const note = await saveAttendanceDay({ ...netDay, existingEntry: prior, draft: { ...netDay.draft, notes: 'Note only',
+      attendanceExceptionClassifications: prior.attendanceExceptions.map(({ kind, treatment, reason }) => ({ kind, treatment, reason })) } });
+    assert.deepEqual([note.regularHours,note.overtimeMinutes,note.noWorkNoPayHours,note.notes], [6,120,2,'Note only']);
+    const paidDecision = await saveAttendanceDay({ ...netDay, existingEntry: note, draft: { ...netDay.draft, status: 'Late',
+      attendanceExceptionClassifications: [{ kind: 'partial_day', treatment: 'paid', reason: 'Approved permission' }] } });
+    assert.deepEqual([paidDecision.attendanceStatus,paidDecision.regularHours,paidDecision.overtimeMinutes,paidDecision.noWorkNoPayHours,paidDecision.paidFreeHours], ['Late',6,120,0,2]);
+    const correction = { ...netDay, existingEntry: paidDecision, draft: { ...netDay.draft, recalculateWorkedTime: true, overtimePayAllocations: [] } };
+    await assert.rejects(saveAttendanceDay({ ...correction, draft: { ...correction.draft, changeReason: '' } }), /Enter a reason/);
+    const recalculated = await saveAttendanceDay(correction);
+    assert.deepEqual([recalculated.regularHours,recalculated.overtimeMinutes,recalculated.paidFreeHours,recalculated.noWorkNoPayHours,recalculated.attendanceExceptions], [8,0,0,0,[]]);
+    assert.deepEqual(recalculated.attendanceHistory?.at(-1)?.before?.attendanceExceptions, paidDecision.attendanceExceptions);
+    assert.ok(!('recalculateWorkedTime' in recalculated));
+    // The posted plan also applies to ordinary clocks if the active template changes.
+    const previousClock = { ...prior, id: 'synthetic-ordinary_2026-12-15', employeeId: 'synthetic-ordinary',
+      clockOutTime: '17:00', breakMinutes: 60, workIntervals: undefined, overtimePayAllocations: undefined };
+    docs[previousClock.id] = previousClock;
+    const restored = await saveAttendanceDay({ ...netDay, employee: { ...employee, id: previousClock.employeeId },
+      schedule: { ...schedule, partTime: true, startTime: '13:00', endTime: '17:00', scheduledMinutes: 240 },
+      existingEntry: previousClock, draft: { ...netDay.draft, clockOutTime: '17:00', breakMinutes: 60,
+        workIntervals: undefined, recalculateWorkedTime: true } });
+    assert.deepEqual([restored.scheduledStartTime,restored.scheduledEndTime,restored.scheduledWorkHours,restored.regularHours,restored.overtimeMinutes,restored.partTimePremium],
+      ['09:00','18:00',8,8,0,undefined]);
+    // Decimal compatibility fields round 1 minute to 0.02 h. Calendar and
+    // accounting must still show exactly three minutes across three days.
+    const minuteDays = [];
+    for (const date of ['2026-12-16','2026-12-17','2026-12-18']) {
+      const saved = await saveAttendanceDay({ ...netDay, date, draft: { ...netDay.draft,
+        workIntervals: [block('08:00','10:00'),block('13:00','19:01')] } });
+      assert.deepEqual([saved.regularHours,saved.overtimeMinutes,saved.overtimeHours], [8,1,0.02]);
+      minuteDays.push(saved);
+    }
+    const minuteInput = { ...dayInput, attendance: { ...dayInput.attendance, timesheets: minuteDays } };
+    const minutePeriod = payrollPeriodFromDates('2026-12-16', '2026-12-18');
+    const minutePayroll = summarizeEmployee({ ...minuteInput, period: minutePeriod });
+    const minuteCalendar = summarizeAttendancePeriod({ ...minuteInput, period: { id: minutePeriod.id, start: minutePeriod.startDate, end: minutePeriod.endDate } });
+    assert.deepEqual([minutePayroll.overtimeHours, minutePayroll.overtime150Hours, minuteCalendar.overtime, minuteCalendar.overtime150], [3/60,3/60,3/60,3/60]);
+    const legacyDays = minuteDays.map(day => ({ ...day, overtimeMinutes: undefined }));
+    const legacyCalendar = summarizeAttendancePeriod({ ...minuteInput, attendance: { ...minuteInput.attendance, timesheets: legacyDays },
+      period: { id: minutePeriod.id, start: minutePeriod.startDate, end: minutePeriod.endDate } });
+    assert.deepEqual([legacyCalendar.overtime,legacyCalendar.overtime150], [3/60,3/60]);
+    const missingDays = minuteDays.map(day => ({ ...day, workedMinutes: 479, regularHours: 7.98, overtimeMinutes: 0, overtimeHours: 0,
+      noWorkNoPayHours: 0.02, attendanceExceptions: [{ kind: 'partial_day' as const, minutes: 1, treatment: 'no_work_no_pay' as const, reason: 'Synthetic' }] }));
+    const shortPayroll = summarizeEmployee({ ...minuteInput, attendance: { ...minuteInput.attendance, timesheets: missingDays }, period: minutePeriod });
+    assert.deepEqual([shortPayroll.actualRegularHours,shortPayroll.noWorkNoPayHours], [23.95,0.05]);
     // Existing records across days: exact user example, with no backfill or history mutation.
     const historical = { ...first, id: 'historical', date: '2026-10-23', overtimeMinutes: 2275, overtimeHours: 2275 / 60, overtimePayAllocations: undefined };
     const special = { ...first, date: '2026-10-26', overtimePayAllocations: [{ rate: 200 as const, minutes: 570 }] };

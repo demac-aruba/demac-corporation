@@ -12,11 +12,13 @@ import {
   ATTENDANCE_STATUS_LABELS,
   dateKey,
   hasAttendanceTimeChange,
+  hasRecordedWork,
+  usesRecordedWork,
   loadEmployeeAttendanceState,
   payrollPeriodBounds,
   saveAttendanceDay,
   requiresAttendanceChangeReason,
-  validateFlexibleOvertime,
+  validateWorkedOvertime,
   scheduleForAttendanceDraft,
   workIntervalsForDraft,
   updateAttendanceClockDraft,
@@ -249,12 +251,9 @@ export function EmployeeWorkspace() {
     overtime150: sum.overtime150 + (day.overtime150Hours ?? 0), overtime200: sum.overtime200 + (day.overtime200Hours ?? 0),
   }), { regular: 0, overtime: 0, overtime150: 0, overtime200: 0 });
   const selectedRecord = selectedEmployee ? recordsFor(selectedEmployee, selectedDate) : null;
-  const attendanceInputsChanged = Boolean(selectedRecord && draft && (draft.clockInTime !== (selectedRecord.entry?.clockInTime ?? selectedRecord.schedule.startTime)
-    || draft.clockOutTime !== (selectedRecord.entry?.clockOutTime ?? selectedRecord.schedule.endTime)
-    || draft.breakMinutes !== (selectedRecord.entry?.breakMinutes ?? scheduledBreakMinutes(selectedRecord.schedule))
-    || JSON.stringify(draft.workIntervals) !== JSON.stringify(selectedRecord.entry?.workIntervals)
-    || !!draft.partTimePremium !== !!selectedRecord.entry?.partTimePremium
-    || JSON.stringify(draft.attendanceShiftOverride) !== JSON.stringify(selectedRecord.entry?.attendanceShiftOverride)));
+  const attendanceInputsChanged = Boolean(selectedRecord && draft && (selectedRecord.entry
+    ? !usesRecordedWork(draft, selectedRecord.schedule, selectedRecord.entry)
+    : hasAttendanceTimeChange(selectedRecord.schedule, draft) || draft.workIntervals?.length || draft.attendanceShiftOverride || draft.partTimePremium));
   const selectedCalculation = (() => {
     if (!selectedRecord || !draft) return { variance: null, schedule: undefined, error: '' };
     try {
@@ -262,16 +261,26 @@ export function EmployeeWorkspace() {
       const workIntervals = workIntervalsForDraft(draft);
       if (['Present', 'Late'].includes(draft.status) && draft.clockInTime && draft.clockOutTime && !workIntervals && !hasValidWorkedTimeRange(draft.clockInTime, draft.clockOutTime)) throw new Error('Clock Out must follow Clock In. Select Clock out next day for overnight work.');
       const variance = calculateAttendancePay({ workDate: selectedDate, schedule, partTimePremium: draft.partTimePremium, clockInTime: draft.clockInTime, clockOutTime: draft.clockOutTime, breakMinutes: draft.breakMinutes, workIntervals, workSegments: selectedRecord.entry?.workOrderAttendanceSegments });
-      // Loading a historical record or selecting its pay rate never recalculates its recorded hours.
+      // Offer an audited correction without repricing a saved day on open.
+      let correction: { regular: number; overtime: number; missing: number } | undefined;
       if (selectedRecord.entry && !attendanceInputsChanged) {
-        variance.overtimeMinutes = selectedRecord.entry.overtimeMinutes ?? Math.round(selectedRecord.entry.overtimeHours * 60);
+        const entry = selectedRecord.entry;
+        const recordedOt = entry.overtimeMinutes ?? Math.round(entry.overtimeHours * 60);
+        const recordedMissing = (entry.attendanceExceptions ?? []).reduce((sum, row) => sum + row.minutes, 0);
+        if (schedule.scheduledMinutes > 0 && hasRecordedWork(entry) && !selectedRecord.absence
+          && (recordedOt !== variance.overtimeMinutes || recordedMissing !== variance.missingScheduledMinutes
+            || Math.round(entry.regularHours * 60) !== variance.regularWorkedMinutes)) {
+          correction = { regular: variance.regularWorkedMinutes, overtime: variance.overtimeMinutes, missing: variance.missingScheduledMinutes };
+        }
+        variance.overtimeMinutes = recordedOt;
         variance.workedMinutes = selectedRecord.entry.workedMinutes ?? variance.workedMinutes;
         variance.missingSegments = selectedRecord.entry.attendanceExceptions ?? [];
-        variance.missingScheduledMinutes = variance.missingSegments.reduce((sum, row) => sum + row.minutes, 0);
+        variance.missingScheduledMinutes = recordedMissing;
       }
-      return { variance, schedule, error: '' };
+      return { variance, schedule, correction, error: '' };
     } catch (cause) { return { variance: null, schedule: undefined, error: cause instanceof Error ? cause.message : 'Review the work intervals.' }; }
   })();
+  const correction = selectedCalculation.correction;
   const selectedVariance = selectedCalculation.variance;
   const selectedSchedule = selectedCalculation.schedule ?? selectedRecord?.schedule;
   const selectedRates = overtimeRateTotals({ overtimeMinutes: selectedVariance?.overtimeMinutes ?? 0, overtimePayAllocations: draft?.overtimePayAllocations ?? selectedRecord?.entry?.overtimePayAllocations });
@@ -279,7 +288,7 @@ export function EmployeeWorkspace() {
     if (selectedCalculation.error) return selectedCalculation.error;
     if (!draft) return '';
     try {
-      if (selectedSchedule) validateFlexibleOvertime(draft, selectedSchedule, selectedVariance?.overtimeMinutes ?? 0);
+      if (selectedSchedule) validateWorkedOvertime(draft, selectedSchedule, selectedVariance?.overtimeMinutes ?? 0);
       if (draft.overtimePayAllocations === undefined && overtimeRateTotals(selectedRecord?.entry).requiresReview) return 'Recorded overtime rates need review. Select a complete, valid allocation before saving.';
       if (draft.overtimePayAllocations !== undefined) validateOvertimePayAllocations(draft.overtimePayAllocations, selectedVariance?.overtimeMinutes ?? 0);
       if (requiresAttendanceChangeReason(draft, selectedRecord?.entry) && !draft.changeReason?.trim()) return 'Enter a reason for this attendance or overtime-rate change.';
@@ -405,7 +414,7 @@ export function EmployeeWorkspace() {
     try {
       const saved = await saveAttendanceDay({ employee: selectedEmployee, date: selectedDate, schedule: selectedRecord.schedule, draft, existingEntry: selectedRecord.entry, existingAbsence: selectedRecord.absence, updatedByUserId: principal.userId, updatedByName: principal.displayName, adjacentEntries: attendance.timesheets, nextScheduledStartTime: recordsFor(selectedEmployee, new Date(Date.parse(`${selectedDate}T12:00:00Z`) + 86400000).toISOString().slice(0, 10)).schedule.startTime });
       setAttendance((current) => ({ ...current, timesheets: [...current.timesheets.filter((entry) => entry.id !== saved.id), saved] }));
-      setMessage('Attendance exception saved. Overtime and partial exceptions were calculated from the scheduled shift.');
+      setMessage('Attendance exception saved.');
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
@@ -569,7 +578,7 @@ export function EmployeeWorkspace() {
             </section> : <><section className={styles.dailyCard}>
               <div className={styles.dailyHeader}><div><h2>Daily Record</h2><span>Selected Date</span><strong><Icon name="calendar" />{formatDate(selectedDate)}</strong><small>{selectedCalculation.error && draft?.attendanceShiftOverride ? 'Adjusted shift · calculation pending' : selectedSchedule?.label ?? 'No configured schedule'}</small></div><span className={styles.statusChip} data-tone={draft?.status ?? 'Present'}>{selectedRecord?.assumedRegular && !selectedRecord.entry ? 'Regular' : draft ? statusShort(draft.status) : 'No shift'}⌄</span></div>
               {draft && selectedRecord ? <div className={styles.dailyForm}>
-                {selectedRecord.assumedRegular ? <div className={styles.notice}>Normal scheduled attendance is already counted automatically. {selectedSchedule?.partTime ? 'Enter actual times and unpaid break minutes. Overtime starts after 8 hours worked.' : 'Enter only what actually changed; overtime and partial missing time are calculated from the employee schedule.'}</div> : null}
+                {selectedRecord.assumedRegular ? <div className={styles.notice}>Normal scheduled attendance is already counted automatically. Enter each work interval and only the breaks taken within it. Overtime starts after 8 hours worked.</div> : null}
                 <Field label="Status" full><select className={styles.control} value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value as AttendanceStatus, exceptionHours: ['Sick', 'Vacation', 'Absent'].includes(event.target.value) ? (draft.exceptionHours ?? selectedRecord.schedule.scheduledMinutes / 60) : undefined })}>{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{ATTENDANCE_STATUS_LABELS[status]}</option>)}</select></Field>
                 {['Sick', 'Vacation', 'Absent'].includes(draft.status) ? <Field label="Exception Hours" full><input className={styles.control} type="number" min="0" max={selectedRecord.schedule.scheduledMinutes / 60} step="0.25" value={draft.exceptionHours ?? ''} onChange={(event) => setDraft({ ...draft, exceptionHours: Number(event.target.value) })} /></Field> : null}
                 <EmployeeAttendanceShiftEditor draft={draft} schedule={selectedRecord.schedule} existing={selectedRecord.entry} disabled={busy || !canManageSensitiveAttendance} onChange={setDraft} />
@@ -577,7 +586,7 @@ export function EmployeeWorkspace() {
                 <Field label="Clock In"><input className={styles.control} type="time" value={draft.clockInTime} onChange={(event) => setDraft(updateAttendanceClockDraft(draft, { clockInTime: event.target.value }))} /></Field>
                 <Field label="Clock Out"><input className={styles.control} type="time" value={draft.clockOutTime} onChange={(event) => setDraft(updateAttendanceClockDraft(draft, { clockOutTime: event.target.value }))} /></Field>
                 <label className={styles.dayOffsetToggle}><input type="checkbox" checked={draft.workIntervals?.[0]?.endDayOffset === 1} onChange={(event) => setDraft(updateAttendanceClockDraft(draft, {}, event.target.checked))} />Clock out next day</label>
-                <Field label="Break Minutes" full><input className={styles.control} type="number" min="0" step="5" value={draft.breakMinutes} onChange={(event) => setDraft(updateAttendanceClockDraft(draft, { breakMinutes: Number(event.target.value) }))} /></Field>
+                <Field label="Break Minutes" full><input className={styles.control} type="number" min="0" step="1" value={draft.breakMinutes} onChange={(event) => setDraft(updateAttendanceClockDraft(draft, { breakMinutes: Number(event.target.value) }))} /></Field>
                 </> : null}
                 {workedStatus && selectedSchedule?.partTime && <label className={styles.field}>
                   <span>Hours outside this shift</span>
@@ -587,6 +596,12 @@ export function EmployeeWorkspace() {
                   </select>
                   <small>Breaks are unpaid. Work over 8 hours per day is always overtime.</small>
                 </label>}
+                {correction && canManageSensitiveAttendance ? <div className={`${styles.notice} ${styles.fieldFull}`} role="status">
+                  Recorded hours differ from the daily calculation. Recalculating gives {hoursAndMinutes(correction.regular)} regular, {hoursAndMinutes(correction.overtime)} overtime and {hoursAndMinutes(correction.missing)} missing. Review before saving.
+                  <button className={styles.ghostButton} type="button" disabled={busy} onClick={() => setDraft({ ...draft, recalculateWorkedTime: true,
+                    attendanceExceptionClassifications: [], overtimePayAllocations: correction.overtime === 0 ? [] : draft.overtimePayAllocations,
+                    changeReason: '' })}>Recalculate from worked time</button>
+                </div> : null}
                 {workedStatus ? <EmployeeAttendanceIntervalEditor draft={draft} onChange={setDraft} existing={selectedRecord.entry} disabled={busy || !canManageSensitiveAttendance} overtimeMinutes={selectedVariance?.overtimeMinutes ?? 0} excludedGapMinutes={selectedVariance?.excludedGapMinutes} calculationError={selectedCalculation.error} /> : null}
                 {intervalSaveError ? <div className={styles.notice} role="status">{intervalSaveError}</div> : null}
 

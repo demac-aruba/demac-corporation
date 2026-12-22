@@ -7,8 +7,10 @@ const { canonicalVanIdFromValue } = require("./bookingVanIdentity");
 const { scheduleForDate, scheduleLane } = require("./vanRosterHistory");
 const { TIME_ZONE } = require("./operatingCalendarService");
 const {
+  DAILY_REGULAR_MINUTES,
+  attendanceExceptionTotals,
   calculateAttendanceVarianceWithWorkSegments,
-  partTimeOvertimeMinutes,
+  dailyOvertimeMinutes,
   hasValidWorkedTimeRange,
   attendanceWorkWindows,
   resolveAttendanceShift,
@@ -170,14 +172,50 @@ function attendanceSegment(workOrder, completion) {
   };
 }
 
+// An order can reduce the daily shortfall without identifying which clock gap
+// it replaced. Carry a single decision forward only on the unworked balance.
+// The transaction retains the original segments in the before snapshot.
+function reconcileDailyAbsence(entry, scheduledMinutes) {
+  const remaining = Math.max(0, Math.min(scheduledMinutes, DAILY_REGULAR_MINUTES) - entry.workedMinutes);
+  const scheduledPaid = entry.scheduledPaidFreeMinutes ?? 0;
+  const paid = Math.round(entry.paidFreeHours * 60) - scheduledPaid;
+  const unpaid = Math.round(entry.noWorkNoPayHours * 60);
+  const decisions = entry.attendanceExceptions ?? [];
+  const conflict = () => new WorkOrderApplicationError('attendance_reconciliation_required',
+    'Ask Payroll to review the attendance decisions for this date, then retry closing the Work Order.');
+  if (!Array.isArray(decisions) || decisions.some(item => !Number.isSafeInteger(item?.minutes) || item.minutes <= 0)) throw conflict();
+  const totals = attendanceExceptionTotals(decisions);
+  if (Math.max(paid + unpaid, totals.paidMinutes + totals.noWorkNoPayMinutes) <= remaining) return;
+  // A zero balance needs no choice. Otherwise never decide for Payroll which
+  // treatment wins or create a new classification for an aggregate-only record.
+  if (remaining && ((paid > 0 && unpaid > 0)
+    || (decisions.length && (paid !== totals.paidMinutes || unpaid !== totals.noWorkNoPayMinutes))
+    || decisions.some(item => !['paid', 'no_work_no_pay'].includes(item.treatment) || typeof item.reason !== 'string' || !item.reason.trim()))) throw conflict();
+  if (decisions.length) {
+    const reason = [...new Set(decisions.map(item => item.reason))].join(' / ');
+    entry.attendanceExceptions = remaining ? [{ kind: 'partial_day', minutes: remaining, treatment: decisions[0].treatment, reason }] : [];
+  }
+  entry.paidFreeHours = roundHours(scheduledPaid + (paid > 0 ? remaining : 0));
+  entry.noWorkNoPayHours = roundHours(unpaid > 0 ? remaining : 0);
+}
+
 function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule, actor }) {
   const shiftRevision = existing.attendanceShiftRevision ?? 0;
   if (existing.attendanceShiftOverride && (!Number.isSafeInteger(shiftRevision) || shiftRevision < 1 || shiftRevision >= Number.MAX_SAFE_INTEGER)) throw new Error('The recorded shift revision needs review before applying Work Order evidence.');
   const partTime = typeof existing.partTimePremium === 'boolean';
-  const enhanced = partTime || Array.isArray(existing.workIntervals) || Array.isArray(existing.overtimePayAllocations) || Boolean(existing.attendanceShiftOverride);
+  const clockInTime = cleanText(existing.clockInTime, 20);
+  const clockOutTime = cleanText(existing.clockOutTime, 20);
+  const hasBaseAttendance = (Array.isArray(existing.workIntervals) && existing.workIntervals.length > 0) || hasValidWorkedTimeRange(clockInTime, clockOutTime);
+  // A standalone emergency evidences its own interval only. A daily cap requires
+  // an actual worked record. Prefer its saved entitlement to a later Van schedule.
+  const scheduledMinutes = existing.scheduledWorkHours == null ? schedule.scheduledMinutes : Math.round(Number(existing.scheduledWorkHours) * 60);
+  const scheduledAttendance = hasBaseAttendance && scheduledMinutes > 0
+    && (!existing.attendanceStatus || ['Present', 'Late'].includes(existing.attendanceStatus));
+  const capped = scheduledAttendance || existing.partTimePremium === true;
+  const enhanced = partTime || scheduledAttendance || Array.isArray(existing.workIntervals) || Array.isArray(existing.overtimePayAllocations) || Boolean(existing.attendanceShiftOverride);
   if (enhanced && existing.scheduledStartTime && existing.scheduledEndTime) schedule = {
     ...schedule, startTime: existing.scheduledStartTime, endTime: existing.scheduledEndTime, endDayOffset: existing.scheduledEndDayOffset ?? 0,
-    scheduledMinutes: Math.round(Number(existing.scheduledWorkHours || 0) * 60),
+    scheduledMinutes,
     expectedBreakMinutes: existing.scheduledBreakMinutes ?? schedule.expectedBreakMinutes,
     paidFreeMinutes: existing.scheduledPaidFreeMinutes ?? schedule.paidFreeMinutes,
     source: existing.scheduleSnapshotSource ?? schedule.source,
@@ -190,10 +228,7 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
   const segment = attendanceSegment(workOrder, completion);
   const sourceExists = existingSegments.some((source) => cleanText(source.workOrderId, 180) === workOrder.id);
   const workOrderAttendanceSegments = sourceExists ? existingSegments : [...existingSegments, segment];
-  const clockInTime = cleanText(existing.clockInTime, 20);
-  const clockOutTime = cleanText(existing.clockOutTime, 20);
   const breakMinutes = Math.max(0, Math.round(Number(existing.breakMinutes) || 0));
-  const hasBaseAttendance = (Array.isArray(existing.workIntervals) && existing.workIntervals.length > 0) || hasValidWorkedTimeRange(clockInTime, clockOutTime);
   const variance = calculateAttendanceVarianceWithWorkSegments({
     workDate,
     schedule,
@@ -209,15 +244,17 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
   const beforeVariance = enhanced ? calculateAttendanceVarianceWithWorkSegments({ workDate, schedule, clockInTime, clockOutTime, breakMinutes, workSegments: existingSegments, workIntervals: existing.workIntervals }) : null;
   const addedWorkedMinutes = beforeVariance ? Math.max(0, variance.workedMinutes - beforeVariance.workedMinutes) : 0;
   const addedOutsideMinutes = beforeVariance ? Math.max(0, variance.overtimeMinutes - beforeVariance.overtimeMinutes) : 0;
-  const priorRegularHours = Number(existing.regularHours) || 0;
+  const priorRegularHours = scheduledAttendance && existing.regularHours == null
+    ? roundHours((existing.workedMinutes ?? beforeVariance.workedMinutes) - existingOvertime)
+    : Number(existing.regularHours) || 0;
   const priorRegularMinutes = Math.round(priorRegularHours * 60);
   // An emergency can start before this employee's own shift ends. Apply the
   // daily cap to all unique new work, keeping prior regular and premium minutes
   // frozen even when a historical entry already exceeded eight regular hours.
-  const addedOvertime = partTime
-    ? Math.min(addedWorkedMinutes, partTimeOvertimeMinutes(priorRegularMinutes + addedWorkedMinutes, existing.partTimePremium ? addedOutsideMinutes : 0))
+  const addedOvertime = capped
+    ? Math.min(addedWorkedMinutes, dailyOvertimeMinutes(priorRegularMinutes + addedWorkedMinutes, existing.partTimePremium ? addedOutsideMinutes : 0))
     : addedOutsideMinutes;
-  const regularExtension = partTime ? addedWorkedMinutes - addedOvertime : 0;
+  const regularExtension = capped ? addedWorkedMinutes - addedOvertime : 0;
   const overtimeMinutes = beforeVariance ? existingOvertime + addedOvertime : overtimeReconciliationRequired
     ? Math.max(existingOvertime, variance.overtimeMinutes)
     : variance.overtimeMinutes;
@@ -261,6 +298,7 @@ function buildTimesheet({ existing = {}, staff, workOrder, completion, schedule,
     updatedByUserId: cleanText(actor?.uid || actor?.id, 160) || "work-order-application",
     updatedByName: cleanText(actor?.name || actor?.email, 180) || "Work Order Application",
   };
+  if (scheduledAttendance && !existing.partTimePremium && addedWorkedMinutes > 0) reconcileDailyAbsence(result, scheduledMinutes);
   if (enhanced && !sourceExists) {
     const { attendanceHistory: history = [], ...before } = existing;
     const { attendanceHistory: _history, ...after } = result;

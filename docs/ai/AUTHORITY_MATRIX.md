@@ -35,7 +35,7 @@ provider callbacks, and cached projections are never authority by themselves.
 | Dated staff unavailability | `staffAbsences` | Authorized workforce/operations flows | Vacation, sickness, and one-off dated ranges only |
 | Van-assigned technical recurring schedule | `vanHalfDaySchedules` for the Van/team plus company calendar | Active operations roles via Office Booking Authority, pending release | Preserve the original rule and append effective work windows. Assigned technical staff inherit the dated Van rule. |
 | Individual recurring employee schedule | `employeePayrollSettings` | Authorized workforce/payroll flows | Office/non-technical employees and technical employees with no canonical Van assignment only; payroll permission boundary, effective versions, employee linkage; Van assignment takes precedence for technical staff |
-| Explicit daily attendance/payroll exception | `employeeTimesheets`, interpreted against the canonical resolved employee schedule | Authorized payroll-sensitive Employees/Payroll flows | Deterministic employee/date ID, schedule-derived overtime, classified partial missing-time segments, schedule snapshot, actor/time audit, payroll-only Firestore access |
+| Explicit daily attendance/payroll exception | `employeeTimesheets`, interpreted against the canonical resolved employee schedule | Authorized payroll-sensitive Employees/Payroll flows | Deterministic employee/date ID, overtime on net daily work, classified remaining shortfalls, schedule snapshot, actor/time audit, payroll-only Firestore access |
 | Manual employee bonus inputs | Existing `employeePayrollSettings/{owner}.payrollAdjustments` array; Legacy contract retained | Payroll-authorized Employees/Bonuses; Finance consumes the same entries | Canonical/unique legacy identity resolution, 27–26 period, explicit Afl. amount and concept, stable request ID, version-checked field patch, edit/delete history with reason, actor and before/after values; existing payroll-only Firestore rules. Monetary bonuses never alter hours or calculate statutory payroll |
 | Salary advance inputs | Existing `employeePayrollSettings` documents with `recordType=salaryAdvance` | Payroll-authorized Employees editor; Employees/Finance report consumers | Existing payrollRole rules, web batchGet/commit with document version, required correction reason and atomic history; retained voids excluded from totals; no automatic deduction |
 | Temporary crew override | `dailyVanAssignments` | Authorized operations/scheduling flows | Date-scoped driver/helper/optional third helper; no simultaneous dated assignment; does not rewrite regular crew ownership |
@@ -118,6 +118,11 @@ record the discrepancy, and require reconciliation before a high-impact write.
   and paid-free entitlement. This dated attendance decision does not change recurring schedule
   authority. The snapshot includes `scheduledEndDayOffset`; an increasing
   `attendanceShiftRevision` protects it from older web writers.
+- For scheduled days with actual clocks, Employee Calendar and the attendance writer use
+  `calculateAttendancePay` on unique net minutes. Schedule-window diagnostics alone never
+  grant automatic overtime. Work Order completion reconciles new time in its transaction.
+  Payroll reads posted minute amounts. Recalculating a saved day requires explicit action,
+  a reason and the existing payroll-sensitive before/after history.
 - Normal scheduled attendance remains synthesized and is not materialized as a daily record.
 - `staffAbsences` remains the dated full-day/operational unavailability authority. A partial
   late arrival, early departure, or extended break is stored on the explicit daily timesheet

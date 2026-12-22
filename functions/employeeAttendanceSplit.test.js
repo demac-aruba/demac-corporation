@@ -17,7 +17,7 @@ test('owner example: separate shifts, overnight, net breaks and exact rate minut
   assert.deepEqual(validateOvertimePayAllocations(allocations, 570), allocations);
   assert.deepEqual(overtimeRateTotals({ overtimeMinutes: 570, overtimePayAllocations: allocations }), { at150: 150, at200: 420, unassigned: 0, requiresReview: false });
 });
-test('regular split gap does not invent work, unused lunch, or offset missing regular hours with overtime', () => {
+test('raw schedule diagnostics retain gaps and outside time before daily pay reconciliation', () => {
   const result = calculate({ ...input, workIntervals: [row('08:00', '12:00'), row('14:00', '17:00'), row('20:00', '23:00')] });
   assert.equal(result.workedMinutes, 600);
   assert.equal(result.overtimeMinutes, 180);
@@ -120,7 +120,9 @@ test('flexible pay caps net work at eight regular hours with or without a dated 
       assert.equal(day.workedMinutes, worked);
       assert.equal(day.regularWorkedMinutes, Math.min(480, worked));
       assert.equal(day.overtimeMinutes, Math.max(0, worked - 480));
-      assert.equal(day.missingScheduledMinutes, Math.max(0, 18 * 60 - (worked + pause + 8 * 60)));
+      assert.equal(day.missingScheduledMinutes, 0, 'Net work already covers the short plan');
+      const diagnostics = calculate({ ...flexDay, clockOutTime: end, breakMinutes: pause, workIntervals });
+      assert.equal(diagnostics.missingScheduledMinutes, Math.max(0, 18 * 60 - (worked + pause + 8 * 60)));
       assert.ok(day.missingSegments.every(s => s.kind !== 'extended_break'));
     }
   }
@@ -138,13 +140,15 @@ test('flexible pay caps net work at eight regular hours with or without a dated 
 test('unpaid meal minutes do not hide missed time or count twice on flexible shifts', () => {
   for (const workIntervals of [undefined, [row('14:00', '19:00', 30)]]) {
     const day = calculateAttendancePay({ ...flexDay, clockInTime: '14:00', clockOutTime: '19:00', breakMinutes: 30, workIntervals });
-    assert.equal(day.missingScheduledMinutes, 60);
+    assert.equal(calculate({ ...flexDay, clockInTime: '14:00', clockOutTime: '19:00', breakMinutes: 30, workIntervals }).missingScheduledMinutes, 60);
+    assert.equal(day.missingScheduledMinutes, 30);
     assert.equal(day.regularWorkedMinutes, 270);
     assert.equal(day.overtimeMinutes, 0);
   }
   const gap = calculateAttendancePay({ ...flexDay, workIntervals: [row('08:00','15:00',60),row('16:00','19:00')] });
   assert.equal(gap.excludedGapMinutes, 60);
-  assert.equal(gap.missingScheduledMinutes, 60);
+  assert.equal(calculate({ ...flexDay, workIntervals: [row('08:00','15:00',60),row('16:00','19:00')] }).missingScheduledMinutes, 60);
+  assert.equal(gap.missingScheduledMinutes, 0);
   assert.deepEqual([gap.regularWorkedMinutes, gap.overtimeMinutes], [480, 60]);
   const premium = calculateAttendancePay({ ...flexDay, partTimePremium: true });
   assert.deepEqual([premium.regularWorkedMinutes, premium.overtimeMinutes], [300, 255]);
@@ -163,4 +167,64 @@ test('one flexible day cap across midnight, breaks, disjoint intervals and dupli
   assert.equal(result.workSegmentMinutes, 30);
   assert.deepEqual([result.workedMinutes, result.regularWorkedMinutes, result.overtimeMinutes], [630,480,150]);
   assert.deepEqual(result.missingSegments, []);
+});
+
+const standard = { startTime: '09:00', endTime: '18:00', scheduledMinutes: 480 };
+const splitDay = { ...input, workDate: '2026-12-15', schedule: standard, clockOutTime: '10:00', breakMinutes: 0,
+  workIntervals: [row('08:00','10:00'), row('13:00','19:00')] };
+
+test('two hours in the morning and six in the afternoon cover the day without a premium or absence', () => {
+  const diagnostics = calculate(splitDay);
+  assert.deepEqual([diagnostics.overtimeMinutes, diagnostics.missingScheduledMinutes], [120,120]);
+  const day = calculateAttendancePay(splitDay);
+  assert.deepEqual([day.earlyStartMinutes, day.lateFinishMinutes, day.excludedGapMinutes], [60,60,180]);
+  assert.deepEqual([day.workedMinutes, day.regularWorkedMinutes, day.overtimeMinutes], [480,480,0]);
+  assert.deepEqual([day.missingScheduledMinutes, day.missingSegments], [0,[]]);
+  assert.throws(() => validateOvertimePayAllocations([{ rate: 150, minutes: 120 }], day.overtimeMinutes), /exactly match/);
+});
+
+test('daily net minutes determine pay for shifted, short, long and disjoint clock windows', () => {
+  for (const [start, end, pause, net] of [
+    ['08:00','10:00',0,120], ['18:00','20:00',0,120], ['08:00','17:00',60,480],
+    ['10:00','19:00',60,480], ['09:00','17:00',0,480], ['08:00','18:00',120,480],
+    ['08:00','18:15',60,555], ['09:00','18:00',0,540],
+  ]) {
+    for (const workIntervals of [undefined, [row(start,end,pause)]]) {
+      const day = calculateAttendancePay({ ...splitDay, clockInTime: start, clockOutTime: end, breakMinutes: pause, workIntervals });
+      assert.deepEqual([day.workedMinutes, day.regularWorkedMinutes, day.overtimeMinutes],
+        [net, Math.min(net,480), Math.max(0,net-480)]);
+      assert.equal(day.missingScheduledMinutes, Math.max(0,480-net));
+      assert.equal(day.missingSegments.reduce((n, s) => n + s.minutes, 0), day.missingScheduledMinutes);
+    }
+  }
+  const short = calculateAttendancePay({ ...splitDay, schedule: { ...standard, endTime: '13:00', scheduledMinutes: 240 },
+    workIntervals: [row('08:00','10:00'), row('14:00','17:00')] });
+  assert.deepEqual([short.regularWorkedMinutes, short.overtimeMinutes, short.missingScheduledMinutes], [300,0,0]);
+  for (const pause of [-1, 0.25, 120, 121]) {
+    assert.throws(() => calculateAttendancePay({ ...splitDay, workIntervals: undefined, breakMinutes: pause }), /Break minutes/);
+  }
+});
+
+test('one daily cap across the minute boundary, real breaks, midnight and overlapping evidence', () => {
+  for (const [end, pause, net] of [['18:59',0,479], ['19:00',0,480], ['19:01',0,481], ['19:15',0,495], ['19:15',15,480]]) {
+    const day = calculateAttendancePay({ ...splitDay, workIntervals: [row('08:00','10:00'),row('13:00',end,pause)] });
+    assert.deepEqual([day.workedMinutes, day.regularWorkedMinutes, day.overtimeMinutes, day.missingScheduledMinutes],
+      [net,Math.min(480,net),Math.max(0,net-480),Math.max(0,480-net)]);
+    assert.deepEqual(day.missingSegments, net < 480 ? [{ kind: 'partial_day', minutes: 1 }] : []);
+  }
+  const overnight = calculateAttendancePay({ ...splitDay, workIntervals: [row('08:00','10:00'),row('19:00','01:15',15,1)] });
+  assert.deepEqual([overnight.workedMinutes, overnight.regularWorkedMinutes, overnight.overtimeMinutes, overnight.missingSegments], [480,480,0,[]]);
+  const order = { startDate: splitDay.workDate, endDate: splitDay.workDate, startTime: '18:00', endTime: '19:15' };
+  const cover = calculateAttendancePay({ ...splitDay, workSegments: [order,order] });
+  assert.deepEqual([cover.workSegmentMinutes, cover.workedMinutes, cover.overtimeMinutes, cover.missingSegments], [15,495,15,[]]);
+  const partial = calculateAttendancePay({ ...splitDay, workIntervals: undefined, workSegments: [order] });
+  assert.deepEqual([partial.workedMinutes, partial.regularWorkedMinutes, partial.overtimeMinutes, partial.missingScheduledMinutes], [195,195,0,285]);
+});
+
+test('emergency evidence alone never fabricates a regular shift', () => {
+  for (const plan of [standard, flexibleShift]) {
+    const day = calculateAttendancePay({ ...splitDay, schedule: plan, workIntervals: undefined, clockInTime: '', clockOutTime: '',
+      workSegments: [{ startDate: splitDay.workDate, endDate: splitDay.workDate, startTime: '18:30', endTime: '20:15' }] });
+    assert.deepEqual([day.workedMinutes, day.regularWorkedMinutes, day.overtimeMinutes, day.missingSegments], [105,0,105,[]]);
+  }
 });

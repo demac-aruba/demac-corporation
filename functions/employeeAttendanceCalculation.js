@@ -66,6 +66,8 @@ function emptyVariance(expectedBreakMinutes, workedMinutesValue) {
   };
 }
 
+// Schedule-window diagnostics for audit and explicit premiums. Use
+// calculateAttendancePay for the payable totals of a recorded day.
 function calculateAttendanceVariance(input) {
   const { schedule = {}, clockInTime = '', clockOutTime = '' } = input || {};
   const actualBreakMinutes = Math.max(0, Math.round(Number(input?.breakMinutes) || 0));
@@ -334,33 +336,54 @@ function calculateAttendanceVarianceWithWorkSegments(input) {
   };
 }
 
-// Work outside the planned window and overtime eligible for a premium are
-// different measures on flexible days. Apply the daily cap once, after the
-// union of manual intervals and work-order evidence, in integer minutes.
-function partTimeOvertimeMinutes(workedMinutes, premiumMinutes = 0) {
-  return Math.max(0, workedMinutes - 8 * 60, premiumMinutes);
+const DAILY_REGULAR_MINUTES = 8 * 60;
+
+function dailyOvertimeMinutes(workedMinutes, premiumMinutes = 0) {
+  return Math.max(0, workedMinutes - DAILY_REGULAR_MINUTES, premiumMinutes);
 }
 
 function calculateAttendancePay(input) {
-  if (input.schedule.partTime && !input.workIntervals?.length && hasValidWorkedTimeRange(input.clockInTime, input.clockOutTime)) {
+  const { schedule, workIntervals, clockInTime, clockOutTime } = input;
+  const singleClock = !workIntervals?.length && hasValidWorkedTimeRange(clockInTime, clockOutTime);
+  if (singleClock && schedule.scheduledMinutes > 0) {
     const pause = input.breakMinutes;
-    if (!Number.isInteger(pause) || pause < 0 || pause >= minutesBetween(input.clockInTime, input.clockOutTime)) {
+    if (!Number.isInteger(pause) || pause < 0 || pause >= minutesBetween(clockInTime, clockOutTime)) {
       throw new Error('Break minutes must be a whole number smaller than the work interval.');
     }
   }
   const variance = calculateAttendanceVarianceWithWorkSegments(input);
-  const scheduledWorked = Math.max(0, input.schedule.scheduledMinutes - variance.missingScheduledMinutes);
-  if (!input.schedule.partTime) return { ...variance, regularWorkedMinutes: scheduledWorked };
+  // Keep rest days and stand-alone emergency evidence on their own policy.
+  // A planned shift is not proof that anyone clocked in.
+  if (!(schedule.scheduledMinutes > 0) || !(singleClock || workIntervals?.length)) {
+    return { ...variance, regularWorkedMinutes: 0 };
+  }
 
-  // If an operator explicitly approves outside-shift premiums, count only
-  // net extension minutes. Never add the same minutes again at the 8 h cap.
-  // A break on the manual clock interval cannot consume a separate order.
-  const manualWorked = variance.workedMinutes - variance.workSegmentMinutes;
-  const manualOutside = variance.overtimeMinutes - variance.workSegmentOvertimeMinutes;
-  const netExtension = Math.min(manualOutside, Math.max(0, manualWorked - scheduledWorked))
-    + variance.workSegmentOvertimeMinutes;
-  const overtimeMinutes = partTimeOvertimeMinutes(variance.workedMinutes, input.partTimePremium ? netExtension : 0);
-  return { ...variance, overtimeMinutes, regularWorkedMinutes: variance.workedMinutes - overtimeMinutes };
+  const { workedMinutes: net } = variance;
+  if (schedule.partTime && input.partTimePremium) {
+    // Explicit approval covers only the net extension, never twice at the cap.
+    const scheduledWorked = Math.max(0, schedule.scheduledMinutes - variance.missingScheduledMinutes);
+    const manualWorked = net - variance.workSegmentMinutes;
+    const manualOutside = variance.overtimeMinutes - variance.workSegmentOvertimeMinutes;
+    const netExtension = Math.min(manualOutside, Math.max(0, manualWorked - scheduledWorked))
+      + variance.workSegmentOvertimeMinutes;
+    const overtimeMinutes = dailyOvertimeMinutes(net, netExtension);
+    return { ...variance, overtimeMinutes, regularWorkedMinutes: net - overtimeMinutes };
+  }
+
+  // Net is the union of actual intervals and unique evidence, less each
+  // recorded break once. Neither clock deviations nor gaps are extra pay.
+  const overtimeMinutes = dailyOvertimeMinutes(net);
+  const regularWorkedMinutes = net - overtimeMinutes;
+  const target = Math.min(DAILY_REGULAR_MINUTES, schedule.scheduledMinutes);
+  const shortfall = Math.max(0, target - regularWorkedMinutes);
+  // Flexible shifts already exclude unpaid meals from classifiable absence.
+  const missingScheduledMinutes = schedule.partTime ? Math.min(variance.missingScheduledMinutes, shortfall) : shortfall;
+  // Retain exact reasons for unchanged deficits. A net balance has no
+  // unambiguous clock range once work outside the planned window offsets it.
+  const missingSegments = missingScheduledMinutes === variance.missingScheduledMinutes
+    ? variance.missingSegments
+    : missingScheduledMinutes ? [{ kind: 'partial_day', minutes: missingScheduledMinutes }] : [];
+  return { ...variance, overtimeMinutes, regularWorkedMinutes, missingScheduledMinutes, missingSegments };
 }
 
 // Opt-in attendance intervals. The legacy calculation above is unchanged for every
@@ -471,7 +494,8 @@ function overtimeRateTotals(entry) {
 }
 
 module.exports = {
-  partTimeOvertimeMinutes,
+  DAILY_REGULAR_MINUTES,
+  dailyOvertimeMinutes,
   calculateAttendancePay,
   resolveAttendanceShift,
   attendanceExceptionKindLabel,
