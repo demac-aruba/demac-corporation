@@ -123,7 +123,11 @@
   position: sticky; bottom: 0; z-index: 9; justify-content: space-between; margin: auto -28px -28px; padding: 1rem 28px;
   background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 15px #10203806;
 }
-.footer small { order: 1; margin-left: auto; }
+.footer .outputs { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .55rem; margin-left: auto; }
+.footer .outputs button { min-height: 2.65rem; padding-inline: .82rem; font-size: .86rem; }
+.footer .next { flex-basis: 100%; padding: .65rem .8rem; border-radius: .6rem; display: flex; flex-wrap: wrap;
+  align-items: center; justify-content: space-between; gap: .45rem; font-size: .87rem; background: var(--brand-soft); }
+.footer small { order: 3; flex-basis: 100%; text-align: right; }
 .footer .actions { order: 2; }
 .footer .primary, .footer .secondary { min-height: 2.78rem; padding-inline: 1.32rem; }
 .preview {
@@ -138,6 +142,9 @@
 .preview .note { white-space: pre-wrap; margin-block: 1rem; overflow-wrap: anywhere; }
 .preview small { display: block; margin-top: 1rem; color: var(--muted); }
 @container document (max-width: 58rem) {
+  .footer .outputs { order: -1; width: 100%; justify-content: flex-start; gap: .45rem; }
+  .footer .next { order: -2; }
+  .footer .outputs button { min-height: 2.35rem; padding-inline: .55rem; font-size: .8rem; }
   .meta { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .headers span { padding: .68rem .28rem; font-size: .79rem; }
 }
@@ -169,6 +176,10 @@
   .footer .actions, .footer { gap: .35rem; }
 }
 @container document (max-width: 33rem) {
+  .footer .outputs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .36rem; }
+  .footer .outputs > :nth-child(3) { grid-column: 1 / -1; }
+  .footer .outputs button { font-size: .77rem; gap: .28rem; padding-inline: .25rem; white-space: normal; }
+  .footer .next { font-size: .79rem; }
   .meta { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .83rem .62rem; }
   .meta > :nth-child(-n+2) { grid-column: 1 / -1; }
   .field { font-size: .82rem; }
@@ -183,6 +194,9 @@
   .footer > .secondary { border: 0; padding: .3rem; }
   .footer .actions { flex-wrap: wrap; }
   .footer small { order: 3; width: 100%; }
+}
+@media (max-height: 620px) {
+  .footer { position: static; }
 }
 @media (max-width: 760px) {
   .footer { margin: auto -14px -18px; padding: .67rem 14px max(.67rem, env(safe-area-inset-bottom)); }

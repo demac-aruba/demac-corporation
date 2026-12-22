@@ -115,8 +115,13 @@ async function readError(response: Response, fallback: string) {
   }
 }
 
-export async function getFirestoreDocument<T extends { id: string }>(collectionPath: string, id: string): Promise<T | null> {
-  const response = await authenticatedFetch(`${baseUrl()}/${collectionPath}/${encodeURIComponent(id)}`);
+export async function getFirestoreDocument<T extends { id: string }>(
+  collectionPath: string, id: string, options: { expectedUid?: string; fieldPaths?: string[] } = {},
+): Promise<T | null> {
+  const query = new URLSearchParams();
+  for (const field of options.fieldPaths ?? []) query.append('mask.fieldPaths', field);
+  const url = `${baseUrl()}/${collectionPath}/${encodeURIComponent(id)}`;
+  const response = await authenticatedFetch(query.size ? url + '?' + query : url, undefined, options.expectedUid);
   if (response.status === 404) return null;
   if (!response.ok) throw await firebaseResponseError(response, 'Unable to load the requested document.');
   const document = await readFirebaseJson<FirestoreDocument>(response);
@@ -279,12 +284,15 @@ export async function queryFirestoreCollectionDateRange<T extends { id: string }
   return rows.flatMap((row) => row.document ? [decodeDocument<T>(row.document)] : []);
 }
 
-export async function saveFirestoreDocument<T extends { id: string }>(collectionPath: string, document: T): Promise<T> {
+export async function saveFirestoreDocument<T extends { id: string }>(
+  collectionPath: string, document: T, options: { expectedUid?: string; createOnly?: boolean } = {},
+): Promise<T> {
   const { id, ...data } = document;
-  const response = await authenticatedFetch(`${baseUrl()}/${collectionPath}/${encodeURIComponent(id)}`, {
+  const precondition = options.createOnly ? '?currentDocument.exists=false' : '';
+  const response = await authenticatedFetch(`${baseUrl()}/${collectionPath}/${encodeURIComponent(id)}${precondition}`, {
     method: 'PATCH',
     body: JSON.stringify({ fields: encodeFirestoreFields(data as Record<string, unknown>) }),
-  });
+  }, options.expectedUid);
   if (!response.ok) throw new Error(await readError(response, `Unable to save ${collectionPath}/${id}.`));
   const payload = await response.json() as FirestoreDocument;
   return { ...decodeFirestoreFields(payload.fields ?? {}), id } as T;

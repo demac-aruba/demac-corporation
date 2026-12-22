@@ -1,0 +1,36 @@
+.action, .download, .send {
+  display: inline-flex; align-items: center; justify-content: center; gap: .42rem; min-height: 2.55rem;
+  border: 1px solid var(--border); border-radius: .6rem; padding: .55rem .82rem;
+  font: inherit; font-size: .865rem; font-weight: 640; cursor: pointer;
+  background: var(--surface); color: var(--text); white-space: nowrap;
+}
+.action svg, .send svg, .download svg { flex-shrink: 0; }
+.action:hover:enabled { background: var(--surface-2); border-color: var(--border-strong); }
+.action.whatsApp { color: color-mix(in srgb, var(--success, #087558) 60%, var(--text)); border-color: color-mix(in srgb, currentColor 30%, var(--surface)); }
+.action.whatsApp:hover:enabled { background: color-mix(in srgb, currentColor 8%, var(--surface)); }
+.action:disabled, .send:disabled, .download:disabled { opacity: .52; cursor: default; }
+.dialog {
+  width: min(29rem,calc(100vw - 1.8rem)); max-height: 90dvh; padding: 1.25rem; background: var(--surface);
+  color: var(--text); border: 1px solid var(--border); border-radius: 1rem; box-shadow: var(--shadow);
+  font-size: .94rem; line-height: 1.5; overflow-wrap: anywhere;
+}
+.dialog::backdrop { background: #071b37a3; }
+.dialog header, .controls { display: flex; gap: .55rem; align-items: center; }
+.dialog header > svg { color: var(--brand); }
+.dialog h2 { font-weight: 720; font-size: 1.15rem; margin: 0; }
+.dialog header button { margin-left: auto; padding: .4rem; min-height: 2rem; border: none; }
+.dialog p { color: var(--muted); margin-block: 1rem; }
+.dialog .error { color: var(--danger); }
+.summary { display: grid; gap: .65rem; margin: 1rem 0; background: var(--surface-2); border-radius: .65rem; padding: 1rem; }
+.summary > div { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.summary span { color: var(--muted); font-size: .85rem; }
+.controls { justify-content: flex-end; flex-wrap: wrap; margin-top: 1.3rem; }
+.controls > :first-child { margin-right: auto; border: none; }
+.controls .send, .controls .download { color: #fff; background: #095ed9; border-color: transparent; }
+.controls .send { background: #087558; }
+.controls .send:enabled:hover, .controls .download:enabled:hover { filter: brightness(.92); }
+@media (max-width: 520px) {
+  .dialog { padding: 1rem; }
+  .action, .controls button { font-size: .79rem; padding-inline: .48rem; gap: .3rem; }
+  .action svg, .controls svg { width: 1rem; }
+}

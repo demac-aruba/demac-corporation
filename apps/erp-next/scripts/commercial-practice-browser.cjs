@@ -104,7 +104,9 @@ async function run() {
     await frame.getByLabel('Received by').fill('Receptor de prueba');
     await button('Confirm Delivery').click();
     await frame.getByText(/Delivered · WH-MAIN · Receptor de prueba/).waitFor();
-    await button('Print / Save PDF').click();
+    assert.equal(await button('Share on WhatsApp').count(),0);
+    await button('Print or Download').click();
+    await button('Print').click();
     await frame.getByText('PRUEBA · SIN VALOR COMERCIAL',{exact:true}).first().waitFor();
     await button('Volver').click();
 

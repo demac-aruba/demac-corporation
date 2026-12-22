@@ -9,6 +9,7 @@ import { isAuthenticatedRouteAllowed } from '@/lib/role-routing';
 import { DocumentDetail, type DocumentAccess, type DocumentRead } from './documents-detail';
 import { discardDraft } from './document-drafts';
 import { DocumentEditor } from './documents-editor';
+import type { NextAction } from './document-actions';
 import { CreateShortcut } from '../create-shortcut';
 import { CustomerPayment, PaymentSummary, type PaymentGroup } from './customer-payment';
 import { clearPending, readPending, storePending, type PendingCommand } from './documents-recovery';
@@ -63,6 +64,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
     [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DocumentRead | null>(null),
     [reading, setReading] = useState(false);
+  const [nextAction, setNextAction] = useState<NextAction>();
   const [lookup, setLookup] = useState('');
   const [paymentResult, setPaymentResult] = useState<PaymentGroup | null>(null);
   const [editor, setEditor] = useState(false),
@@ -105,15 +107,17 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
     [active, type],
   );
   const readDocument = useCallback(
-    async (id: string) => {
+    async (id: string, followUp?: { action: NextAction; version: number }) => {
       const n = ++readGeneration.current;
       setReading(true);
       setSelected(null);
+      setNextAction(undefined);
       try {
         const result = await commercialRequest<DocumentRead>('get_document', { id });
         if (active() && n === readGeneration.current) {
-          if (changeCollection && (result.document.type !== type || result.document.id !== id))
+          if (result.document.type !== type || result.document.id !== id)
             throw Error('Check the document number and type.');
+          if (followUp && result.document.version === followUp.version) setNextAction(followUp.action);
           if (changeCollection) setLookup(result.document.number);
           setSelected(result);
           setEditor(false);
@@ -174,7 +178,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
     };
   }, [uid, type, loadPermissions, loadList, readDocument, changeCollection]);
 
-  async function send(command: PendingCommand) {
+  async function send(command: PendingCommand, next?: NextAction) {
     if (flight.current || storageError || !active())
       throw Error('This action is unavailable. Refresh the page.');
     flight.current = true;
@@ -248,7 +252,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         setEditingDoc(null);
         setAppointment('');
         deferredRegister.current = false;
-        await readDocument(doc.id);
+        await readDocument(doc.id, next && { action: next, version: doc.version });
         await loadList();
       } else if (command.action === 'update_invoice_stock') {
         setNotice('Inventory movement recorded.');
@@ -262,9 +266,9 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
       if (active()) setWriting(false);
     }
   }
-  async function submit(action: string, data: Record<string, unknown>) {
+  async function submit(action: string, data: Record<string, unknown>, next?: NextAction) {
     if (pending) throw Error('Recover the previous operation first.');
-    await send({ userId: uid, requestId: crypto.randomUUID(), action, data });
+    await send({ userId: uid, requestId: crypto.randomUUID(), action, data }, next);
   }
   const lock = writing || !!pending || storageError;
   const today = arubaDate();
@@ -404,6 +408,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
       {selected && !editor && access && (
         <DocumentDetail
           key={selected.document.id + ':' + selected.document.version}
+          nextAction={nextAction}
           schedule={canSchedule && access.canSell && canScheduleDocument(selected.document) ? () => {
             if (lock || reading || !active()) return;
             try {
@@ -418,6 +423,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           locked={lock}
           onSubmit={submit}
           edit={() => {
+            setNextAction(undefined);
             setEditingDoc(selected.document);
             setEditor(true);
             setAppointment('');

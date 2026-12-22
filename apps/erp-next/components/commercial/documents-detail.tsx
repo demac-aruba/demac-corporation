@@ -24,7 +24,7 @@ import {
 import { PaymentReview } from './payment-review';
 import { VoidCustomerPayment } from './customer-payment';
 import { InvoiceAdjustments } from './documents-adjustments';
-import { printCommercialDocument } from './documents-print';
+import { DocumentActions, type NextAction } from './document-actions';
 import type { SubmitCommand } from './documents-editor';
 import styles from './documents.module.css';
 
@@ -292,15 +292,21 @@ export function DocumentDetail({
   reload,
   edit,
   schedule,
-}: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void; schedule?: () => void }) {
+  nextAction,
+}: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void; schedule?: () => void; nextAction?: NextAction }) {
   const doc = result.document;
+  const canConvert = access.canSell && doc.type === 'estimate' && !doc.invoiceId && !result.paymentWarning &&
+    (doc.status === 'issued' || (doc.status === 'approved' && !!result.paymentSummary));
+  const startConversion = canConvert && nextAction === 'convert';
+  const [continueConversion, setContinueConversion] = useState(startConversion);
   const [reference, setReference] = useState(''),
     [invoiceDate, setInvoiceDate] = useState(arubaDate),
     [due, setDue] = useState('');
   const [amount, setAmount] = useState(''),
     [method, setMethod] = useState('cash'),
     [paidDate, setPaidDate] = useState(arubaDate);
-  const [mode, setMode] = useState<'payment' | 'convert' | 'approve' | ''>(''),
+  const [mode, setMode] = useState<'payment' | 'convert' | 'approve' | ''>(
+    startConversion ? doc.status === 'approved' ? 'convert' : 'approve' : ''),
     [error, setError] = useState('');
   const [extraReceipts, setExtra] = useState<SourceReceipt[]>([]),
     [receiptCursor, setCursor] = useState(result.nextReceiptCursor || ''),
@@ -334,6 +340,7 @@ export function DocumentDetail({
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (locked || !access.canSell || (mode === 'convert' && (!canConvert || doc.status !== 'approved'))) return;
     setError('');
     try {
       if (mode === 'approve')
@@ -341,7 +348,7 @@ export function DocumentDetail({
           estimateId: doc.id,
           expectedVersion: doc.version,
           approvalReference: reference,
-        });
+        }, continueConversion ? 'convert' : undefined);
       if (mode === 'convert')
         await onSubmit('convert_estimate', {
           estimateId: doc.id,
@@ -368,7 +375,8 @@ export function DocumentDetail({
       setError(e instanceof Error ? e.message : 'Could not complete the operation.');
     }
   }
-  function open(newMode: typeof mode) {
+  function open(newMode: typeof mode, converting = false) {
+    setContinueConversion(converting);
     setError('');
     setReference('');
     setAmount('');
@@ -389,18 +397,7 @@ export function DocumentDetail({
           <button className="btn" type="button" disabled={locked} onClick={reload}>
             Refresh
           </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={locked}
-            onClick={() =>
-              void printCommercialDocument(doc.id).catch((e) =>
-                setError(e instanceof Error ? e.message : 'Could not print the document.'),
-              )
-            }
-          >
-            Print / Save PDF
-          </button>
+          <DocumentActions issued={doc} disabled={locked} canSell={access.canSell} startSharing={nextAction === 'share'} />
         </div>
       </header>
       <div className={styles.meta}>
@@ -520,12 +517,12 @@ export function DocumentDetail({
             Record Approval
           </button>
         )}
-        {access.canSell && doc.type === 'estimate' && doc.status === 'approved' && (
+        {access.canSell && estimate && !doc.invoiceId && doc.status !== 'converted' && (
           <button
             type="button"
             className="btn primary"
-            disabled={locked || !summary || !!result.paymentWarning}
-            onClick={() => open('convert')}
+            disabled={locked || !canConvert}
+            onClick={() => open(doc.status === 'approved' ? 'convert' : 'approve', true)}
           >
             Convert to Invoice
           </button>
@@ -544,17 +541,22 @@ export function DocumentDetail({
       {mode && (
         <form onSubmit={submit}>
           <fieldset disabled={locked} className={styles.fields}>
+            {mode === 'approve' && continueConversion && <p className={styles.notice}>
+              Record the customer’s approval to continue. You will confirm the invoice date and total next.
+            </p>}
             {mode === 'approve' && (
               <label>
                 Customer approval reference
                 <input
                   required
+                  pattern=".*\S.*"
                   maxLength={400}
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
                 />
               </label>
             )}
+            {mode === 'convert' && <strong>Invoice total {money(doc.totalCents)} · {doc.customerName}</strong>}
             {mode === 'convert' && summary && summary.receivedCents > 0 && (
               <p className={styles.notice}>
                 The invoice will apply {money(summary.receivedCents)} in deposits without recording a new payment.
