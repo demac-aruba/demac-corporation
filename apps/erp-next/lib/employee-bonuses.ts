@@ -1,6 +1,7 @@
 import type { CanonicalStaffProfile } from './canonical-operations';
 import { payrollPeriodBounds, payrollSettingsForEmployee, type EmployeePayrollSettings, type PayrollPeriodBounds } from './employee-attendance';
-import { mutateFirestoreDocument } from './firebase/firestore-rest';
+import { getFirestoreDocument, mutateFirestoreDocument } from './firebase/firestore-rest';
+import { arubaDateKey } from './aruba-date';
 import type { AuthPrincipal } from './security';
 import { assertPayrollCorrectionPermission, mutatePayrollCorrection, payrollCorrectionPatch, payrollInputAmount, payrollInputDate, type PayrollCorrection, type PayrollInputAudit } from './payroll-input-corrections';
 
@@ -16,7 +17,7 @@ export type PayrollAdjustment = PayrollInputAudit & {
 };
 
 export const BONUS_CATEGORIES = {
-  perfect_attendance: 'Perfect Attendance', achievement: 'Achievement / Performance',
+  perfect_attendance: 'Perfect Attendance', christmas_bonus: 'Christmas Bonus', achievement: 'Achievement / Performance',
   service_sales: 'Service Sales', equipment_sales: 'Air Conditioner Sales', other: 'Other Bonus',
 } as const;
 export type BonusCategory = keyof typeof BONUS_CATEGORIES;
@@ -24,6 +25,43 @@ export type PayrollBonus = PayrollAdjustment & { settingsId: string; canonicalEm
 export type BonusDraft = { id: string; employeeId: string; date: string; amount: string; category: BonusCategory; concept: string };
 
 const normalizedName = (name?: string) => String(name ?? '').trim().toLocaleLowerCase('es').replace(/\s+/g, ' ');
+
+type BonusRecipient = CanonicalStaffProfile & { employmentStartedAt?: string; employmentEndedAt?: string };
+export function isActiveBonusEmployee(employee: BonusRecipient, today = arubaDateKey()) {
+  return employee.active !== false && employee.availability !== 'Inactivo'
+    && (!employee.employmentStartedAt || employee.employmentStartedAt <= today)
+    && (!employee.employmentEndedAt || employee.employmentEndedAt >= today);
+}
+
+export function validBonusHistory({ changeHistory }: PayrollAdjustment) {
+  return changeHistory == null || (Array.isArray(changeHistory)
+    && changeHistory.every(entry => entry?.id && entry.request && entry.before && entry.after)
+    && new Set(changeHistory.map(entry => entry.id)).size === changeHistory.length);
+}
+
+// Resolve the old exact description without mutating the original used by the
+// audit trail and the version check. Respect later, explicit category changes.
+export function resolvedBonusCategory(bonus: PayrollAdjustment): BonusCategory | undefined {
+  if (bonus.type === 'bonus' && bonus.status === 'active' && bonus.category === 'other'
+    && normalizedName(bonus.concept) === 'christmas bonus'
+    && validBonusHistory(bonus)
+    && !bonus.changeHistory?.some(change => change.after.category === 'other' && change.before.category !== 'other')) {
+    return 'christmas_bonus';
+  }
+  return bonus.category && Object.hasOwn(BONUS_CATEGORIES, bonus.category) ? bonus.category : undefined;
+}
+
+export function bonusCategoryLabel(bonus: PayrollAdjustment) {
+  const category = resolvedBonusCategory(bonus);
+  return category ? BONUS_CATEGORIES[category] : 'Bonus';
+}
+
+function bonusConcept(draft: Pick<BonusDraft, 'category' | 'concept'>) {
+  const concept = draft.concept.trim() || (draft.category === 'christmas_bonus' ? BONUS_CATEGORIES.christmas_bonus : '');
+  if (!concept || concept.length > 500) throw new Error('Enter a concept/reason of 1 to 500 characters.');
+  return concept;
+}
+
 function ownerFor(settings: EmployeePayrollSettings, employees: CanonicalStaffProfile[]) {
   if (settings.sourceStaffId) return employees.find((employee) => employee.id === settings.sourceStaffId);
   const exact = employees.find((employee) => employee.id === settings.id);
@@ -54,24 +92,43 @@ export function payrollBonusReport(settings: EmployeePayrollSettings[], employee
         || !Number.isFinite(adjustment.amountAfl) || adjustment.amountAfl <= 0 || !['active', 'voided'].includes(adjustment.status)) {
         issues.push(`Review details/amount/status for bonus ${adjustment.id}.`); continue;
       }
+      if (!validBonusHistory(adjustment)) issues.push(`Review correction history for bonus ${adjustment.id} before exporting.`);
+      const cents = Math.round(adjustment.amountAfl * 100);
+      if (adjustment.status === 'active' && (!Number.isSafeInteger(cents) || cents / 100 !== adjustment.amountAfl)) {
+        issues.push(`Review amount precision for bonus ${adjustment.id} before exporting.`);
+      }
       bonuses.push({ ...adjustment, settingsId: document.id, canonicalEmployeeId: owner.id, employeeName: owner.name ?? adjustment.employeeName });
     }
   }
   bonuses.sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
   const byEmployee: Record<string, number> = Object.create(null);
   const detailsByEmployee: Record<string, string> = Object.create(null);
+  const breakdownByEmployee: Record<string, { label: string; amount: number }[]> = Object.create(null);
+  const centsByEmployee = new Map<string, Map<string, number>>();
   for (const bonus of bonuses.filter((item) => item.status === 'active')) {
     const id = bonus.canonicalEmployeeId;
-    byEmployee[id] = Math.round(((byEmployee[id] ?? 0) + bonus.amountAfl) * 100) / 100;
-    const detail = `${bonus.date} · ${bonus.category ? BONUS_CATEGORIES[bonus.category] ?? 'Bonus' : 'Bonus'} · ${bonus.concept} · Afl. ${bonus.amountAfl.toFixed(2)}`;
+    const label = bonusCategoryLabel(bonus);
+    const groups = centsByEmployee.get(id) ?? new Map<string, number>();
+    groups.set(label, (groups.get(label) ?? 0) + Math.round(bonus.amountAfl * 100));
+    centsByEmployee.set(id, groups);
+    const detail = `${bonus.date} · ${label} · ${bonus.concept} · Afl. ${bonus.amountAfl.toFixed(2)}`;
     detailsByEmployee[id] = [detailsByEmployee[id], detail].filter(Boolean).join(' | ');
   }
-  return { bonuses, issues, byEmployee, detailsByEmployee, total: Math.round(Object.values(byEmployee).reduce((sum, amount) => sum + amount, 0) * 100) / 100 };
+  const labels = [...Object.values(BONUS_CATEGORIES), 'Bonus'];
+  let totalCents = 0;
+  for (const [id, groups] of centsByEmployee) {
+    const cents = [...groups.values()].reduce((sum, group) => sum + group, 0);
+    byEmployee[id] = cents / 100;
+    totalCents += cents;
+    breakdownByEmployee[id] = labels.filter(label => groups.has(label)).map(label => ({ label, amount: groups.get(label)! / 100 }));
+  }
+  if (!Number.isSafeInteger(totalCents)) issues.push('Review the combined bonus amount before exporting.');
+  return { bonuses, issues, byEmployee, breakdownByEmployee, detailsByEmployee, total: totalCents / 100 };
 }
 
 export function payrollBonusCsv(bonuses: PayrollBonus[]) {
   const rows = [['Employee', 'Date', 'Category', 'Concept / Reason', 'Amount Afl.', 'Status', 'Payroll Period', 'Recorded By', 'Void Reason'],
-    ...bonuses.map((item) => [item.employeeName, item.date, item.category ? BONUS_CATEGORIES[item.category] ?? 'Bonus' : 'Bonus', item.concept, item.amountAfl.toFixed(2), item.status, item.payrollPeriodId, item.createdByName ?? '', item.voidReason ?? ''])];
+    ...bonuses.map((item) => [item.employeeName, item.date, bonusCategoryLabel(item), item.concept, item.amountAfl.toFixed(2), item.status, item.payrollPeriodId, item.createdByName ?? '', item.voidReason ?? ''])];
   return '\uFEFF' + rows.map((row) => row.map((cell) => `"${String(cell).replace(/^\s*[=+@-]/, "'$&").replaceAll('"', '""')}"`).join(',')).join('\n');
 }
 
@@ -99,13 +156,16 @@ export async function saveEmployeeBonus(input: {
   const amountText = draft.amount.trim().replace(',', '.');
   if (!/^\d+(\.\d{1,2})?$/.test(amountText) || !Number.isFinite(Number(amountText)) || Number(amountText) <= 0 || !Number.isSafeInteger(Math.round(Number(amountText) * 100))) throw new Error('Enter a positive Afl. amount with at most two decimals.');
   if (!Object.hasOwn(BONUS_CATEGORIES, draft.category)) throw new Error('Select a bonus category.');
-  const concept = draft.concept.trim();
-  if (!concept || concept.length > 500) throw new Error('Enter a concept/reason of 1 to 500 characters.');
+  const concept = bonusConcept(draft);
   const linked = payrollSettingsForEmployee(input.settings, employee);
   if (!linked && input.settings.some((item) => normalizedName(item.name) === normalizedName(employee.name))) throw new Error('Ambiguous payroll employee linkage. Review before saving a bonus.');
   if (linked && ownerFor(linked, input.employees)?.id !== employee.id) throw new Error('Ambiguous payroll employee linkage. Review before saving a bonus.');
   const settingsId = linked?.id ?? employee.id;
   const amountAfl = Math.round(Number(amountText) * 100) / 100;
+  const currentProfile = await getFirestoreDocument<BonusRecipient>('staffProfiles', employee.id, {
+    fieldPaths: ['active', 'availability', 'employmentStartedAt', 'employmentEndedAt'],
+  });
+  const selectedProfile = input.employees.find(item => item.id === employee.id);
   return mutateFirestoreDocument<EmployeePayrollSettings>('employeePayrollSettings', settingsId, (current) => {
     validateOwner(current, employee, settingsId);
     const entries = current?.payrollAdjustments ?? [];
@@ -116,6 +176,11 @@ export async function saveEmployeeBonus(input: {
         throw new Error('This bonus request already exists with different details. Refresh and review its history.');
       }
       return null;
+    }
+    const today = arubaDateKey();
+    if (!currentProfile || !selectedProfile || !isActiveBonusEmployee(currentProfile, today)
+      || !isActiveBonusEmployee(selectedProfile, today) || !isActiveBonusEmployee(employee, today)) {
+      throw new Error('Only active employees can receive a new bonus. Refresh the employee list.');
     }
     const now = new Date().toISOString();
     const bonus: PayrollAdjustment = { id: draft.id, employeeId: employee.id, employeeName: employee.name ?? '', type: 'bonus',
@@ -150,8 +215,7 @@ export async function correctEmployeeBonus(input: {
     if (!draft) throw new Error('Missing bonus details.');
     const date = payrollInputDate(draft.date), amount = payrollInputAmount(draft.amount);
     if (!Object.hasOwn(BONUS_CATEGORIES, draft.category)) throw new Error('Select a bonus category.');
-    const concept = draft.concept.trim();
-    if (!concept || concept.length > 500) throw new Error('Enter a concept of 1 to 500 characters.');
+    const concept = bonusConcept(draft);
     after = { ...before, date, payrollPeriodId: payrollPeriodBounds(date).id, amount, category: draft.category, concept };
   }
   return mutatePayrollCorrection<EmployeePayrollSettings>(bonus.settingsId, (current) => {

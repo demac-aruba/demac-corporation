@@ -19,19 +19,20 @@ const seed = { 'legacy-one': { id: 'legacy-one', name: 'Synthetic One', weekdayH
 seed['advance-one'] = { id: 'advance-one', recordType: 'salaryAdvance', employeeId: 'staff-one', employeeName: 'Synthetic One', date: '2026-09-14', payrollPeriodId: '2026-08-27_2026-09-26', amount: 100, method: 'Cash', reference: 'advance-test', createdAt: '2026-09-14T12:00:00Z', updatedAt: '2026-09-14T12:00:00Z', recordedByUserId: 'synthetic-creator', recordedByName: 'Synthetic Creator' };
 const stubs = {
   'auth-provider': `const principal={role:window.testRole||'super_admin',active:true,userId:'synthetic-operator',displayName:'Synthetic Operator',capabilities:new Set(window.testRole?[]:['payroll_sensitive.view'])};export function useAuth(){return {principal};}`,
-  'canonical-operations': `export * from './lib/canonical-operations';export async function loadCanonicalOperationsState(){return {staffProfiles:${JSON.stringify(employees)},vans:[],vanHalfDaySchedules:[],staffAbsences:[]};}`,
+  'canonical-operations': `export * from './lib/canonical-operations';export async function loadCanonicalOperationsState(){return {staffProfiles:window.staffProfiles,vans:[],vanHalfDaySchedules:[],staffAbsences:[]};}`,
   'firestore-rest': `export * from './lib/firebase/firestore-rest';export async function listFirestoreCollection(collection){window.payrollReads++;if(collection==='employeeTimesheets')return window.dailyTimesheets||[];if(collection==='employeePayrollSettings')return Object.values(window.bonusDb);throw Error('Unexpected synthetic collection');}`,
   'session': `export * from './lib/firebase/session';export async function requireFirebaseWebSession(){return {idToken:'synthetic-test-only'};}`,
   'employee-directory-overview': `export function EmployeeDirectoryOverview(){return null;}`,
   'employee-profile-dialog': `export function EmployeeProfileDialog(){return null;}`,
 };
 const entry = `import React from 'react';import {createRoot} from 'react-dom/client';import {EmployeeWorkspace} from './components/employees/employee-workspace';import {EmployeePayrollWorkspace} from './components/employees/employee-payroll-workspace';import {encodeFirestoreFields,decodeFirestoreFields} from './lib/firebase/firestore-rest';
+window.staffProfiles=window.staffProfiles||${JSON.stringify(employees)};
 window.bonusDb=JSON.parse(sessionStorage.getItem('synthetic-bonus-data')||${JSON.stringify(JSON.stringify(seed))});window.payrollReads=0;window.patchCount=0;window.versions={};
 window.fetch=async function(url,init){
  const parsed=new URL(url);
  if(parsed.hostname!=='firestore.googleapis.com'||!parsed.pathname.includes('/projects/demo-demac-bonuses/'))throw Error('Unexpected external request');
  const reply=(payload,status=200)=>new Response(JSON.stringify(payload),{status});
- if(window.denyWrites)return reply({error:{status:'PERMISSION_DENIED',message:'Synthetic permission denial'}},403);
+ if(window.denyWrites && (init?.method==='PATCH'||parsed.pathname.endsWith(':commit')))return reply({error:{status:'PERMISSION_DENIED',message:'Synthetic permission denial'}},403);
  const stamp=id=>'2026-09-14T12:00:00.'+String(window.versions[id]||1).padStart(6,'0')+'Z';
  const document=(id,name)=>({name,fields:encodeFirestoreFields(window.bonusDb[id]),updateTime:stamp(id)});
  const body=init?.body?JSON.parse(init.body):null;
@@ -39,6 +40,12 @@ window.fetch=async function(url,init){
  const commit=parsed.pathname.endsWith(':commit');
  const write=commit?body.writes[0]:null;
  const id=commit?write.update.name.split('/').at(-1):decodeURIComponent(parsed.pathname.split('/').at(-1));
+ if(parsed.pathname.includes('/documents/staffProfiles/')){
+  if((init?.method||'GET')!=='GET')throw Error('Unexpected profile write');
+  if(window.denyProfileRead)return reply({error:{status:'PERMISSION_DENIED',message:'Synthetic profile denial'}},403);
+  const profile=window.staffProfiles.find(employee=>employee.id===id);
+  return profile?reply({name:parsed.pathname.slice(4),fields:encodeFirestoreFields(profile),updateTime:stamp(id)}):reply({},404);
+ }
  if(commit||init?.method==='PATCH'){
   const expected=commit?write.currentDocument.updateTime:parsed.searchParams.get('currentDocument.updateTime');
   if(window.bonusDb[id]&&expected!==stamp(id))return reply({error:{status:'FAILED_PRECONDITION'}},409);
@@ -70,6 +77,9 @@ async function runCase(browser, origin, name, viewport) {
     const bonusEmployee = page.getByLabel('Bonus employee', { exact: true });
     assert.equal(await bonusEmployee.inputValue(), '');
     assert.equal(await bonusEmployee.locator('option').first().innerText(), 'Todos');
+    for (const label of ['Bonus employee', 'Filter bonus employee']) {
+      assert.deepEqual(await page.getByLabel(label, { exact: true }).locator('option').allTextContents(), ['Todos', 'Synthetic One', 'Synthetic Two']);
+    }
     await bonusEmployee.selectOption('staff-two');
     assert.equal(await page.getByLabel('Filter bonus employee', { exact: true }).inputValue(), 'staff-two');
     assert.equal(await page.getByText('Legacy achievement', { exact: true }).count(), 0);
@@ -191,6 +201,11 @@ async function runCase(browser, origin, name, viewport) {
     assert.equal((financePdf.match(/\/Type \/Page\b/g) || []).length, 1);
     assert.doesNotMatch(financePdf, /\(Regular\)|\(Hours\)/);
     for (const label of ['(Regular OT)', '(150%)', '(200%)', '(AO / Sick)', '(Vacation)', '(No Work)']) assert.ok(financePdf.includes(label));
+    for (const report of [pdf, financePdf]) {
+      assert.doesNotMatch(report, /Total OT|Perfect Attendance/);
+      assert.match(report, /Air Conditioner Sales/);
+      assert.match(report, /Service Sales/);
+    }
     const financeCsv = await download(page, 'Summary CSV', name + '-finance.csv');
     assert.match(financeCsv, /Bonuses Afl/); assert.match(financeCsv, /Approved equipment sale/);
     assert.deepEqual(errors, []); assert.deepEqual(external, []);
@@ -199,6 +214,95 @@ async function runCase(browser, origin, name, viewport) {
     await page.screenshot({ path: path.join(output, name + '-failure.png'), fullPage: true }).catch(() => {});
     fs.writeFileSync(path.join(output, name + '-failure.txt'), await page.locator('body').innerText());
     throw error;
+  } finally { await context.close(); }
+}
+async function verifyChristmasBonuses(browser, origin, name, viewport) {
+  const context = await browser.newContext({ viewport, acceptDownloads: true, timezoneId: 'UTC' });
+  const page = await context.newPage();
+  const errors = [], external = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : (external.push(route.request().url()), route.abort()));
+  // The next UTC date is still December 23 in Aruba.
+  await page.clock.install({ time: new Date('2026-12-24T01:00:00Z') });
+  await page.addInitScript(profiles => {
+    window.staffProfiles = [...profiles,
+      { id: 'future', name: 'Future Hire', active: true, employmentStartedAt: '2026-12-24' },
+      { id: 'ended', name: 'Previous Hire', active: true, employmentEndedAt: '2026-12-15' }];
+    if (sessionStorage.getItem('synthetic-bonus-data')) return;
+    const original = { employeeId: 'staff-one', employeeName: 'Synthetic One', type: 'bonus', status: 'active',
+      payrollPeriodId: '2026-11-27_2026-12-26', date: '2026-12-22', createdAt: '2026-12-22T12:00:00Z', updatedAt: '2026-12-22T12:00:00Z' };
+    sessionStorage.setItem('synthetic-bonus-data', JSON.stringify({
+      'staff-one': { id: 'staff-one', payrollAdjustments: [
+        { ...original, id: 'other', amountAfl: 400, category: 'other', concept: 'Christmas Bonus' },
+        { ...original, id: 'attendance', amountAfl: 300, category: 'perfect_attendance', concept: 'Attendance exception' },
+      ] },
+      'staff-former': { id: 'staff-former', payrollAdjustments: [{ ...original, id: 'past', employeeId: 'staff-former', employeeName: 'Synthetic Former',
+        payrollPeriodId: '2026-10-27_2026-11-26', date: '2026-11-11', amountAfl: 45, category: 'achievement', concept: 'Previous award' }] },
+    }));
+  }, employees);
+  try {
+    const button = label => page.getByRole('button', { name: label, exact: true });
+    const field = label => page.getByLabel(label, { exact: true });
+    await page.goto(origin);
+    await button('Bonuses').click();
+    const picker = field('Bonus employee');
+    await picker.waitFor();
+    for (const label of ['Bonus employee', 'Filter bonus employee']) {
+      assert.deepEqual(await field(label).locator('option').allTextContents(), ['Todos', 'Synthetic One', 'Synthetic Two']);
+    }
+    assert.equal(await field('Bonus date').inputValue(), '2026-12-23');
+    const christmasRows = page.getByRole('row').filter({ hasText: 'Christmas Bonus' });
+    assert.equal(await christmasRows.count(), 1);
+    assert.equal(await christmasRows.locator('td').nth(1).innerText(), 'Christmas Bonus');
+    assert.equal(await page.evaluate(() => window.patchCount), 0, 'Viewing historical categories must never silently edit stored data');
+    await button('Previous bonus payroll period').click();
+    const former = page.getByRole('row').filter({ hasText: 'Previous award' });
+    await former.waitFor();
+    assert.match(await former.innerText(), /Synthetic Former/);
+    assert.equal(await picker.locator('option[value="staff-former"]').count(), 0);
+    await button('Current Period').click();
+    await picker.selectOption('staff-two');
+    await field('Bonus type').selectOption('christmas_bonus');
+    await field('Bonus amount').fill('100.25');
+    await page.evaluate(() => { window.denyProfileRead = true; });
+    await button('Save Bonus').click();
+    await page.getByRole('alert').filter({ hasText: 'PERMISSION_DENIED' }).waitFor();
+    assert.equal(await page.evaluate(() => window.patchCount), 0);
+    await page.evaluate(() => { window.denyProfileRead = false; });
+    await button('Save Bonus').click();
+    await christmasRows.filter({ hasText: 'Synthetic Two' }).waitFor();
+    assert.equal(await page.evaluate(() => window.bonusDb['staff-two'].payrollAdjustments[0].category), 'christmas_bonus');
+    assert.equal(await page.evaluate(() => window.patchCount), 1);
+    await page.reload();
+    await button('Bonuses').click();
+    assert.equal(await christmasRows.count(), 2);
+    assert.match(await field('Employee bonuses').innerText(), /Afl\. 800\.25/);
+    const csv = await download(page, 'Export Bonus Details', name + '-christmas.csv');
+    assert.equal(csv.split('\n').filter(line => line.split(',')[2] === '"Christmas Bonus"').length, 2);
+    const pdf = await download(page, 'Export payroll summary PDF', name + '-christmas-employees.pdf', true);
+
+    // Another operator offboards an employee after selection. The subsequent profile read must block the save.
+    await picker.selectOption('staff-two');
+    await field('Bonus type').selectOption('christmas_bonus');
+    await field('Bonus amount').fill('110');
+    await page.evaluate(() => { window.staffProfiles = window.staffProfiles.map(profile => profile.id === 'staff-two' ? { ...profile, active: false } : profile); });
+    await button('Save Bonus').click();
+    await page.getByRole('alert').filter({ hasText: 'Only active employees' }).waitFor();
+    assert.equal(await page.evaluate(() => window.patchCount), 0);
+    await page.locator('summary').filter({ hasText: 'Quick actions' }).click();
+    await button('Refresh data').click();
+    await picker.locator('option[value="staff-two"]').waitFor({ state: 'detached' });
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await button('Save Bonus').isDisabled(), true);
+    assert.equal(await christmasRows.count(), 2);
+    await page.goto(origin + '/finance/payroll/');
+    const finance = await download(page, 'Download Payroll PDF', name + '-christmas-finance.pdf');
+    for (const report of [pdf, finance]) {
+      assert.doesNotMatch(report, /Total OT|Other Bonus/);
+      for (const label of ['(Christmas Bonus)', '(Perfect Attendance)', '(Afl. 400.00)', '(Afl. 300.00)', '(Afl. 700.00)', '(Afl. 800.25)']) assert.ok(report.includes(label), label);
+    }
+    assert.deepEqual(errors, []); assert.deepEqual(external, []);
+    return { name: name + '-christmas-bonuses', result: 'PASS', saves: 1, exports: 3 };
   } finally { await context.close(); }
 }
 async function runCalendarCase(browser, origin, name, viewport) {
@@ -350,6 +454,7 @@ async function main() {
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.BONUS_TEST_CHROMIUM ? { executablePath: process.env.BONUS_TEST_CHROMIUM } : {}) }); const results = [];
     for (const [name, viewport] of [['desktop', { width: 1440, height: 1100 }], ['mobile', { width: 390, height: 844 }]]) results.push(await runCase(browser, origin, name, viewport));
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 1100 }], ['mobile', { width: 390, height: 844 }]]) results.push(await verifyChristmasBonuses(browser, origin, name, viewport));
     for (const [name, viewport] of [['desktop', { width: 1440, height: 1100 }], ['mobile', { width: 390, height: 844 }]]) results.push(await runCalendarCase(browser, origin, name, viewport));
     results.push(await verifyDepartureExports(browser, origin));
     const restricted = await browser.newContext(); const page = await restricted.newPage();
