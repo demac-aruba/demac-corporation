@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { CanonicalOperationsState, CanonicalStaffProfile } from '../lib/canonical-operations';
 import { employmentOverlapsPayrollPeriod, payrollPeriodBounds, saveAttendanceDay, saveSalaryAdvance, type EmployeeAttendanceState, type EmployeeSalaryAdvance } from '../lib/employee-attendance';
+import { buildPayrollAccountingPdf } from '../lib/payroll-accounting-pdf';
 import {
   buildEmployeeScheduleChanges,
   defaultEmployeeWeeklySchedule,
@@ -81,6 +82,7 @@ const former = { ...employee, active: false, employmentStartedAt: '2026-08-17', 
 const input = { employee: former, period, attendance, operations };
 const partialPeriod = summarizeEmployee(input);
 assert.equal(partialPeriod.employmentNotice, 'Started 2026-08-17 · Resigned 2026-08-19');
+assert.equal(partialPeriod.showWorkedHours, true);
 assert.equal(partialPeriod.payableHoursEstimate, 20);
 assert.equal(calculatePayrollDay({ ...input, date: '2026-08-20' }).regularHours, 0);
 assert.equal(summarizeEmployee({ ...input, period: payrollPeriodFromDates('2026-08-27', '2026-09-26') }).employmentNotice, '');
@@ -91,6 +93,30 @@ assert.equal(belongsToPayrollPeriod(novemberDeparture, '2026-11-27', '2026-12-26
 
 const november = payrollPeriodBounds('2026-11-12');
 const december = payrollPeriodBounds('2026-11-27');
+const closingPeriod = payrollPeriodFromDates(december.start, december.end);
+const hireSummary = (employmentStartedAt: string, selectedPeriod = closingPeriod) => {
+  const hire = { ...employee, employmentStartedAt };
+  return summarizeEmployee({ employee: hire, period: selectedPeriod, operations, attendance });
+};
+
+// The cutoff is the selected payroll opening, even across calendar months.
+const openingHire = hireSummary(december.start);
+assert.equal(openingHire.employmentNotice, 'Started 2026-11-27');
+assert.equal(openingHire.showWorkedHours, false);
+assert.equal(hireSummary('2026-11-28').showWorkedHours, true);
+assert.equal(hireSummary(december.end).showWorkedHours, true);
+assert.equal(hireSummary('2026-12-27').showWorkedHours, false);
+assert.equal(hireSummary('2026-12-15', payrollPeriodFromDates('2026-12-27', '2027-01-26')).showWorkedHours, false);
+
+const midPeriodHire = hireSummary('2026-12-15');
+assert.equal(midPeriodHire.weeklyPaidBaseHours, 44);
+assert.equal(midPeriodHire.actualRegularHours, 80); // Nine full days and two four-hour Wednesdays.
+const hirePdf = Buffer.from(buildPayrollAccountingPdf({
+  periodLabel: closingPeriod.label, summaries: [midPeriodHire],
+})).toString('latin1');
+assert.equal(hirePdf.match(/Total worked hours:/g)?.length, 1);
+assert.match(hirePdf, /Started 2026-12-15 .*Total worked hours: 80 h\)/);
+
 const archived = { active: false, employmentEndedAt: '2026-10-26' };
 const profiles = [
   novemberDeparture,

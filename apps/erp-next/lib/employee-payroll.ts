@@ -276,7 +276,10 @@ function employmentChangesForPeriod(employee: CanonicalStaffProfile, period: Pay
     const resigned = /^(resigned|resignation|renuncia|renuncio|renunció)(?:\s|$|[.,])/i.test(profile.offboardingReason?.trim() || '');
     messages.push(`${resigned ? 'Resigned' : 'Employment ended'} ${end}`);
   }
-  return { employmentNotice: messages.join(' · '), employmentEndedInPeriod };
+  // Only the employment date bounds scheduled hours. The legacy startDate is notice-only.
+  const startedAfterOpening = Boolean(profile.employmentStartedAt
+    && profile.employmentStartedAt > period.startDate && profile.employmentStartedAt <= period.endDate);
+  return { employmentNotice: messages.join(' · '), employmentEndedInPeriod, startedAfterOpening };
 }
 
 export function summarizeEmployee(input: {
@@ -290,9 +293,9 @@ export function summarizeEmployee(input: {
   const days = dates.map((date) => calculatePayrollDay({ employee, date, operations, attendance }));
   const total = (key: keyof Pick<PayrollDay, 'regularHours' | 'overtimeHours' | 'aoHours' | 'vacationHours' | 'noWorkNoPayHours' | 'paidFreeHours'>) => roundHours(days.reduce((sum, day) => sum + Number(day[key]), 0));
   const weeklyPaidBase = weeklyPaidBaseHours({ employee, period, operations, attendance });
-  const changes = employmentChangesForPeriod(employee, period);
+  const { startedAfterOpening, ...changes } = employmentChangesForPeriod(employee, period);
   const settings = payrollSettingsForEmployee(attendance.payrollSettings, employee);
-  const showWorkedHours = changes.employmentEndedInPeriod || dates.some(date => resolveEmployeeSchedule({
+  const showWorkedHours = startedAfterOpening || changes.employmentEndedInPeriod || dates.some(date => resolveEmployeeSchedule({
     profile: employee, date, payrollSettings: settings, vans: operations.vans, halfDaySchedules: operations.vanHalfDaySchedules,
   }).partTime);
   const monthlyBase = changes.employmentNotice
