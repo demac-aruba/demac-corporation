@@ -15,6 +15,7 @@ const LIGHT_GRAY: Rgb = [0.975, 0.982, 0.99];
 const WHITE: Rgb = [1, 1, 1];
 
 type Rgb = [number, number, number];
+type BonusLine = { label: string; amount: number };
 
 type PayrollAccountingPdfOptions = {
   filename: string;
@@ -22,26 +23,27 @@ type PayrollAccountingPdfOptions = {
   summaries: PayrollEmployeeSummary[];
   advancesByEmployee?: Record<string, number>;
   bonusesByEmployee?: Record<string, number>;
+  bonusBreakdownByEmployee?: Record<string, BonusLine[]>;
 };
 
 type Column = {
-  key: 'employee' | 'weeklyBase' | 'overtime' | 'ao' | 'vacation' | 'noWork' | 'advance' | 'bonus' | 'rate150' | 'rate200';
+  key: 'employee' | 'weeklyBase' | 'ao' | 'vacation' | 'noWork' | 'advance' | 'breakdown' | 'bonus' | 'rate150' | 'rate200';
   label: string[];
   width: number;
   align?: 'left' | 'center' | 'right';
 };
 
 const COLUMNS: Column[] = [
-  { key: 'employee', label: ['Employee'], width: 216, align: 'left' },
-  { key: 'weeklyBase', label: ['Weekly', 'Base'], width: 56, align: 'center' },
-  { key: 'overtime', label: ['Total OT'], width: 68, align: 'center' },
-  { key: 'rate150', label: ['Regular OT', '150%'], width: 76, align: 'center' },
-  { key: 'rate200', label: ['Special OT', '200%'], width: 76, align: 'center' },
-  { key: 'ao', label: ['AO / Sick'], width: 43, align: 'center' },
-  { key: 'vacation', label: ['Vacation', 'Taken'], width: 48, align: 'center' },
-  { key: 'noWork', label: ['No Work', '/ No Pay'], width: 52, align: 'center' },
-  { key: 'advance', label: ['Salary', 'Advance'], width: 72, align: 'center' },
-  { key: 'bonus', label: ['Bonuses', '(Afl.)'], width: CONTENT_WIDTH - 707, align: 'center' },
+  { key: 'employee', label: ['Employee'], width: 212, align: 'left' },
+  { key: 'weeklyBase', label: ['Weekly', 'Base'], width: 47, align: 'center' },
+  { key: 'rate150', label: ['Regular OT', '150%'], width: 56, align: 'center' },
+  { key: 'rate200', label: ['Special OT', '200%'], width: 56, align: 'center' },
+  { key: 'ao', label: ['AO / Sick'], width: 44, align: 'center' },
+  { key: 'vacation', label: ['Vacation', 'Taken'], width: 45, align: 'center' },
+  { key: 'noWork', label: ['No Work', '/ No Pay'], width: 45, align: 'center' },
+  { key: 'advance', label: ['Salary', 'Advance'], width: 66, align: 'center' },
+  { key: 'breakdown', label: ['Bonus breakdown', '(Afl.)'], width: 145, align: 'center' },
+  { key: 'bonus', label: ['Total', 'Bonuses'], width: CONTENT_WIDTH - 716, align: 'center' },
 ];
 
 function formatWeeklyBase(value: number) {
@@ -124,24 +126,46 @@ function concatBytes(chunks: Uint8Array[]) {
   return output;
 }
 
-function buildAccountingPages(periodLabel: string, summaries: PayrollEmployeeSummary[], advancesByEmployee: Record<string, number>, bonusesByEmployee: Record<string, number>) {
+function buildAccountingPages({ periodLabel, summaries, advancesByEmployee = {}, bonusesByEmployee, bonusBreakdownByEmployee }: Omit<PayrollAccountingPdfOptions, 'filename'>) {
   const headerTop = 118;
   const headerHeight = 32;
-  // Keep the whole roster and totals together. Larger rosters use a taller single
-  // sheet instead of losing employees, splitting categories, or shrinking text indefinitely.
+  // Only total employees included on this sheet. Reconcile in cents before emitting
+  // any PDF, retaining compatibility with earlier callers that only supply totals.
+  const byType = new Map<string, number>();
+  const bonusRows = summaries.map(({ employee }) => {
+    const lines = bonusBreakdownByEmployee?.[employee.id] ?? [];
+    let cents = 0;
+    for (const { label, amount } of lines) {
+      const lineCents = Math.round(amount * 100);
+      cents += lineCents;
+      byType.set(label, (byType.get(label) ?? 0) + lineCents);
+    }
+    const total = bonusesByEmployee ? Math.round((bonusesByEmployee[employee.id] ?? 0) * 100) : cents;
+    if (bonusBreakdownByEmployee && cents !== total) {
+      throw new Error('Bonus details do not match the employee total. Review the bonuses before exporting.');
+    }
+    return { lines, total };
+  });
+  const totalLines = Array.from(byType, ([label, cents]) => ({ label, amount: cents / 100 }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'en'));
+
+  // Two bonus lines fit in a standard row. Add height only where needed and
+  // expand the single sheet for large rosters instead of splitting any employee.
+  const lineHeight = 9;
+  const extraHeight = (lines: BonusLine[]) => Math.max(0, lines.length - 2) * lineHeight;
+  const extra = bonusRows.reduce((sum, row) => sum + extraHeight(row.lines), extraHeight(totalLines));
   const rowCount = Math.max(1, summaries.length) + 1;
-  const rowHeight = Math.min(26, Math.max(20, (PAGE_HEIGHT - 50 - headerTop - headerHeight) / rowCount));
-  const pageHeight = Math.max(PAGE_HEIGHT, headerTop + headerHeight + rowCount * rowHeight + 50);
+  const baseHeight = Math.min(26, Math.max(21, (PAGE_HEIGHT - 50 - headerTop - headerHeight - extra) / rowCount));
+  const pageHeight = Math.max(PAGE_HEIGHT, headerTop + headerHeight + rowCount * baseHeight + extra + 50);
   const totals = {
     weeklyBase: summaries.reduce((sum, item) => sum + item.weeklyPaidBaseHours, 0),
-    overtime: summaries.reduce((sum, item) => sum + item.overtimeHours, 0),
     rate150: summaries.reduce((sum, item) => sum + (item.overtime150Hours ?? 0), 0),
     rate200: summaries.reduce((sum, item) => sum + (item.overtime200Hours ?? 0), 0),
     ao: summaries.reduce((sum, item) => sum + item.aoHours, 0),
     vacation: summaries.reduce((sum, item) => sum + item.vacationHours, 0),
     noWork: summaries.reduce((sum, item) => sum + item.noWorkNoPayHours, 0),
     advance: summaries.reduce((sum, item) => sum + Number(advancesByEmployee[item.employee.id] ?? 0), 0),
-    bonus: summaries.reduce((sum, item) => sum + Number(bonusesByEmployee[item.employee.id] ?? 0), 0),
+    bonus: bonusRows.reduce((sum, row) => sum + row.total, 0) / 100,
   };
 
   const columns = COLUMNS;
@@ -173,13 +197,23 @@ function buildAccountingPages(periodLabel: string, summaries: PayrollEmployeeSum
     commands.push(`BT /${options?.bold ? 'F2' : 'F1'} ${number(size)} Tf ${number(resolvedX)} ${number(topToY(top, size))} Td ${pdfString(text)} Tj ET`);
   }
 
+  function drawBonusLines(lines: BonusLine[], x: number, top: number, width: number, height: number, total = false) {
+    const first = top + (height - (lines.length - 1) * lineHeight - 7) / 2;
+    const amountWidth = 44;
+    lines.forEach(({ label, amount }, index) => {
+      const y = first + index * lineHeight;
+      drawText(label, x + 5, y, 7, { width: width - amountWidth - 13, fill: total ? BLUE_DARK : TEXT, bold: total });
+      drawText(formatMoney(amount), x + width - amountWidth - 5, y, 7, { width: amountWidth, align: 'right', fill: total ? BLUE_DARK : NAVY, bold: true });
+    });
+  }
+
   fillRect(0, 0, PAGE_WIDTH, pageHeight, WHITE);
   fillRect(MARGIN, 23, 42, 42, BLUE);
   drawText('D', MARGIN, 29, 22, { bold: true, fill: WHITE, align: 'center', width: 42 });
   drawText('DEMAC', MARGIN + 54, 25, 22, { bold: true, fill: NAVY });
   drawText('PROFESSIONAL COOLING SOLUTIONS', MARGIN + 55, 49, 7.4, { bold: true, fill: BLUE_DARK });
   drawText('PAYROLL INPUT SUMMARY - ACCOUNTING', MARGIN, 80, 12, { bold: true, fill: NAVY });
-  drawText('Period hours, overtime rates and adjustments in one employee row. Statutory payroll is completed by Accounting.', MARGIN, 98, 7.4, { fill: MUTED });
+  drawText('Period hours, overtime by rate and approved bonuses by type. Statutory payroll is completed by Accounting.', MARGIN, 98, 7.4, { fill: MUTED });
   drawText('Payroll period', PAGE_WIDTH - MARGIN - 285, 28, 7.4, { bold: true, fill: MUTED, align: 'right', width: 285 });
   drawText(periodLabel, PAGE_WIDTH - MARGIN - 285, 43, 10, { bold: true, fill: NAVY, align: 'right', width: 285 });
   drawText(`Generated ${new Date().toLocaleDateString('en-AW')}`, PAGE_WIDTH - MARGIN - 285, 59, 7.2, { fill: MUTED, align: 'right', width: 285 });
@@ -192,37 +226,45 @@ function buildAccountingPages(periodLabel: string, summaries: PayrollEmployeeSum
     x += column.width;
   });
 
+  let top = headerTop + headerHeight;
   summaries.forEach((summary, rowIndex) => {
-    const top = headerTop + headerHeight + rowIndex * rowHeight;
+    const bonus = bonusRows[rowIndex];
+    const rowHeight = baseHeight + extraHeight(bonus.lines);
     const fill = rowIndex % 2 === 0 ? WHITE : LIGHT_GRAY;
     x = MARGIN;
     columns.forEach((column) => {
       fillRect(x, top, column.width, rowHeight, fill, BORDER);
       if (column.key === 'employee') {
-        drawText(summary.employee.name ?? 'Employee', x + 6, top + 3, 8.3, { bold: true, fill: NAVY, width: column.width - 12 });
+        const identityTop = top + (rowHeight - baseHeight) / 2;
+        drawText(summary.employee.name ?? 'Employee', x + 6, identityTop + 3, 8.3, { bold: true, fill: NAVY, width: column.width - 12 });
         const details = [summary.employee.role ?? summary.employee.employeeType ?? 'Employee', summary.employmentNotice];
         const highlight = summary.showWorkedHours || summary.employmentEndedInPeriod;
         if (highlight) details.push(`Total worked hours: ${formatHoursMinutes(summary.actualRegularHours)}`);
-        drawText(details.filter(Boolean).join(' · '), x + 6, top + rowHeight - 9, 6.2, { bold: highlight, fill: highlight ? [0.72, 0.08, 0.1] : MUTED, width: column.width - 12 });
+        drawText(details.filter(Boolean).join(' · '), x + 6, identityTop + baseHeight - 9, 6.2, { bold: highlight, fill: highlight ? [0.72, 0.08, 0.1] : MUTED, width: column.width - 12 });
+      } else if (column.key === 'breakdown') {
+        drawBonusLines(bonus.lines, x, top, column.width, rowHeight);
       } else if (column.key === 'advance' || column.key === 'bonus') {
-        const value = Number((column.key === 'bonus' ? bonusesByEmployee : advancesByEmployee)[summary.employee.id] ?? 0);
+        const value = column.key === 'bonus' ? bonus.total / 100 : Number(advancesByEmployee[summary.employee.id] ?? 0);
         drawText(formatMoney(value), x + 5, top + (rowHeight - 7.6) / 2, 7.6, { bold: value > 0, fill: value > 0 ? BLUE_DARK : TEXT, align: column.align, width: column.width - 10 });
       } else {
-        const values = { weeklyBase: summary.weeklyPaidBaseHours, overtime: summary.overtimeHours, rate150: summary.overtime150Hours ?? 0, rate200: summary.overtime200Hours ?? 0, ao: summary.aoHours, vacation: summary.vacationHours, noWork: summary.noWorkNoPayHours };
+        const values = { weeklyBase: summary.weeklyPaidBaseHours, rate150: summary.overtime150Hours ?? 0, rate200: summary.overtime200Hours ?? 0, ao: summary.aoHours, vacation: summary.vacationHours, noWork: summary.noWorkNoPayHours };
         const value = values[column.key];
         const display = column.key === 'weeklyBase' ? formatWeeklyBase(value) : formatHoursMinutes(value);
         drawText(display, x + 5, top + (rowHeight - 7.9) / 2, 7.9, { bold: column.key === 'weeklyBase' || value > 0, fill: value > 0 && column.key !== 'weeklyBase' ? NAVY : TEXT, align: column.align, width: column.width - 10 });
       }
       x += column.width;
     });
+    top += rowHeight;
   });
 
   {
-    const top = headerTop + headerHeight + Math.max(1, summaries.length) * rowHeight;
+    if (!summaries.length) top += baseHeight;
+    const rowHeight = baseHeight + extraHeight(totalLines);
     x = MARGIN;
     columns.forEach((column) => {
       fillRect(x, top, column.width, rowHeight, BLUE_LIGHT, BORDER);
       if (column.key === 'employee') drawText('TOTALS', x + 8, top + (rowHeight - 8) / 2, 9, { bold: true, fill: BLUE_DARK });
+      else if (column.key === 'breakdown') drawBonusLines(totalLines, x, top, column.width, rowHeight, true);
       else if (column.key === 'advance' || column.key === 'bonus') drawText(formatMoney(totals[column.key]), x + 5, top + (rowHeight - 8) / 2, 7.7, { bold: true, fill: BLUE_DARK, align: column.align, width: column.width - 10 });
       else {
         const value = totals[column.key];
@@ -276,8 +318,8 @@ function buildPdf(pageStreams: { height: number; stream: string }[]) {
   return concatBytes(chunks);
 }
 
-export function buildPayrollAccountingPdf({ periodLabel, summaries, advancesByEmployee = {}, bonusesByEmployee = {} }: Omit<PayrollAccountingPdfOptions, 'filename'>) {
-  return buildPdf(buildAccountingPages(periodLabel, summaries, advancesByEmployee, bonusesByEmployee));
+export function buildPayrollAccountingPdf(options: Omit<PayrollAccountingPdfOptions, 'filename'>) {
+  return buildPdf(buildAccountingPages(options));
 }
 
 export function downloadPayrollAccountingPdf({ filename, ...options }: PayrollAccountingPdfOptions) {

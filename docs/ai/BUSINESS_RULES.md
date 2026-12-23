@@ -294,6 +294,16 @@ Production activation remains separately owner-approved through the server-side 
   including Legacy records; active bonuses are included in Employees and Finance PDF/CSV
   exports. Cancellations retain the original entry and a reason, and exclude its amount
   from totals. Bonuses never change attendance hours or offset salary advances automatically.
+  Only current employees are offered for new awards and in the bonus employee filter.
+  Check the staff profile at entry time using the Aruba business date. Retain the full
+  directory for historical adjustments, correction history and accounting exports.
+  Christmas Bonus is a distinct category with an optional additional note. An active
+  Other Bonus whose entire normalized concept is Christmas Bonus is reported as such
+  unless an explicit category correction to Other applies. Preserve the original entry
+  and require normal audited edits for storage changes. Do not infer from a name, an
+  amount, a partial text match, a deduction or a voided bonus. The accounting PDF groups
+  approved bonuses by type in cents with employee totals and period subtotals. It shows
+  overtime at 150% and 200% separately without an additional combined OT column.
   Ambiguous identity/history blocks exports instead of silently reporting a zero amount.
 
 - Payroll attendance periods are canonical 27th-through-26th ranges. The selected day is a

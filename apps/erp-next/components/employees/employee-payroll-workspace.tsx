@@ -184,15 +184,20 @@ export function EmployeePayrollWorkspace() {
     setMessage('');
     setError('');
     if (!payrollLoaded || bonusReport.issues.length) { setError('Load all payroll records and resolve bonus warnings before exporting.'); return; }
-    const ok = downloadPayrollAccountingPdf({
-      filename: `DEMAC_Payroll_Contabilidad_${period.startDate}_${period.endDate}.pdf`,
-      periodLabel: period.label,
-      summaries,
-      advancesByEmployee: Object.fromEntries(advanceByEmployee),
-      bonusesByEmployee: bonusReport.byEmployee,
-    });
-    if (ok) setMessage('Payroll PDF downloaded: one page with overtime at 150% and 200%, leave and adjustments in the same employee row.');
-    else setError('The PDF could not be generated in this browser.');
+    try {
+      const ok = downloadPayrollAccountingPdf({
+        filename: `DEMAC_Payroll_Contabilidad_${period.startDate}_${period.endDate}.pdf`,
+        periodLabel: period.label,
+        summaries,
+        advancesByEmployee: Object.fromEntries(advanceByEmployee),
+        bonusesByEmployee: bonusReport.byEmployee,
+        bonusBreakdownByEmployee: bonusReport.breakdownByEmployee,
+      });
+      if (ok) setMessage('Payroll PDF downloaded with bonus amounts by type, totals and overtime at 150% and 200%.');
+      else setError('The PDF could not be generated in this browser.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The PDF could not be generated.');
+    }
   }
 
   if (!canViewPayroll) return <section className={styles.loading}><strong>Payroll is restricted.</strong><p>Only the owner/administrator and authorized finance users can open employee payroll summaries.</p></section>;

@@ -409,9 +409,10 @@ export function EmployeeWorkspace() {
         summaries,
         advancesByEmployee,
         bonusesByEmployee: bonusReport.byEmployee,
+        bonusBreakdownByEmployee: bonusReport.breakdownByEmployee,
       });
       setMessage(downloaded
-        ? 'Payroll PDF downloaded: one page with overtime at 150% and 200%, leave and adjustments in the same employee row.'
+        ? 'Payroll PDF downloaded with bonus amounts by type, totals and overtime at 150% and 200%.'
         : 'PDF export is available from the browser version.');
     } catch (cause) {
       setError(`Payroll PDF could not be generated: ${errorText(cause)}`);

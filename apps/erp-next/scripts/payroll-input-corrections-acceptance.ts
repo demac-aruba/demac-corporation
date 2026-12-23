@@ -9,7 +9,7 @@ require('../lib/firebase/session').requireFirebaseWebSession = async () => ({ id
 const rest = require('../lib/firebase/firestore-rest') as typeof import('../lib/firebase/firestore-rest');
 const { payrollPeriodBounds } = require('../lib/employee-attendance') as typeof import('../lib/employee-attendance');
 const { correctSalaryAdvance, activeSalaryAdvance } = require('../lib/employee-advances') as typeof import('../lib/employee-advances');
-const { correctEmployeeBonus, payrollBonusReport } = require('../lib/employee-bonuses') as typeof import('../lib/employee-bonuses');
+const { correctEmployeeBonus, payrollBonusReport, resolvedBonusCategory } = require('../lib/employee-bonuses') as typeof import('../lib/employee-bonuses');
 const principal: AuthPrincipal = { userId: 'operator-two', displayName: 'Synthetic Editor', active: true, role: 'finance', capabilities: new Set(['payroll_sensitive.view']) };
 const employee = { id: 'staff-one', name: 'Synthetic Employee', active: true };
 const period = payrollPeriodBounds('2026-11-10');
@@ -132,6 +132,25 @@ async function main() {
   assert.equal(payrollBonusReport(settings(), [employee], payrollPeriodBounds('2026-11-27')).total, 0);
   assert.deepEqual(db.get(employee.id).payrollAdjustments[1], deduction);
   await assert.rejects(correctEmployeeBonus({ bonus: currentBonus('2026-11-27'), employee, draft: bonusDraft, correction: correction('revive-bonus') }), /Deleted/);
+  const oldChristmas = { ...bonus, category: 'other', concept: 'Christmas Bonus' };
+  db.set(employee.id, { id: employee.id, sourceStaffId: employee.id, payrollAdjustments: [oldChristmas, deduction] });
+  const christmasEntry = currentBonus();
+  assert.equal(resolvedBonusCategory(christmasEntry), 'christmas_bonus');
+  assert.equal(christmasEntry.category, 'other', 'Keep the original category for the correction precondition.');
+  const christmasDraft = { ...bonusDraft, category: 'christmas_bonus' as const, amount: '200', concept: '' };
+  const editChristmas = { bonus: christmasEntry, employee, draft: christmasDraft, correction: correction('christmas-edit') };
+  await correctEmployeeBonus(editChristmas);
+  await correctEmployeeBonus(editChristmas);
+  const saved = currentBonus();
+  assert.equal(saved.changeHistory?.length, 1);
+  assert.equal(saved.changeHistory?.[0].before.category, 'other');
+  assert.equal(saved.changeHistory?.[0].after.category, 'christmas_bonus');
+  assert.equal(saved.createdByUserId, oldChristmas.createdByUserId);
+  assert.equal(saved.amountAfl, oldChristmas.amountAfl);
+  await correctEmployeeBonus({ bonus: saved, employee, draft: { ...christmasDraft, category: 'other', concept: 'Christmas Bonus' },
+    correction: correction('christmas-reversed') });
+  assert.equal(resolvedBonusCategory(currentBonus()), 'other', 'Respect an explicit category correction.');
+  assert.deepEqual(db.get(employee.id).payrollAdjustments[1], deduction);
   db.set(advance.id, { ...advance, updatedAt: '2026-11-10T12:00:00Z' });
   await correctSalaryAdvance({ advance: { ...advance, updatedAt: '2026-11-10T12:00:00.000Z' }, draft: advanceDraft, correction: correction('timestamp-normalization') });
   assert.equal(currentAdvance().amount, 125.5);

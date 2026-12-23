@@ -5,7 +5,7 @@ import { useAuth } from '@/components/auth/auth-provider';
 import type { CanonicalStaffProfile } from '@/lib/canonical-operations';
 import { payrollPeriodBounds, type EmployeePayrollSettings, type EmployeeSalaryAdvance, type SalaryAdvanceMethod } from '@/lib/employee-attendance';
 import { activeSalaryAdvance, correctSalaryAdvance } from '@/lib/employee-advances';
-import { BONUS_CATEGORIES, correctEmployeeBonus, type BonusCategory, type PayrollBonus } from '@/lib/employee-bonuses';
+import { BONUS_CATEGORIES, correctEmployeeBonus, resolvedBonusCategory, validBonusHistory, type BonusCategory, type PayrollBonus } from '@/lib/employee-bonuses';
 import type { PayrollInputChange } from '@/lib/payroll-input-corrections';
 import styles from './payroll-input-actions.module.css';
 
@@ -18,6 +18,7 @@ const valueLabel = (key: string, value: string | number) => key === 'amount' ? `
 export function PayrollInputActions(props: Props) {
   const { record, kind } = props;
   const [mode, setMode] = useState<'edit' | 'delete' | 'history' | null>(null);
+  if (props.kind === 'bonus' && !validBonusHistory(props.record)) return <span role="alert">Review bonus history</span>;
   const active = kind === 'advance' ? activeSalaryAdvance(record as EmployeeSalaryAdvance) : record.status === 'active';
   return <div className={styles.actions}>
     {active ? <><button type="button" onClick={() => setMode('edit')}>Edit</button><button type="button" className={styles.danger} onClick={() => setMode('delete')}>Delete</button></> : <span className={styles.deleted}>Deleted</span>}
@@ -39,7 +40,7 @@ function InputDialog(props: Props & { mode: 'edit' | 'delete' | 'history'; onClo
   const [method, setMethod] = useState<SalaryAdvanceMethod>(advance?.method ?? 'Cash');
   const [reference, setReference] = useState(advance?.reference ?? '');
   const [notes, setNotes] = useState(advance?.notes ?? '');
-  const [category, setCategory] = useState<BonusCategory>(bonus?.category ?? 'other');
+  const [category, setCategory] = useState<BonusCategory>(bonus ? resolvedBonusCategory(bonus) ?? 'other' : 'other');
   const [concept, setConcept] = useState(bonus?.concept ?? '');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -71,7 +72,7 @@ function InputDialog(props: Props & { mode: 'edit' | 'delete' | 'history'; onClo
         {mode === 'edit' ? <>
           <div className={styles.row}><label>Date<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></label><label>Amount (Afl.)<input inputMode="decimal" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label></div>
           {advance ? <><label>Method<select aria-label="Method" value={method} onChange={(event) => setMethod(event.target.value as SalaryAdvanceMethod)}><option>Cash</option><option>Bank Transfer</option></select></label><label>Reference / Receipt<input maxLength={500} value={reference} onChange={(event) => setReference(event.target.value)} /></label><label>Notes<textarea maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} /></label></>
-            : <><label>Bonus type<select aria-label="Bonus type" value={category} onChange={(event) => setCategory(event.target.value as BonusCategory)}>{Object.entries(BONUS_CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label><label>Concept<textarea required maxLength={500} value={concept} onChange={(event) => setConcept(event.target.value)} /></label></>}
+            : <><label>Bonus type<select aria-label="Bonus type" value={category} onChange={(event) => setCategory(event.target.value as BonusCategory)}>{Object.entries(BONUS_CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label><label>Concept<textarea required={category !== 'christmas_bonus'} placeholder={category === 'christmas_bonus' ? BONUS_CATEGORIES.christmas_bonus : undefined} maxLength={500} value={concept} onChange={(event) => setConcept(event.target.value)} /></label></>}
           {/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && payrollPeriodBounds(date).id !== record.payrollPeriodId ? <p className={styles.notice}>This date moves the amount to payroll period {payrollPeriodBounds(date).start} → {payrollPeriodBounds(date).end}.</p> : null}
         </> : <p className={styles.notice}>This entry will be excluded from payroll totals. Its original details and change history will remain available.</p>}
         <label>Reason for this change (required)<textarea required maxLength={500} rows={3} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this entry needs to be corrected or deleted." /></label>
