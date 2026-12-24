@@ -450,7 +450,6 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
             setEditor(true);
             setAppointment('');
           }}
-          reload={() => void readDocument(selected.document.id)}
         />
       )}
       {!showEditor && !deferredRegister.current && <section className={styles.panel}>

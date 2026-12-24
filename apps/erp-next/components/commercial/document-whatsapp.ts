@@ -4,10 +4,12 @@ import { loadFirebaseWebSession } from '../../lib/firebase/session';
 import type { LiveCrmClient } from '../../lib/live-crm';
 import type { AuthPrincipal } from '../../lib/security';
 
+export type SendStage = 'checking' | 'uploading' | 'verifying' | 'queueing';
 type SendDocument = {
   customerId: string; principal: AuthPrincipal; recipient: string; file: File;
   caption: string; startedAt: number; requestId: string;
   recheckCopy: () => Promise<void>;
+  onStage?: (stage: SendStage) => void;
 };
 type Settings = { id: string; whatsappProvider?: string; transactionalProvider?: string; transactionalOutboundEnabled?: boolean };
 type Receipt = {
@@ -128,8 +130,10 @@ export async function queueDocumentPdf(input: SendDocument, signal?: AbortSignal
     initial, check: async () => (await readStatus(id, input)) ?? 'unknown',
   });
   signal?.throwIfAborted();
+  // These are independent reads. Finish every check before uploading anything.
   const [exists, sourceOccurredAtMs] = await Promise.all([
-    readStatus(id, input), startWhatsAppSend(customerId, startedAt, 'clients'), checkDestination(input, chatId),
+    readStatus(id, input), startWhatsAppSend(customerId, startedAt, 'clients'),
+    checkDestination(input, chatId), input.recheckCopy(),
   ]);
   signal?.throwIfAborted();
   if (exists === 'failed' || exists === 'cancelled') throw Error('Check the previous WhatsApp request in Communication Center.');
@@ -139,13 +143,18 @@ export async function queueDocumentPdf(input: SendDocument, signal?: AbortSignal
   // retry automatically or claim a conversation on the operator's behalf.
   let committing = false;
   try {
+    assertOperator(principal);
+    input.onStage?.('uploading');
     const saved = await queueWhatsAppMedia({ id: chatId, phone }, file, caption, principal, 'wacli', sourceOccurredAtMs, 'document', {
       id, clientId: customerId,
       async beforeQueue() {
         signal?.throwIfAborted();
+        input.onStage?.('verifying');
         // Upload can be slow. Reject an edit, payment or identity change made during upload.
         await Promise.all([checkDestination(input, chatId), input.recheckCopy()]);
         signal?.throwIfAborted();
+        assertOperator(principal);
+        input.onStage?.('queueing');
         committing = true;
       },
     });

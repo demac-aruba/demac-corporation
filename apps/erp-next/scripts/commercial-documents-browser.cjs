@@ -117,7 +117,10 @@ async function run() {
         setup(b) {
           const source = {
             'auth-provider':
-              "export const useAuth=()=>({status:'ready',mode:'firebase',principal:{active:true,userId:'demo-office',displayName:'Demo',role:new URLSearchParams(location.search).get('role')||'super_admin',capabilities:new Set(['crm.manage','communications.reply'])}});",
+              `export const useAuth=()=>({status:'ready',mode:'firebase',principal:{active:true,userId:'demo-office',displayName:'Demo',
+                role:new URLSearchParams(location.search).get('role')||'super_admin',
+                capabilities:new Set(['crm.manage','communications.reply',
+                  ...(location.pathname === '/estimates/' ? ['scheduling.view','scheduling.manage'] : [])])}});`,
             session:
               "export const loadFirebaseWebSession=()=>({uid:'demo-office',idToken:'fake-office'});export const requireFirebaseWebSession=async()=>loadFirebaseWebSession();",
             'isolated-preview': "export const firebaseTransportUrl=()=>'/api';",
@@ -253,6 +256,7 @@ async function run() {
     );
     const page = await context.newPage();
     const uploads = [];
+    let heldUpload;
     await page.route('**/wacliOutboundMediaUpload?*', async route => {
       const request = route.request();
       const headers = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'POST',
@@ -260,6 +264,7 @@ async function run() {
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
       uploads.push({ method: request.method(), contentType: request.headers()['content-type'],
         fileName: new URL(request.url()).searchParams.get('fileName'), bytes: request.postDataBuffer() });
+      if (heldUpload) await heldUpload;
       await route.fulfill({ headers, json: { url: 'https://example.invalid/fixture.pdf' } });
     });
     testPage = page;
@@ -275,22 +280,23 @@ async function run() {
       const number = await documentHeading.innerText();
       return db.read('commercialWorkspaces/DEMAC/documents/' + number);
     };
-    const checkInvoiceDetail = async (number, status, canCollect) => {
-      const actions = page.getByRole('group', { name: 'Invoice actions', exact: true });
+    const checkDocumentDetail = async (type, number, status, controls) => {
+      const actions = page.getByRole('group', { name: type + ' actions', exact: true });
       const detail = page.locator('section').filter({ has: actions })
-        .getByRole('article', { name: 'Invoice details', exact: true });
+        .getByRole('article', { name: type + ' details', exact: true });
       await detail.getByRole('heading', { name: number, exact: true }).waitFor();
       await detail.getByText(status, { exact: true }).waitFor();
-      if (status === 'Paid') assert.equal(await detail.getByText(/Payment reference/).count(), 0);
-      else await detail.getByText('Payment reference ' + number, { exact: true }).waitFor();
+      await detail.getByText(type + ' no.', { exact: true }).waitFor();
+      await detail.getByText('Bill to', { exact: true }).waitFor();
+      assert.ok(await actions.evaluate(el => el.getBoundingClientRect().bottom <=
+        el.closest('section').querySelector('article').getBoundingClientRect().top), 'Actions precede the document');
       const logo = detail.getByRole('img', { name: 'D.E.M.A.C Professional Cooling Solutions', exact: true });
       await logo.waitFor();
       assert.deepEqual(await logo.evaluate(async img => {
         await img.decode();
         return [img.naturalWidth, img.naturalHeight];
       }), [1006, 267]);
-      for (const name of ['Print or Download', 'Share on WhatsApp', 'Record Payment']) {
-        const expected = name !== 'Record Payment' || canCollect;
+      for (const [name, expected] of Object.entries({ 'Print or Download': true, 'Share on WhatsApp': true, ...controls })) {
         assert.equal(await button(name).count(), Number(expected), name + ' eligibility and uniqueness');
         if (!expected) continue;
         const control = actions.getByRole('button', { name, exact: true });
@@ -299,6 +305,25 @@ async function run() {
         assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, name + ' fits in viewport');
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      return detail;
+    };
+    const checkInvoiceDetail = async (number, status, canCollect) => {
+      const detail = await checkDocumentDetail('Invoice', number, status, { 'Record Payment': canCollect });
+      if (status === 'Paid') assert.equal(await detail.getByText(/Payment reference/).count(), 0);
+      else await detail.getByText('Payment reference ' + number, { exact: true }).waitFor();
+    };
+    const checkEstimateDetail = async (number, status, validUntil) => {
+      const detail = await checkDocumentDetail('Estimate', number, status, {
+        'Schedule Appointment': status !== 'Invoiced',
+        'Edit Estimate': status === 'Issued',
+        'Record Approval': status === 'Issued',
+        'Record Deposit': status === 'Approved',
+        'Convert to Invoice': status !== 'Invoiced',
+        'Record Payment': false,
+      });
+      assert.equal(await detail.getByText(/Bank transfer|Payment reference|Due date/).count(), 0);
+      assert.equal(await detail.getByText('Valid until', { exact: true }).count(), validUntil ? 1 : 0);
+      if (validUntil) await detail.getByText(validUntil, { exact: true }).waitFor();
     };
     // Simulate an open tab from the preceding release. Save must now issue it
     // exactly once, and leave no stale draft available to issue a second time.
@@ -423,6 +448,8 @@ async function run() {
     assert.ok((await combo('Item 1').inputValue()).includes('Split de prueba'));
     assert.ok((await combo('Item 2').inputValue()).includes('Instalación de prueba'));
     assert.equal(await button('Issue Estimate').count(), 0);
+    const validUntil = new Date(Date.parse(day) + 7 * 86400000).toISOString().slice(0, 10);
+    await page.getByLabel('Valid until', { exact: true }).fill(validUntil);
     await button('Save').click();
     await button('Edit Estimate').waitFor();
     const firstEstimate = await readCurrentDocument();
@@ -430,6 +457,8 @@ async function run() {
     assert.equal(documentCount(), 1);
     assert.equal(firstEstimate.status, 'issued');
     assert.equal(firstEstimate.totalCents, 125000);
+    assert.equal(firstEstimate.dueDate, validUntil);
+    await checkEstimateDetail(firstEstimate.number, 'Issued', validUntil.replace(/^(\d{4})-(\d\d)-(\d\d)$/, '$2/$3/$1'));
     await downloadPdf('Estimate', 'Afl 1,250.00', firstEstimate.number);
     await button('Edit Estimate').click();
     await page.getByText('Terms & notes', { exact: true }).click();
@@ -648,6 +677,7 @@ async function run() {
     await page.getByLabel('Customer approval reference').fill('FIRMA-002');
     await button('Confirm Approval').click();
     await button('Record Deposit').waitFor();
+    await checkEstimateDetail(estimateId, 'Approved');
     await page.goto(origin + '/payments/?role=office_operator');
     await page.getByLabel('Invoice number').fill(estimateId);
     await button('Find by Number').click();
@@ -708,6 +738,7 @@ async function run() {
     await page.goto(origin + '/estimates/?id=' + encodeURIComponent(estimateId));
     await page.getByText('See the linked invoice for the current balance.').waitFor();
     assert.equal(await button('Record Deposit').count(), 0);
+    await checkEstimateDetail(estimateId, 'Invoiced');
     await page.goto(origin + '/invoices/');
     await button('New Invoice').click();
     await page.getByLabel('Item 1', { exact: true }).waitFor();
@@ -1156,7 +1187,17 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => window.queuedMessages), []);
     const shared = await readCurrentDocument();
     assert.equal(shared.totalCents, 104375);
-    await button('Send PDF').evaluate(element => { element.click(); element.click(); });
+    let releaseUpload;
+    heldUpload = new Promise(resolve => { releaseUpload = resolve; });
+    try {
+      await button('Send PDF').evaluate(element => { element.click(); element.click(); });
+      await page.getByText('Uploading the PDF…', { exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.queuedMessages), []);
+      assert.equal(await button('Sending…').isDisabled(), true);
+    } finally {
+      releaseUpload();
+      heldUpload = undefined;
+    }
     await page.getByText(/Queued for WhatsApp/).waitFor();
     assert.equal(await page.getByText('Sent on WhatsApp', { exact: true }).count(), 0);
     assert.equal(uploads.length, 1);
@@ -1389,6 +1430,7 @@ async function run() {
       await button('Save').click();
       await page.getByRole('heading', { name: number, exact: true }).waitFor();
       if (type === 'Invoice') await checkInvoiceDetail(number, 'Unpaid', true);
+      else await checkEstimateDetail(number, 'Issued');
       await downloadPdf(type, 'Afl 125.00', number);
       const [paper] = await Promise.all([page.waitForEvent('popup'), printDocument()]);
       const mark = paper.locator('header img');
@@ -1427,6 +1469,7 @@ async function run() {
     assert.equal(documentCount(), beforeShort + 3);
     assert.deepEqual(errors, []);
     console.log(
+      'PASS: Estimate letterhead, validity and grouped desktop/mobile actions through approval and conversion.',
       'PASS: Official invoice letterhead, grouped actions, paid and partial balances, payment author and correction attribution.',
       'PASS: Legacy and short number lookup, short PDF names, conversion links and transfer by invoice number.',
       'PASS: Save + Edit, retry-safe issuance and revisions, numbered print and PDF, WhatsApp confirmation, queued/sent/failed/unconfirmed, duplicate and role guards, guided conversion.',

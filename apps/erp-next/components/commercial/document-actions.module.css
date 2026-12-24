@@ -44,3 +44,16 @@
 .progress[data-outcome="warning"] { --tone: var(--danger); }
 .progress strong { display: block; font-size: 1rem; margin-bottom: .2rem; }
 .progress button { margin-top: .65rem; }
+
+.progress[data-outcome="pending"]::before {
+  content: '';
+  float: left;
+  width: .91rem; height: .91rem;
+  margin: .16rem .65rem .2rem 0;
+  border: 2px solid var(--border); border-top-color: var(--tone); border-radius: 50%;
+  animation: progressSpin .85s linear infinite;
+}
+@keyframes progressSpin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .progress[data-outcome="pending"]::before { animation: none; }
+}

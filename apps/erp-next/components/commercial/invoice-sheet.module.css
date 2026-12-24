@@ -12,10 +12,11 @@
   flex-wrap: wrap;
 }
 .toolbar, .paymentHead, .footer { justify-content: space-between; }
+.toolbar a { text-decoration: none; }
 .secondary:empty { display: none; }
 .secondary small { max-width: 16rem; }
 .primary { margin-left: auto; }
-.primary > button, .secondary > button {
+.primary > :is(button, a), .secondary > button {
   display: inline-flex;
   justify-content: center;
   align-items: center;
@@ -94,6 +95,7 @@
   font-weight: 680;
 }
 .status::before { content: ''; width: .4rem; height: .4rem; border-radius: 50%; background: currentColor; }
+.status[data-tone='issued'] { background: #e9f5ff; color: var(--blue); }
 .status[data-tone='paid'] { background: #dff7ec; color: #076247; }
 .status[data-tone='alert'] { background: #ffe9ed; color: #a01d33; }
 .caption, .billTo { text-transform: uppercase; font-size: .72rem; font-weight: 750; letter-spacing: .075em; color: var(--note); }
@@ -136,6 +138,7 @@
 .totals > .balance { background: #e9f5ff; font-size: 1.075rem; padding-block: .68rem; margin-top: .2rem; }
 .totals .balance b { color: var(--blue); font-weight: 780; }
 .totals p { color: #9b1d33; }
+.totals .linked { padding-inline: .85rem; color: var(--note); font-size: .88rem; }
 .footer { border-top: 1px solid var(--rule); padding-top: .8rem; color: var(--note); font-size: .78rem; }
 .receipts h3 { padding-block: .4rem .7rem; }
 @container invoice (max-width: 58rem) {
@@ -165,9 +168,9 @@
 }
 @container invoice (max-width: 35rem) {
   .toolbar > div { width: 100%; gap: .4rem; align-items: stretch; }
-  .primary > button, .secondary > button { flex: 1 1 auto; padding-inline: .55rem; font-size: .82rem; }
+  .primary > :is(button, a), .secondary > button { flex: 1 1 auto; padding-inline: .55rem; font-size: .82rem; }
   .primary > button { gap: .35rem; padding-inline: .35rem; flex: 1 1 45%; min-width: 0; white-space: normal; text-wrap: balance; }
-  .primary > button[aria-expanded] { flex-basis: 100%; }
+  .primary > :is(a, button:nth-of-type(3)) { flex-basis: 100%; }
   .dates > div { font-size: .82rem; }
   .dates h2 { font-size: .88rem; }
   .totals > :is(strong,span) { padding-inline: .5rem; }

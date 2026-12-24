@@ -6,7 +6,7 @@ import { loadFirebaseWebSession } from '@/lib/firebase/session';
 import { documentLabel, money, type CommercialDocument } from './documents-types';
 import { printCustomerCopy, readCustomerCopy } from './documents-print';
 import { buildDocumentPdf, canDownloadPdf, type CustomerCopy } from './document-pdf';
-import { canShareDocument, loadDocumentRecipient, queueDocumentPdf, type SendTracker } from './document-whatsapp';
+import { canShareDocument, loadDocumentRecipient, queueDocumentPdf, type SendStage, type SendTracker } from './document-whatsapp';
 import { Icon } from './document-presentation';
 import s from './document-actions.module.css';
 
@@ -64,7 +64,15 @@ export function DocumentActions(props: Props) {
   </>;
 }
 
-const pollDelays = [1000, 2000, 3000, 5000, 8000, 10000];
+// Check the single receipt more frequently while the bridge is picking up
+// the PDF. Back off on slow sends and keep the automatic wait bounded.
+const pollDelays = [400, 850, 1000, 1100, 1350, 2500, 4300, 7000, 10000];
+const stageText: Record<SendStage, string> = {
+  checking: 'Checking the document and WhatsApp number…',
+  uploading: 'Uploading the PDF…',
+  verifying: 'Verifying the latest document and recipient…',
+  queueing: 'Adding the PDF to the WhatsApp queue…',
+};
 function SendProgress({ tracker }: { tracker: SendTracker }) {
   const [status, setStatus] = useState(tracker.initial);
   const [attempt, setAttempt] = useState(0);
@@ -90,7 +98,7 @@ function SendProgress({ tracker }: { tracker: SendTracker }) {
     cancelled: ['WhatsApp send cancelled', 'Check Communication Center before sending again.'],
     unknown: ['WhatsApp send unconfirmed', 'Check the status or Communication Center before sending again.'],
   }[status];
-  return <div className={s.progress} data-outcome={pending ? 'pending' : status === 'sent' ? 'sent' : 'warning'}>
+  return <div className={s.progress} data-outcome={checking ? 'pending' : status === 'sent' ? 'sent' : 'warning'}>
     <div role={pending || status === 'sent' ? 'status' : 'alert'}>
       <strong>{heading}</strong>
       <div>{attempt === -1 ? 'Checking status…' : pending && !checking
@@ -111,13 +119,16 @@ function CopyDialog({ issued, mode, disabled, close }: {
   const [requestId] = useState(() => crypto.randomUUID());
   const [copy, setCopy] = useState<CustomerCopy>();
   const [recipient, setRecipient] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [attachment, setAttachment] = useState<File>();
+  const [stage, setStage] = useState<SendStage>();
+  const busy = !!stage;
   const [tracker, setTracker] = useState<SendTracker>();
   const [error, setError] = useState('');
   const sharing = mode === 'share';
   const title = sharing ? 'Share on WhatsApp' : 'Print or Download';
 
-  // Opening the dialog only reads the numbered customer copy and recipient.
+  // Prepare the exact displayed copy in memory. Opening or cancelling the
+  // dialog never uploads the file or creates a WhatsApp request.
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -129,6 +140,7 @@ function CopyDialog({ issued, mode, disabled, close }: {
     void within(prepare, 20000, 'The document took too long to load. Close this window and try again.').then(([ready, phone]) => {
       if (!current) return;
       if (ready.draft || !ready.number) throw Error('Save the document before continuing.');
+      if (sharing) setAttachment(pdfFile(ready));
       setRecipient(phone);
       setCopy(ready);
     }).catch(e => {
@@ -161,23 +173,24 @@ function CopyDialog({ issued, mode, disabled, close }: {
   }
 
   async function send() {
-    if (!copy || copy.draft || !recipient || sending.current || disabled || tracker) return;
+    if (!copy || copy.draft || !attachment || !recipient || sending.current || disabled || tracker) return;
     const startedAt = performance.now();
     const controller = new AbortController();
     sending.current = controller;
-    setBusy(true);
+    setStage('checking');
     setError('');
     try {
       verifyUser();
-      const current = await within(readCustomerCopy(issued, uid), 20000, 'Could not recheck this document in time. Please try again.');
-      if (!dialog.current?.open || controller.signal.aborted) return;
-      if (JSON.stringify(current) !== JSON.stringify(copy)) throw Error('Document changed. Close and refresh before sharing.');
+      const confirmed = JSON.stringify(copy);
       const request = queueDocumentPdf({
-        customerId: issued.customerId, principal, recipient, file: pdfFile(current), startedAt, requestId,
+        customerId: issued.customerId, principal, recipient, file: attachment, startedAt, requestId,
         caption: 'DEMAC · ' + documentLabel[issued.type] + ' ' + issued.number,
+        onStage: setStage,
         async recheckCopy() {
-          const latest = await readCustomerCopy(issued, uid);
-          if (JSON.stringify(latest) !== JSON.stringify(current))
+          const latest = await within(readCustomerCopy(issued, uid), 20000,
+            'Could not recheck this document in time. Please try again.');
+          controller.signal.throwIfAborted();
+          if (!dialog.current?.open || JSON.stringify(latest) !== confirmed)
             throw Error('The document changed. Refresh it before sharing the PDF.');
         },
       }, controller.signal);
@@ -187,7 +200,7 @@ function CopyDialog({ issued, mode, disabled, close }: {
       setError(actionError(e, 'Could not confirm the WhatsApp request. Check Communication Center.'));
     } finally {
       sending.current = null;
-      setBusy(false);
+      setStage(undefined);
     }
   }
 
@@ -204,8 +217,8 @@ function CopyDialog({ issued, mode, disabled, close }: {
         <div><strong>{copy.customerName}</strong>{recipient && <span dir="ltr">{recipient}</span>}</div>
         <div><span>{copy.number}</span><strong>{money(copy.totalCents)}</strong></div>
       </div>
-      {sharing && (tracker ? <SendProgress tracker={tracker} /> : busy ?
-        <p role="status">Checking the document and preparing the PDF for WhatsApp…</p> :
+      {sharing && (tracker ? <SendProgress tracker={tracker} /> : stage ?
+        <div className={s.progress} role="status" data-outcome="pending">{stageText[stage]}</div> :
         <p>Send the {copy.type} as a PDF to the WhatsApp number shown above.</p>)}
     </>}
     {error && <p role="alert" className={s.error}>{error}</p>}

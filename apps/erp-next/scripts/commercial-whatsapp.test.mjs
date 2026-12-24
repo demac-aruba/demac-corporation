@@ -209,12 +209,50 @@ test('timing out while the PDF uploads stops a late command before commit', asyn
   assert.deepEqual([state.uploads, state.writes], [1, 0]);
 });
 
+test('validation overlaps independent reads but holds upload and enqueue until each copy check passes', async t => {
+  const { cmd, state, receipt } = setup(t);
+  const stages = [];
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const checked = [];
+  cmd.onStage = stage => stages.push(stage);
+  cmd.recheckCopy = async () => {
+    checked.push(state.uploads);
+    await (checked.length === 1 ? first : second).promise;
+  };
+  const pending = queueDocumentPdf(cmd);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(checked, [0]);
+  assert.ok(fetch.mock.calls.some(({ arguments: [url] }) => String(url).includes('businessSettings/whatsapp')));
+  assert.deepEqual([state.uploads, state.writes], [0, 0]);
+  first.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(checked, [0, 1]);
+  assert.deepEqual(stages, ['uploading', 'verifying']);
+  assert.deepEqual([state.uploads, state.writes], [1, 0]);
+  second.resolve();
+  assert.equal((await pending).initial, 'queued');
+  assert.deepEqual(stages, ['uploading', 'verifying', 'queueing']);
+  assert.equal(receipt().status, 'queued');
+  assert.equal(state.writes, 1);
+});
+
+test('a document changed before upload never leaves the browser', async t => {
+  const { cmd, state } = setup(t);
+  cmd.recheckCopy = async () => { throw Error('The document changed.'); };
+  await assert.rejects(queueDocumentPdf(cmd), /document changed/);
+  assert.deepEqual([state.uploads, state.writes], [0, 0]);
+});
+
 test('a revision made during PDF upload prevents queuing the older copy', async t => {
   const { cmd, state } = setup(t);
+  let checks = 0;
   cmd.recheckCopy = async () => {
+    if (++checks === 1) return assert.equal(state.uploads, 0);
     assert.equal(state.uploads, 1);
     throw Error('The document changed.');
   };
   await assert.rejects(queueDocumentPdf(cmd), /document changed/);
-  assert.equal(state.writes, 0);
+  assert.equal(checks, 2);
+  assert.deepEqual([state.uploads, state.writes], [1, 0]);
 });
