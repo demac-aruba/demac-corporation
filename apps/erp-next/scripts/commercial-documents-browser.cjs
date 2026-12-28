@@ -232,6 +232,11 @@ async function run() {
         return;
       }
     }
+    if (/^\/commercial\/[a-z]+\.svg$/.test(req.url)) {
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.end(fs.readFileSync(path.join(app, 'public', req.url.slice(1))));
+      return;
+    }
     if (['/app.js', '/app.css', '/legacy.js', '/legacy.css'].includes(req.url)) {
       res.setHeader('Content-Type', req.url.endsWith('js') ? 'application/javascript' : 'text/css');
       res.end(fs.readFileSync(path.join(dir, req.url.slice(1))));
@@ -1491,8 +1496,52 @@ async function run() {
     assert.equal(guidedRevision.lines[0].guided.upgrade, 'accepted');
     assert.equal(guidedRevision.lines[0].guided.coating, 'already_covered');
     await page.goto(origin + '/invoices/');
-    await page.getByText('Internal · Add-on history', {exact:true}).click();
-    await page.getByText(/Heavy Duty upgrade · Accepted 1 · Declined 0/).waitFor();
+    await page.locator('summary[aria-label="Internal · Add-on history"]').click();
+    const historyCount = async (name, label, value) => {
+      const region = page.getByRole('region', { name, exact: true });
+      const metric = region.getByText(label, { exact: true });
+      await metric.waitFor();
+      assert.equal(await metric.locator('..').locator('dd').innerText(), String(value));
+    };
+    await historyCount('Heavy Duty upgrade', 'Accepted', 1);
+    await historyCount('Heavy Duty upgrade', 'Declined', 0);
+    await historyCount('Anti-corrosive coating', 'Already has it', 1);
+
+    // Exercise the illustrated services without issuing another document.
+    const issuedBefore = documentCount();
+    await button('New Invoice').click();
+    await chooseClient();
+    await page.getByLabel('Property', { exact: true }).selectOption('site');
+    const quick = page.getByRole('group', { name: 'Quick items' });
+    assert.equal(await quick.getByRole('button').count(), 7);
+    await quick.locator('img').evaluateAll(async imgs => Promise.all(imgs.map(img => img.decode())));
+    await button('Standard Service').click();
+    const panel = page.getByRole('group', { name: 'Configure items' });
+    const step = panel.locator('li[aria-current="step"]');
+    assert.match(await step.innerText(), /Capacity/);
+    assert.ok(await button('Add selection').isDisabled());
+    await button('12K').click();
+    assert.match(await step.innerText(), /Location/);
+    for (const location of ['Ground Floor', 'First Floor', 'Second Floor', 'Third Floor', 'Rooftop']) {
+      assert.ok(await button(location).locator('svg').count());
+    }
+    await button('First Floor').click();
+    assert.equal(await step.count(), 0);
+    assert.equal(await combo('12K catalog item').inputValue(), 'maintenance');
+    await panel.getByText('Selection total', { exact: true }).waitFor();
+    await panel.locator('[aria-live="polite"]').getByText('Afl 125.00', { exact:true }).waitFor();
+    for (const width of [1680, 1280, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(dark => document.documentElement.dataset.theme = dark ? 'dark' : 'light', width < 1200);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const summary = await panel.getByRole('heading', { name: 'Selection summary' }).boundingBox();
+      const floor = await button('First Floor').boundingBox();
+      if (width === 1680) assert.ok(summary.x > floor.x + floor.width);
+      if (width === 390) assert.ok(summary.y > floor.y + floor.height);
+    }
+    await button('Add selection').click();
+    await checkPreview('Invoice', 'Afl 125.00');
+    assert.equal(documentCount(), issuedBefore);
     console.log('PASS: Guided estimate, direct invoice, mobile, reconfiguration, upgrade and objection history, no decision data in the customer PDF.');
     assert.deepEqual(errors, []);
     console.log(

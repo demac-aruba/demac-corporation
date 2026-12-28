@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { AirVent, Axis3d, Cable, Info, Package, PackageMinus, ShieldCheck, Snowflake, UserRound, Wrench } from 'lucide-react';
 import { documentLabel, money, type DocumentType } from './documents-types';
 import s from './document-editor.module.css';
 
@@ -26,7 +27,18 @@ export function Icon({ name }: { name: keyof typeof paths }) {
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
+const lineIcons = {
+  equipment: AirVent, service: Snowflake, product: Package, coating: ShieldCheck,
+  installation: Wrench, support: Axis3d, removal: PackageMinus, conduit: Cable,
+};
+
+export function LineIcon({ visual = 'service' }: { visual?: keyof typeof lineIcons }) {
+  const Glyph = lineIcons[visual];
+  return <span aria-hidden className={s.lineIcon} data-kind={visual}><Glyph size={21} /></span>;
+}
+
 export type DisplayLine = {
+  visual?: keyof typeof lineIcons;
   name: string; description: string; quantity: string; unitCents: number | null; totalCents: number | null;
   discountCents?: number | null; percent?: string;
 };
@@ -42,6 +54,8 @@ export function Totals({ type, total, discount, received }: Amounts) {
   </dl>;
 }
 
+const displayDate = (value: string) => value.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1');
+
 export function DraftPreview({ lines, customer, property, date, end, terms, close, ...amounts }: Amounts & {
   lines: DisplayLine[]; customer: string; property: string; date: string; end: string; terms: string; close: () => void;
 }) {
@@ -52,24 +66,36 @@ export function DraftPreview({ lines, customer, property, date, end, terms, clos
     return () => node.close();
   }, []);
   return <dialog className={s.preview} ref={ref} aria-label="Draft preview" onCancel={close}>
-    <div className={s.heading}>
-      <strong>DEMAC</strong><span className={s.badge}>Draft preview</span>
+    <div className={s.banner}>
+      <div><strong>DEMAC &nbsp; / &nbsp; Draft preview</strong><h2>{documentLabel[amounts.type]}</h2></div>
       <button className={s.secondary} type="button" onClick={close}>Back to editor <Icon name="close" /></button>
     </div>
-    <h2>{documentLabel[amounts.type]}</h2>
-    <div className={s.previewMeta}>
-      <div><strong>{customer || 'Select a customer'}</strong><div>{property}</div></div>
-      <div><div>Issue date · {date}</div>{end && <div>{amounts.type === 'estimate' ? 'Valid until' : 'Due date'} · {end}</div>}</div>
-    </div>
-    {lines.map((line, i) => <div key={i} className={s.previewLine}>
-      <div><strong>{line.name}</strong><div>{line.description}</div></div>
-      <div>{line.quantity} × {numberText(line.unitCents)}
-        {!!line.discountCents && <div>−{money(line.discountCents)}{line.percent && ' (' + line.percent + '%)'}</div>}
+    <div className={s.paper}>
+      <div className={s.previewMeta}>
+        <span className={s.lineIcon}><UserRound aria-hidden size={20} /></span>
+        <div><strong>{customer || 'Select a customer'}</strong><small>{property}</small></div>
+        <div className={s.dates}>
+          <div>Issue date<b>{displayDate(date)}</b></div>
+          {end && <div>{amounts.type === 'estimate' ? 'Valid until' : 'Due date'}<b>{displayDate(end)}</b></div>}
+        </div>
       </div>
-      <strong>{numberText(line.totalCents)}</strong>
-    </div>)}
-    <Totals {...amounts} />
-    {terms && <p className={s.note}>{terms}</p>}
-    <small>Draft only. Verify prices and quantities before issuing.</small>
+      <div className={s.previewHead}>
+        <span>Product / Service</span><span>Qty × Rate (Afl)</span><span>Amount (Afl)</span>
+      </div>
+      {lines.map((line, i) => <div key={i} className={s.previewLine}>
+        <div className={s.previewItem}>
+          <LineIcon visual={line.visual} /><div><strong>{line.name}</strong><small>{line.description}</small></div>
+        </div>
+        <div>{line.quantity} × {numberText(line.unitCents)}
+          {!!line.discountCents && <div>−{money(line.discountCents)}{line.percent && ' (' + line.percent + '%)'}</div>}
+        </div>
+        <strong>{numberText(line.totalCents)}</strong>
+      </div>)}
+      <div className={s.summary}>
+        {terms && <p className={s.note}>{terms}</p>}
+        <Totals {...amounts} />
+      </div>
+      <small className={s.hint}><Info aria-hidden size={17} />Draft only. Verify prices and quantities before issuing.</small>
+    </div>
   </dialog>;
 }

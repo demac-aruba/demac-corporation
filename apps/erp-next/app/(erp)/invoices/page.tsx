@@ -1,3 +1,4 @@
+import '@fontsource-variable/inter/wght.css';
 import { commercialWorkspaceEnabled } from '@/lib/commercial-feature';
 import { CommercialDocuments } from '@/components/commercial/documents';
 import { invoices } from '@/lib/revenue-cycle';
