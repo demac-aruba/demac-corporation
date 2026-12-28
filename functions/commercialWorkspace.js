@@ -15,6 +15,7 @@ const {
 } = require('./commercialOperations');
 const { validateState, receiptBlocker, paymentRecords } = require('./appointmentCharges');
 const { readAccountantReport } = require('./commercialAccountantReport');
+const { readAddonHistory } = require('./commercialAddonHistory');
 const { readReplenishment, writeReplenishment } = require('./commercialReplenishment');
 const { readCashDistributionReport } = require('./commercialCashReport');
 const { allocationPolicyRead, planAllocationSetting } = require('./commercialAllocationSettings');
@@ -27,6 +28,7 @@ const STOCK = [...PRIVILEGED, 'office', 'supervisor'];
 const ACCESS = {
   list_accounts: READERS,
   list_documents: READERS,
+  get_addon_history: OFFICE,
   get_document: READERS,
   get_customer_balance: READERS,
   list_open_invoices: OFFICE,
@@ -80,6 +82,7 @@ const READ_ONLY = new Set([
   'list_internal_stock_items',
   'list_accounts',
   'list_documents',
+  'get_addon_history',
   'get_document',
   'get_customer_balance',
   'list_open_invoices',
@@ -572,7 +575,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         fail('module-disabled', 'El módulo comercial de DEMAC aún no está habilitado.');
       // Report pages read their own fixed historical snapshot; authorisation above
       // is intentionally based on the current staff profile even for later pages.
-      if (['get_report', 'get_opening_review', 'get_bank_reconciliation', 'get_cash_distribution', 'get_stock_replenishment'].includes(action)) return null;
+      if (['get_report', 'get_addon_history', 'get_opening_review', 'get_bank_reconciliation', 'get_cash_distribution', 'get_stock_replenishment'].includes(action)) return null;
       const requestRef = write ? root.collection('commands').doc(key) : null;
       if (requestRef) {
         const applied = (await tx.get(requestRef)).data();
@@ -800,6 +803,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
     if (action === 'get_opening_review') return readOpeningReview({ db, root, data, invoicePayments });
     if (action === 'get_bank_reconciliation') return readBankReconciliation({ db, root, data });
     if (action === 'get_report') return readAccountantReport({ db, root, data });
+    if (action === 'get_addon_history') return readAddonHistory({ db, root, data });
     if (action === 'get_stock_replenishment') return readReplenishment({db,root,data,invoicePayments});
     if (action === 'get_cash_distribution') return readCashDistributionReport({ db, root, data, invoicePayments });
     return result;

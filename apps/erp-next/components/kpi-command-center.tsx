@@ -1,6 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChartNoAxesCombined } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
+import { commercialWorkspaceEnabled } from '@/lib/commercial-feature';
+import { AddonPerformance } from './commercial/addon-performance';
 import { kpiMetrics, managementAlerts, monthProgress, type KpiMetric } from '@/lib/management-intelligence';
 
 const categories = ['Company', 'Finance', 'Operations', 'Sales & CRM', 'Inventory', 'Communications'] as const;
@@ -35,6 +39,22 @@ function MetricCard({ metric }: { metric: KpiMetric }) {
 }
 
 export function KpiCommandCenter() {
+  const { principal, status } = useAuth();
+  const canReport = commercialWorkspaceEnabled && status === 'ready' && principal.active &&
+    principal.capabilities.has('kpi.view') && ['super_admin', 'finance', 'operations', 'office_operator'].includes(principal.role);
+  const [report, setReport] = useState(false);
+  useEffect(() => {
+    const sync = () => setReport(window.location.hash === '#add-on-performance');
+    sync();
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+  const showReport = canReport && report;
+  function openReport(open: boolean) {
+    if (open === report) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + (open ? '#add-on-performance' : ''));
+    setReport(open);
+  }
   const [category, setCategory] = useState<(typeof categories)[number]>('Company');
   const [showAll, setShowAll] = useState(true);
   const visibleMetrics = useMemo(() => showAll ? kpiMetrics : kpiMetrics.filter((metric) => metric.category === category), [category, showAll]);
@@ -45,16 +65,21 @@ export function KpiCommandCenter() {
         <div>
           <div className="eyebrow">Management Intelligence</div>
           <h1>KPI Command Center</h1>
-          <p>Targets are compared against elapsed time, not just historical totals. Every metric exposes forecast, source and freshness so management can distinguish real operating truth from stale reporting.</p>
+          {showReport ? <p>Review recorded add-on decisions from estimates and direct invoices.</p> :
+            <p>Targets are compared against elapsed time, not just historical totals. Every metric exposes forecast, source and freshness so management can distinguish real operating truth from stale reporting.</p>}
         </div>
-        <div className="mi-month-chip"><strong>{monthProgress}%</strong><span>month elapsed</span></div>
+        {!showReport && <div className="mi-month-chip"><strong>{monthProgress}%</strong><span>month elapsed</span></div>}
       </section>
 
       <section className="mi-filterbar" aria-label="KPI categories">
-        <button className={showAll ? 'active' : ''} type="button" onClick={() => setShowAll(true)}>All KPIs</button>
-        {categories.map((item) => <button className={!showAll && category === item ? 'active' : ''} type="button" onClick={() => { setShowAll(false); setCategory(item); }} key={item}>{item}</button>)}
+        <button className={!showReport && showAll ? 'active' : ''} type="button" onClick={() => { openReport(false); setShowAll(true); }}>All KPIs</button>
+        {canReport && <button className={showReport ? 'active' : ''} type="button" aria-pressed={showReport} onClick={() => openReport(true)}>
+          <ChartNoAxesCombined size={14} aria-hidden style={{ verticalAlign: 'middle', marginRight: 5 }} />Add-on Performance
+        </button>}
+        {categories.map((item) => <button className={!showReport && !showAll && category === item ? 'active' : ''} type="button" onClick={() => { openReport(false); setShowAll(false); setCategory(item); }} key={item}>{item}</button>)}
       </section>
 
+      {showReport ? <AddonPerformance key={principal.userId + ':' + principal.role} uid={principal.userId} /> : <>
       <section className="mi-kpi-grid">
         {visibleMetrics.map((metric) => <MetricCard metric={metric} key={metric.id} />)}
       </section>
@@ -84,6 +109,7 @@ export function KpiCommandCenter() {
           </div>
         </article>
       </section>
+      </>}
     </div>
   );
 }
