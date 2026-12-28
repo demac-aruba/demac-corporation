@@ -92,7 +92,7 @@
 .panel.categories {
   display: grid; gap: 14px; padding: 17px 21px 19px; scroll-margin-top: 5rem; grid-template-columns: minmax(0,1fr);
 }
-.categories .secondary,.footer .actions button:last-child.secondary {
+.categories .secondary,.footer .actions button:last-child.secondary:enabled {
   border-color: var(--cm-stroke); background: var(--cm-soft); color: var(--cm-deep);
 }
 .categories .secondary { min-height: 34px; }
@@ -183,7 +183,7 @@
 }
 .footer .error { flex-basis: 100%; order: -3; padding: .65rem .8rem; max-height: 25vh; overflow: auto; }
 .footer .outputs { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; margin-left: auto; }
-.footer .outputs button:nth-child(2):not(.secondary) { color: #038053; background: #effcf5; border-color: #93dcba; }
+.footer .outputs button:nth-child(2):not(.secondary):enabled { color: #038053; background: #effcf5; border-color: #93dcba; }
 .footer .next {
   flex-basis: 100%; padding: .65rem .8rem; border-radius: .6rem; display: flex; flex-wrap: wrap;
   align-items: center; justify-content: space-between; gap: .45rem; font-size: .87rem; background: var(--cm-soft);
@@ -207,7 +207,7 @@
   background: repeating-radial-gradient(ellipse at center,transparent 0 11px,#ffffff22 12px,#ffffff22 12.5px,transparent 13px 15px);
   pointer-events: none;
 }
-.banner h2 { font-size: 1.875rem; margin-top: 4px; font-weight: 735; letter-spacing: -.034em; }
+.preview .banner h2 { color: white; font-size: 1.875rem; margin-top: 4px; font-weight: 735; letter-spacing: -.034em; }
 .banner strong { font-size: .6875rem; font-weight: 690; text-transform: uppercase; color: #dcf3ff; letter-spacing: .13em; }
 .banner .secondary { background: #ffffff24; border: 1px solid #ffffff6b; color: white; font-size: .8125rem; z-index: 1; }
 .banner .secondary:enabled:hover { background: #ffffff44; }
@@ -298,7 +298,7 @@
   .footer .actions { flex-wrap: wrap; }
   .footer small { order: 3; width: 100%; }
   .banner,.paper { padding: 15px; }
-  .banner h2 { font-size: 1.4rem; }
+  .preview .banner h2 { font-size: 1.4rem; }
   .banner strong { font-size: .625rem; }
   .previewHead { display: none; }
   .previewLine { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }

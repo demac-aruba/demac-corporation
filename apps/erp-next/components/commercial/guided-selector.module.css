@@ -1,5 +1,5 @@
 .quick { scroll-margin-top:7rem }
-.link,.warning { font-size:.82rem;color:var(--cm-accent);font-weight:600 }
+.link,.warning { font-size:.82rem;color:var(--cm-deep);font-weight:600 }
 .link { border:none;background:transparent;align-self:flex-start;padding:.25rem .35rem;text-align:left }
 .link:hover { text-decoration:underline }
 .name { font-size:.88rem;overflow-wrap:anywhere }
@@ -50,7 +50,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .bar,.countLine,.sum,.choice { justify-content:space-between }
 .bar h2 { font-size:1.25rem;gap:11px }
 .bar button { min-height:32px;align-self:auto;font-size:.8125rem;color:var(--cm-dim);padding:0 6px;gap:8px }
-.symbol { display:inline-grid;place-items:center;flex:none;height:37px;width:37px;border-radius:11px;background:var(--cm-soft);color:var(--cm-accent) }
+.symbol { display:inline-grid;place-items:center;flex:none;height:37px;width:37px;border-radius:11px;background:var(--cm-soft);color:var(--cm-deep) }
 .progress {
   margin:18px 0 4px;font-size:.8125rem;font-weight:620;gap:12px;padding:13px 17px;
   background:var(--neutral);border:1px solid var(--cm-rule);border-radius:11px;list-style:none;
@@ -60,7 +60,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .progress li:not(:last-child)::after { content:'';background:var(--edge);height:2px;flex:1;margin-left:4px }
 .progress li[data-done=true]::after { background:#6ed1bc }
 .progress li span { display:grid;place-items:center;flex:none;width:23px;height:23px;font-size:.75rem;border-radius:50%;background:var(--cm-rule);color:var(--cm-dim) }
-.progress [aria-current=step] { color:var(--cm-accent) }
+.progress [aria-current=step] { color:var(--cm-deep) }
 .progress [aria-current=step] span { background:var(--cm-accent);color:white;box-shadow:0 0 0 4px var(--cm-glow) }
 .progress [data-done=true] { color:var(--success) }
 .progress [data-done=true] span { color:white;background:#0caf83 }
@@ -68,7 +68,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .row { flex-wrap:wrap }
 .row:last-child { border:none;padding-bottom:1px }
 .lineTitle { width:165px;flex-shrink:0;font-size:.875rem;gap:9px }
-.lineTitle svg { color:var(--cm-accent) }
+.lineTitle svg { color:var(--cm-deep) }
 .choices { flex:1;gap:8px;flex-wrap:wrap }
 .option,.answers button,.reason,.tray .apply {
   font-size:.84375rem;font-weight:620;letter-spacing:inherit;color:inherit;justify-content:center;gap:5px;
@@ -113,7 +113,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .tip { font-size:.75rem;gap:6px;grid-column:2 }
 .tip svg { color:#eb9700 }
 .count { border:1px solid var(--edge);border-radius:9px;gap:0;background:var(--control);box-shadow:0 2px 2px #0e3f7409 }
-.count button { display:grid;place-items:center;width:35px;min-height:33px;color:var(--cm-accent);padding:0;background:none;border:none;border-radius:8px }
+.count button { display:grid;place-items:center;width:35px;min-height:33px;color:var(--cm-deep);padding:0;background:none;border:none;border-radius:8px }
 .count input { width:42px;text-align:center;border:0;font:inherit;font-weight:670;border-inline:1px solid var(--cm-rule);background:none;height:33px;appearance:textfield }
 .count input::-webkit-inner-spin-button,.count input::-webkit-outer-spin-button { appearance:none;margin:0 }
 .extras { font-size:.8125rem;flex-wrap:wrap }
@@ -121,7 +121,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .selector[data-split=true] .capacity { padding:24px 0 }
 .selector[data-split=true] .capacity .option { min-height:46px;flex:1 }
 .selector[data-split=true] .capacity .option:last-child { flex:1.5;min-width:125px;font-size:.8125rem }
-.selector[data-split=true] .capacity .option:last-child[aria-pressed=false] { color:var(--cm-accent);border:1px dashed var(--cm-stroke);background:var(--cm-soft) }
+.selector[data-split=true] .capacity .option:last-child[aria-pressed=false] { color:var(--cm-deep);border:1px dashed var(--cm-stroke);background:var(--cm-soft) }
 .selector[data-split=true] .progress { padding-inline:6% }
 .location { padding:22px 0 7px }
 .buildings { grid-template-columns:repeat(5,minmax(0,1fr));gap:13px;margin-top:15px }
