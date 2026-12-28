@@ -31,6 +31,7 @@ async function verifyRole(browser, role) {
   const actions = [];
   let interruptReport = false;
   let dailyQueryCount = 0;
+  let catalogReads = 0;
   let holdEditor;
   let releaseEditor;
   let propertyReads = 0;
@@ -122,8 +123,10 @@ async function verifyRole(browser, role) {
         return await route.fulfill({ headers, json: { success: true, version: 1, enabled: false } });
       if (pathname === '/performanceTelemetry' && body.action === 'policy')
         return await route.fulfill({ headers, json: { success: true, enabled: false } });
-      if (pathname === '/officeBookingAuthority' && body.action === 'list_managed_catalog')
+      if (pathname === '/officeBookingAuthority' && body.action === 'list_managed_catalog') {
+        catalogReads++;
         return await route.fulfill({ headers, json: { items: [], nextCursor: null } });
+      }
       assert.equal(pathname, '/commercialWorkspace');
       assert.ok(reads.has(body.action), 'Unexpected commercial action ' + body.action);
       if (body.action === 'list_documents') registerReads++;
@@ -176,7 +179,8 @@ async function verifyRole(browser, role) {
       await page.waitForURL(origin + '/dashboard/');
       await heading('Command Center').waitFor();
       assert.equal(await heading('Payments').count(), 0);
-      await button('Load financial summary').waitFor();
+      await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
+      assert.equal(await button('Load financial summary').count(), 0);
       assert.equal(dailyQueryCount, 0);
       assert.equal(actions.length, prior, 'Restricted route requested commercial data');
     } else {
@@ -249,6 +253,20 @@ async function verifyRole(browser, role) {
       await openMenu('/finance/', 'Accounting Report');
       await button('Generate Report').click();
       await button('Income Statement CSV').waitFor();
+      // Financial amounts and incomplete snapshots belong to the actual report.
+      const emptyReport = page.getByText('No transactions for the selected period.', { exact: true });
+      await emptyReport.waitFor();
+      assert.equal(await page.getByRole('table', { name: 'Income Statement', exact: true }).count(), 0);
+      assert.doesNotMatch(await page.locator('body').innerText(), /76,500|Browser Test Data|58,240|Test Operations|ABC Hotel/i);
+      interruptReport = true;
+      await button('Generate Report').click();
+      await page.getByRole('alert').filter({ hasText: 'The cutoff changed.' }).waitFor();
+      assert.equal(await emptyReport.count(), 0);
+      assert.equal(await button('Income Statement CSV').count(), 0);
+      interruptReport = false;
+      await button('Generate Report').click();
+      await button('Income Statement CSV').waitFor();
+      await emptyReport.waitFor();
       await openMenu('/banking/', 'Bank Reconciliation');
       await page.getByLabel('Opening bank balance').waitFor();
       await openMenu('/expenses/', 'Expenses');
@@ -270,29 +288,37 @@ async function verifyRole(browser, role) {
       await page.getByRole('heading', { name: 'Invoice Register', exact: true }).waitFor();
       await page.getByText('No documents have been issued yet.').waitFor();
       assert.equal(await heading('New Invoice').count(), 0);
+      // Both original designs remain illustrative even in commercial builds.
+      const priorReads = actions.length;
+      const priorCatalogReads = catalogReads;
       await menuItem('Command Center').click();
       await heading('Command Center').waitFor();
-      const metric = name => page.locator('dt').filter({ hasText: name }).locator('..').locator('dd');
-      await metric('Confirmed appointments').waitFor();
-      assert.equal(await metric('Confirmed appointments').innerText(), '1');
-      assert.equal(await metric('Vans with confirmed work').innerText(), '2');
-      assert.equal(await metric('Temporary holds').innerText(), '1');
-      assert.equal(await metric('Cancelled').innerText(), '1');
-      await metric('Net sales').waitFor();
-      assert.equal(await metric('Net sales').innerText(), 'Afl 0.00');
-      assert.doesNotMatch(await page.locator('body').innerText(), /76,500|Browser Test Data|58,240|Test Operations|ABC Hotel/i);
-      assert.ok(dailyQueryCount > 0);
-      interruptReport = true;
-      await button('Refresh live data').click();
-      await page.getByText(/Could not load complete data/).waitFor();
-      assert.equal(await metric('Net sales').count(), 0);
-      await metric('Confirmed appointments').waitFor();
-      interruptReport = false;
+      await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
+      await page.getByText('BROWSER TEST DATA', { exact: true }).waitFor();
+      assert.deepEqual(await page.locator('.kpi-grid .kpi-label').allTextContents(),
+        ['Monthly Revenue Goal', 'Expense Budget', 'Cash Collected', 'Jobs Completed']);
+      assert.deepEqual(await page.locator('.kpi-grid .kpi-value').allTextContents(),
+        ['Afl. 76,500', 'Afl. 42,000', 'Afl. 58,240', '128']);
+      assert.equal(await page.locator('.van-card').count(), 4);
+      assert.equal(await page.locator('.timeline-row').count(), 5);
+      assert.equal(await page.locator('.alert-list .alert-card').count(), 4);
+      await page.getByRole('button', { name: /Refresh Live Data/ }).click();
       await menuItem('KPIs').click();
-      await heading('KPIs').waitFor();
-      await metric('Net payments').waitFor();
-      await metric('Active products').waitFor();
-      assert.equal(await metric('Operating income').innerText(), 'Afl 0.00');
+      await heading('KPI Command Center').waitFor();
+      await page.getByRole('heading', { name: 'Forward View' }).waitFor();
+      await page.getByRole('heading', { name: 'Attention Queue' }).waitFor();
+      const cards = page.locator('.mi-kpi-category');
+      assert.equal(await cards.count(), 12);
+      for (const [category, count] of [['Company', 1], ['Finance', 4], ['Operations', 2],
+        ['Sales & CRM', 2], ['Inventory', 1], ['Communications', 2]]) {
+        await button(category).click();
+        assert.deepEqual(await cards.allTextContents(), Array(count).fill(category));
+      }
+      await button('All KPIs').click();
+      assert.equal(await cards.count(), 12);
+      assert.equal(dailyQueryCount, 0, 'Demo pages must not read the live schedule');
+      assert.equal(catalogReads, priorCatalogReads, 'Demo pages must not request the catalog');
+      assert.equal(actions.length, priorReads, 'Demo pages must not request commercial data');
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.setViewportSize({ width: 1440, height: 900 });
