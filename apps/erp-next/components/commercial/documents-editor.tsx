@@ -17,6 +17,10 @@ import { DraftPreview, Icon, Totals, numberText, type DisplayLine } from './docu
 import { DocumentProperty } from './document-property';
 import { DocumentSearch } from './document-search';
 import { DocumentActions, type NextAction } from './document-actions';
+import { GuidedSelector, QuickItems } from './guided-selector';
+import { isGuidedEquipment } from './guided-catalog';
+import { answers, supports, type Start } from './guided-items';
+import g from './guided-selector.module.css';
 import s from './document-editor.module.css';
 
 export type SubmitCommand = (action: string, data: Record<string, unknown>, next?: NextAction) => Promise<void>;
@@ -43,7 +47,7 @@ function initialValues(initial: CommercialDocument | null): FormData {
       ? paymentTerms.find(t => t === initial.terms) || 'custom' : 'Due on delivery',
     notes: initial?.terms || '',
     rows: initial?.lines.map(line => ({
-      key: line.id, catalogItemId: line.catalogItemId, quantity: String(line.quantity),
+      key: line.id, catalogItemId: line.catalogItemId, quantity: String(line.quantity), guided: line.guided,
       discount: line.discountBps ? String(line.discountBps / 100) :
         line.discountCents ? (line.discountCents / 100).toFixed(2) : '',
       discountMode: line.discountBps ? 'percent' as const : 'amount' as const,
@@ -63,6 +67,8 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   const [form, setForm] = useState(() => initialValues(initial));
   const { rows, date, customerId, propertyId, term, notes, manualDueDate } = form;
   const [draft, setDraft] = useState<FormData | 'unreadable' | null>(null);
+  const [selector, setSelector] = useState<Start>();
+  const quick = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState('');
   const [confirmPrice, setConfirmPrice] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -85,7 +91,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   const discountLocked = !canDiscount && (!!initial?.lines.some(line => line.discountCents) || rows.some(row => row.discount !== ''));
   const overlongDescription = rows.some(r => r.description.length > 1000);
   const busy = locked || checking;
-  const blocked = busy || !authorized || !!dirs.error || !!draft || discountLocked || overlongDescription ||
+  const blocked = busy || !!selector || !authorized || !!dirs.error || !!draft || discountLocked || overlongDescription ||
     (appointmentId ? !source : loading.properties);
   const selectedRows = rows.map(row => itemIndex.get(row.catalogItemId));
   const estimates = rows.map((row, i) => priceLine(selectedRows[i], row));
@@ -127,6 +133,16 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   }
   function updateRow(index: number, fields: Partial<Row>) {
     change({ rows: rows.map((r, i) => i === index ? { ...r, ...fields } : r) });
+  }
+  function configure(row: Row, copy = false) {
+    setSelector({ row, copy, family: row.guided && !row.guided.coating ? 'install' : 'sale' });
+    requestAnimationFrame(() => quick.current?.scrollIntoView({ block: 'start' }));
+  }
+  function removeRow(row: Row) {
+    const group = row.guided?.group;
+    if (group && !window.confirm('Remove the equipment or installation and all of its linked items?')) return;
+    const rest = rows.filter(r => group ? r.guided?.group !== group : r.key !== row.key);
+    change({ rows: rest.length ? rest : [blankRow()] });
   }
   function discard() {
     try { discardDraft(window.sessionStorage, uid, type); setDraft(null); }
@@ -170,7 +186,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       if (!customer) throw Error('Choose a customer from the search results.');
       if (propertyId && !property) throw Error('Choose an active property for this customer.');
       const data = {
-        customerId, propertyId, date, dueDate, terms,
+        customerId, propertyId, date, dueDate, terms, guidedVersion: 1,
         lines: rows.map((row, index) => {
           const { catalogItemId, quantity, btu, description } = row;
           const selected = selectedRows[index];
@@ -182,7 +198,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
           const original = initial?.lines.find(line => line.id === row.key);
           const retainBtu = original?.catalogItemId === catalogItemId && original.btu === Number(btu) &&
             !hasCatalogCapacity(selected);
-          return { catalogItemId, quantity: Number(quantity), ...(cents ? { discountCents: cents } : {}),
+          return { catalogItemId, quantity: Number(quantity), ...(row.guided ? { guided: row.guided } : {}), ...(cents ? { discountCents: cents } : {}),
             ...(btu && (needsCapacity(selected) || retainBtu) ? { btu: Number(btu) } : {}), description };
         }),
       };
@@ -191,6 +207,10 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
       for (let attempt = 0; attempt < 2; attempt++) {
         const reviewed = quote ?? (await commercialRequest<{ quote: QuotedSale }>('quote_document', data, undefined, uid)).quote;
         const amounts = quotedDiscounts(rows, data.lines, reviewed);
+        // A stale writer must not silently discard internal decisions on issue.
+        if (data.lines.some(({ guided }, i) => guided && Object.entries(guided).some(([k, value]) =>
+          reviewed.lines[i].guided?.[k as keyof typeof guided] !== value)))
+          throw Error('Add-on decisions could not be confirmed. Refresh before saving.');
         if (amounts.every((amount, i) => amount === (data.lines[i].discountCents ?? 0))) {
           if (!quote) {
             const changed = total !== reviewed.totalCents || reviewed.lines.some((line, i) => {
@@ -240,7 +260,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
     <header className={s.heading}>
       <h1>{title}</h1><span className={s.badge}>{initial ? 'Revision' : 'Unsaved'}</span>
       <div className={s.actions}>
-        <button className={s.secondary} type="button" disabled={busy || !!draft || !authorized}
+        <button className={s.secondary} type="button" disabled={busy || !!draft || !authorized || !!selector}
           onClick={() => setPreview(true)}><Icon name="eye" />Preview</button>
         <button className={s.close} type="button" aria-label="Close" disabled={busy} onClick={onCancel}><Icon name="close" /></button>
       </div>
@@ -314,16 +334,23 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
         <div className={s.panel}>
           <div className={s.heading}>
             <h2>Products &amp; services</h2>
-            {!appointmentId && <button type="button" className={s.primary} aria-label="Add Line" disabled={rows.length >= 60}
+            {!appointmentId && <button type="button" className={s.primary} aria-label="Add Line" disabled={rows.length >= 60 || !!selector}
               onClick={addLine}><Icon name="plus" />Add line</button>}
           </div>
+          {!appointmentId && <div className={g.quick} ref={quick}>
+            <QuickItems open={selector?.family} disabled={busy || loading.catalog || !authorized || !!selector?.row}
+              onOpen={family => setSelector(selector?.family === family ? undefined : { family })} />
+            {selector && <GuidedSelector key={selector.family + (selector.row?.key || '') + Boolean(selector.copy)}
+              start={selector} catalog={catalog} rows={rows} onClose={() => setSelector(undefined)}
+              onApply={updated => { change({ rows: updated }); setSelector(undefined); }} />}
+          </div>}
           {appointmentId ? <div className={s.fixedLines}>
             {source?.lines.map(line => <div className={s.previewLine} key={line.id}>
               <strong>{line.label || line.description || line.catalogItemId}</strong>
               <span>{saleQuantity(line)} × {saleRate(line)}</span><strong>{money(line.totalCents)}</strong>
             </div>)}
             {loading.source && <p role="status">Loading confirmed work…</p>}
-          </div> : <div className={s.grid} data-discount={canDiscount}>
+          </div> : <div className={s.grid} data-discount={canDiscount} inert={!!selector}>
             <div className={s.headers} aria-hidden="true">
               <span>#</span><span>Product / Service</span><span>Description</span>
               <span>Qty</span><span>Rate (Afl)</span>{canDiscount && <span>Discount</span>}<span>Amount (Afl)</span><span />
@@ -339,17 +366,29 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
               return <div className={s.row} key={row.key}>
                 <div className={s.index}>{i + 1}</div>
                 <div className={s.item}>
+                  {row.guided ? <strong className={g.name}>{selected?.name || 'Review catalog item'}</strong> :
                   <DocumentSearch label={'Item ' + (i + 1)} placeholder="Search by name or SKU" items={catalog} selected={selected}
                     keyOf={keyOf} titleOf={itemTitle} detailOf={itemDetails} priceOf={itemRate}
                     inline autoFocus={focusRow === row.key} loading={loading.catalog}
                     disabled={busy || (!!row.catalogItemId && !selected && loading.catalog)}
                     onSelect={item => updateRow(i, {
                       catalogItemId: item?.id || '', discount: '', discountMode: 'amount', btu: '', description: item?.description || '',
-                    })} />
+                    })} />}
+                  {row.guided?.role === 'main' && <>
+                    <small>{row.guided.coating && 'Coating · ' + answers[row.guided.coating] + ' / '}
+                      {row.guided.support && supports[row.guided.support]}
+                      {row.guided.upgrade && row.guided.upgrade !== 'not_applicable' && ' / Heavy Duty · ' + answers[row.guided.upgrade]}</small>
+                    <div><button type="button" className={g.link} onClick={() => configure(row)}>Edit group</button>
+                      <button type="button" className={g.link} onClick={() => configure(row, true)}>Duplicate &amp; change</button></div>
+                  </>}
+                  {row.guided && row.guided.role !== 'main' && <small>Linked to line {rows.findIndex(r =>
+                    r.guided?.group === row.guided?.group && r.guided?.role === 'main') + 1}</small>}
+                  {!row.guided && selected && isGuidedEquipment(selected) &&
+                    <button className={g.link} type="button" onClick={() => configure(row)}>Review coating, supports &amp; installation</button>}
                   {row.catalogItemId && !selected && !loading.catalog && <small role="alert">Select an active item.</small>}
                   {selected && needsCapacity(selected) && <label className={s.btu}>
                     Capacity (BTU)<input type="number" min="1" max="10000000" step="1" value={row.btu}
-                      required onChange={e => updateRow(i, { btu: e.target.value })} />
+                      readOnly={!!row.guided} required onChange={e => updateRow(i, { btu: e.target.value })} />
                   </label>}
                   {metered && <small>Price per meter. One line per roll.</small>}
                 </div>
@@ -358,7 +397,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
                   {row.description.length > 1000 && <small role="alert">Shorten this description to 1,000 characters or fewer.</small>}
                 </div>
                 <div className={s.qty} data-label="Qty">
-                  <input type="number" required aria-label={qtyLabel} inputMode={whole ? 'numeric' : 'decimal'}
+                  <input type="number" required readOnly={!!row.guided} aria-label={qtyLabel} inputMode={whole ? 'numeric' : 'decimal'}
                     min={whole ? '1' : '0.001'} step={whole ? '1' : '0.001'} value={row.quantity}
                     onChange={e => updateRow(i, { quantity: e.target.value })} />
                   {selected?.inventoryUnit && <small>{saleUnit(selected.inventoryUnit)}</small>}
@@ -379,12 +418,16 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
                 </div>}
                 <div className={s.amount} data-label="Amount (Afl)">{numberText(line.totalCents)}</div>
                 <div className={s.remove}>
-                  <button type="button" aria-label="Remove Line" title="Remove line" disabled={rows.length === 1}
-                    onClick={() => change({ rows: rows.filter(r => r.key !== row.key) })}><Icon name="trash" /></button>
+                  {(!row.guided || row.guided.role === 'main') && <button type="button"
+                    aria-label={row.guided ? 'Remove group' : 'Remove Line'} title={row.guided ? 'Remove group' : 'Remove line'}
+                    disabled={!row.guided && rows.length === 1} onClick={() => removeRow(row)}><Icon name="trash" /></button>}
                 </div>
               </div>;
             })}
           </div>}
+          {!appointmentId && rows.some((r, i) => r.guided?.coating === 'pending' || r.guided?.upgrade === 'pending' ||
+            (!r.guided && selectedRows[i] && isGuidedEquipment(selectedRows[i]))) &&
+            <p className={g.reminder} role="status">Review pending add-ons before sending. Only selected catalog lines are billed.</p>}
           <div className={s.bottom}>
             <div className={s.tools}>
               {!invoice && <details><summary>Terms &amp; notes</summary>

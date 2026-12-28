@@ -24,6 +24,12 @@ const customers = [
 ];
 const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueba' }];
 const catalog = [
+  { id: 'optima', name: 'Adina Optima 12K BTU', active: true, itemType: 'Producto', inventoryUse: 'equipment', basePrice: 699 },
+  { id: 'coat', name: 'Workshop anti-corrosive coating 12K', active: true, itemType: 'Servicio', basePrice: 190 },
+  { id: 'standardMount', name: 'Standard brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 35 },
+  { id: 'heavyMount', name: 'Heavy Duty brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 175 },
+  { id: 'rubber', name: 'Anti-vibration rubber supports', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 90 },
+  { id: 'rooftop', name: '12K Standard Installation Rooftop', active: true, itemType: 'Servicio', basePrice: 325 },
   { id: 'maintenance', name: '12K BTU Split Unit Standard Service', active: true, itemType: 'Servicio',
     serviceDefinition: { version: 1, bookingCode: '12k_standard_service_first_floor', duration: { minutes: 60 } },
     description: 'Standard cleaning and inspection', basePrice: 125 },
@@ -44,6 +50,8 @@ const db = new TransactionalFirestore({
     Object.entries(directory).flatMap(([kind, rows]) => rows.map((row) => [kind + '/' + row.id, row])),
   ),
   ...Object.fromEntries(Object.entries({
+    optima:'residential-split', coat:'labor-split', standardMount:'parts-sales', heavyMount:'parts-sales',
+    rubber:'parts-sales', rooftop:'labor-installation',
     split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
     matrix:'labor-split', tiered:'labor-split', standard24:'labor-split',
   }).map(([catalogItemId,accountId]) => ['commercialWorkspaces/DEMAC/itemAccounts/' + catalogItemId, {catalogItemId,accountId,version:1}])),
@@ -1425,6 +1433,67 @@ async function run() {
     await button('Estimates').click();
     await lookupNumber('Estimate', 'EST-431207');
     assert.equal(documentCount(), beforeShort + 3);
+    // Decisions stay internal and are bound to the priced items from the existing editor.
+    await page.goto(origin + '/estimates/');
+    await button('New Estimate').click();
+    await chooseClient();
+    await button('Sell AC').click();
+    await button('12K').click();
+    await button('Accepted').click();
+    await button('No installation').click();
+    await button('Standard brackets').click();
+    await combo('Heavy Duty upgrade decline reason').selectOption('budget');
+    assert.ok(await button('Save').isDisabled());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await button('Add selection').click();
+    assert.equal((await page.getByLabel('Customer-facing description').count()), 3);
+    await button('Edit group').click();
+    assert.equal(await combo('Heavy Duty upgrade decline reason').inputValue(), 'budget');
+    await button('Standard · back-to-back').click();
+    await button('Flat roof').click();
+    await button('Anti-vibration rubber supports').click();
+    await button('Apply changes').click();
+    assert.equal(await page.getByLabel('Customer-facing description').count(), 4);
+    await button('Save').click();
+    await button('Record Approval').waitFor();
+    const guided = await readCurrentDocument();
+    assert.equal(guided.totalCents, 130400);
+    assert.equal(guided.lines[0].guided.upgrade, 'not_applicable');
+    assert.equal(guided.lines[0].guided.coating, 'accepted');
+    const guidedPdf = await downloadPdf('Estimate', 'Afl 1,304.00', guided.number);
+    assert.doesNotMatch(guidedPdf.toString('latin1'), /not_applicable|Internal . Add-on|accepted|Over budget/i);
+    await page.setViewportSize({ width: 1420, height: 940 });
+    await page.goto(origin + '/invoices/');
+    await button('New Invoice').click();
+    await chooseClient();
+    await chooseItem(1, 'optima');
+    await button('Review coating, supports & installation').click();
+    await combo('Anti-corrosive coating decline reason').selectOption('already_covered');
+    await button('No installation').click();
+    await button('Standard brackets').click();
+    await combo('Heavy Duty upgrade decline reason').selectOption('unwanted');
+    await button('Apply changes').click();
+    await button('Save').click();
+    await button('Edit Invoice').waitFor();
+    const direct = await readCurrentDocument();
+    assert.equal(direct.totalCents, 73400);
+    assert.equal(direct.lines[0].guided.coating, 'already_covered');
+    assert.equal(direct.lines[0].guided.upgrade, 'unwanted');
+    await button('Edit Invoice').click();
+    await button('Edit group').click();
+    await page.getByRole('button', { name: /Heavy Duty brackets/ }).click();
+    await button('Apply changes').click();
+    await button('Save').click();
+    await button('Edit Invoice').waitFor();
+    const guidedRevision = await readCurrentDocument();
+    assert.equal(guidedRevision.id, direct.id);
+    assert.equal(guidedRevision.totalCents, 87400);
+    assert.equal(guidedRevision.lines[0].guided.upgrade, 'accepted');
+    assert.equal(guidedRevision.lines[0].guided.coating, 'already_covered');
+    await page.goto(origin + '/invoices/');
+    await page.getByText('Internal · Add-on history', {exact:true}).click();
+    await page.getByText(/Heavy Duty upgrade · Accepted 1 · Declined 0/).waitFor();
+    console.log('PASS: Guided estimate, direct invoice, mobile, reconfiguration, upgrade and objection history, no decision data in the customer PDF.');
     assert.deepEqual(errors, []);
     console.log(
       'PASS: Official invoice letterhead, grouped actions, paid and partial balances, payment author and correction attribution.',

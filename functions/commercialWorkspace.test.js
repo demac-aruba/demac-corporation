@@ -444,6 +444,128 @@ async function revisionInput(cmd, document, lines, actor = 'office') {
   return { ...data, quoteToken: quote.quoteToken };
 }
 
+const group = '46da1c3a-094a-459e-8bb5-b1aace0113ea';
+function guidedLine(role, fields = {}, quantity = 2) {
+  return { catalogItemId: role === 'main' ? 'unit' : 'service', quantity, guided: { group, role, ...fields } };
+}
+function guidedFixture() {
+  const state = fixture();
+  state.db.write('services/unit', { name: 'Test split', active: true, itemType: 'Producto', basePrice: 600 });
+  state.db.write(base + '/itemAccounts/unit', { catalogItemId: 'unit', accountId: 'residential-split', version: 1 });
+  const input = { ...sale, guidedVersion: 1, lines: [
+    guidedLine('main', { coating: 'accepted', upgrade: 'budget', support: 'standard',
+      capacity: 12000, location: 'first', installation: 'extended' }),
+    guidedLine('coating'), guidedLine('support'), guidedLine('installation'),
+    guidedLine('conduit', {}, 3.5), guidedLine('removal', {}, 1), ...sale.lines,
+  ] };
+  const quoted = async (data) => ({ ...data, quoteToken: (await state.cmd('quote_document', data)).quote.quoteToken });
+  return { ...state, input, quoted };
+}
+
+test('guided answers survive estimate revisions and conversion without pricing, stock or customer text effects', async () => {
+  const { cmd, db, input, quoted } = guidedFixture();
+  const plain = input.lines.map(({ guided, ...line }) => line);
+  const { quote } = await cmd('quote_document', { ...sale, lines: plain });
+  const create = await quoted(input);
+  const { document } = await cmd('create_estimate', create, 'guided-create-01');
+  assert.equal(document.totalCents, quote.totalCents);
+  assert.deepEqual(document.lines.map(({ guided, ...line }) => line), quote.lines);
+  assert.deepEqual(document.lines.map(line => line.guided), input.lines.map(line => line.guided));
+  assert.equal(document.createdBy, 'office');
+  assert.equal(document.createdAt, at.toISOString());
+  const path = base + '/documents/' + document.id;
+  const update = await quoted({ ...input, estimateId: document.id, expectedVersion: 1, lines: [
+    guidedLine('main', { support: 'heavy', upgrade: 'accepted', coating: 'unwanted', location: 'flat_roof' }),
+    guidedLine('support'),
+  ] });
+  const altered = structuredClone(update);
+  altered.lines[0].guided.coating = 'pending';
+  await rejectCode(cmd('update_estimate', altered, 'guided-estimate-token'), 'quote_changed');
+  await rejectCode(cmd('update_estimate', { ...update, guidedVersion: '1' }, 'guided-estimate-version'), 'guided_version_required');
+  assert.equal(db.read(path + '/revisions/1'), undefined);
+  const { document: edited } = await cmd('update_estimate', update, 'guided-revise-01', 'finance');
+  assert.deepEqual(db.read(path + '/revisions/1'), document);
+  assert.equal(edited.updatedBy, 'finance');
+  assert.equal(edited.updatedAt, at.toISOString());
+  assert.equal(edited.lines[0].guided.upgrade, 'accepted');
+  assert.deepEqual((await cmd('get_document', { id: document.id })).document, edited);
+  await cmd('approve_estimate', { estimateId: document.id, expectedVersion: 2, approvalReference: 'Test' }, 'guided-approve-01');
+  db.write('services/unit', { ...db.read('services/unit'), basePrice: 900 });
+  const convert = () => cmd('convert_estimate', {
+    estimateId: document.id, expectedVersion: 3, date: sale.date,
+  }, 'guided-convert-01');
+  const [{ document: invoice }, replay] = await Promise.all([convert(), convert()]);
+  assert.deepEqual(invoice, replay.document);
+  assert.deepEqual(invoice.lines, edited.lines);
+  assert.equal(invoice.sourceEstimateId, document.id);
+  assert.equal(invoice.totalCents, edited.totalCents);
+  assert.deepEqual((await cmd('list_documents', { type: 'invoice' })).documents[0].lines, edited.lines);
+  assert.deepEqual((await cmd('list_documents', { type: 'estimate' })).documents[0].lines, edited.lines);
+  assert.ok(![...db.store.keys()].some(k => k.startsWith('payments/') || k.startsWith('inventoryMovements/')));
+});
+
+test('guided invoice binds decisions to the quote, exact retry, actor, revision and current permissions', async () => {
+  const { cmd, db, input, quoted } = guidedFixture();
+  const original = await quoted(input);
+  const changed = { ...input, lines: [guidedLine('main', { ...input.lines[0].guided, upgrade: 'pending' }),
+    ...input.lines.slice(1)] };
+  await rejectCode(cmd('create_invoice', { ...changed, quoteToken: original.quoteToken }, 'guided-stale-001'), 'quote_changed');
+  await rejectCode(cmd('create_invoice', { ...original, guidedVersion: 2 }, 'guided-version-01'), 'guided_version_required');
+  const { document } = await cmd('create_invoice', original, 'guided-invoice-01');
+  assert.deepEqual((await cmd('create_invoice', original, 'guided-invoice-01')).document, document);
+  await rejectCode(cmd('create_invoice', changed, 'guided-invoice-01'), 'already-exists');
+  const id = document.id;
+  const legacy = await revisionInput(cmd, document, input.lines.map(({ guided, ...line }) => line));
+  await rejectCode(cmd('update_invoice', legacy, 'guided-legacy-edit'), 'guided_version_required');
+  const updated = await quoted({ ...changed, invoiceId: id, expectedVersion: 1 });
+  await rejectCode(cmd('update_invoice', { ...updated, quoteToken: original.quoteToken }, 'guided-edit-token'), 'quote_changed');
+  await rejectCode(cmd('update_invoice', updated, 'guided-no-access', 'auditor'), 'permission-denied');
+  const { document: edited } = await cmd('update_invoice', updated, 'guided-invoice-02');
+  assert.equal(edited.totalCents, document.totalCents);
+  assert.equal(edited.lines[0].guided.upgrade, 'pending');
+  assert.deepEqual(db.read(base + '/documents/' + id + '/revisions/1'), document);
+  assert.deepEqual((await cmd('get_document', { id })).document.lines, edited.lines);
+  await rejectCode(cmd('update_invoice', updated, 'guided-invoice-03'), 'version_conflict');
+  await rejectCode(cmd('get_document', { id }, undefined, 'driver'), 'permission-denied');
+  db.write('users/office', { role: 'office', active: false });
+  await rejectCode(cmd('create_invoice', original, 'guided-invoice-01'), 'permission-denied');
+});
+
+test('guided groups are independent, bounded and cannot record contradictions or untrusted fields', async () => {
+  const { cmd, input, db } = guidedFixture();
+  const quote = (lines, guidedVersion = 1) => cmd('quote_document', { ...sale, lines, guidedVersion });
+  const main = (answers = {}) => guidedLine('main', answers);
+  const other = '7283f55a-9ea1-4d5a-91f6-30cc7494ba90';
+  const support = guidedLine('support');
+  const coating = guidedLine('coating');
+  for (const kind of ['pvc', 'rubber']) {
+    await quote([support, main({ support: kind, upgrade: 'not_applicable' }),
+      main({ group: other, coating: 'already_covered', support: 'none' })]);
+  }
+  await quote([main({ support: 'none', coating: 'pending' })]);
+  await quote([{ ...main({ installation: 'standard' }), catalogItemId: 'service' }]);
+  await quote([main({ support: 'standard', upgrade: 'unwanted' }), support]);
+  for (const lines of [
+    [{ ...main(), guided: null }], [{ ...main(), guided: [] }], [main({ group: 'free text' })],
+    [main({ role: 'unknown' })], [main({ price: 0 })], [main({ actorId: 'other' })],
+    [main({ capacity: '12000' })], [main({ capacity: 15000 })], [main({ location: 'stairs' })],
+    [main({ installation: 'unknown' })], [main({ installation: 'none' }), guidedLine('installation')],
+    [main({ coating: 'other' })], [main({ support: 'custom' })], [main({ upgrade: 'not offered' })],
+    [main({ coating: 'accepted' })], [main({ coating: 'budget' }), coating], [coating],
+    [main(), main()], [main(), guidedLine('removal'), guidedLine('removal')],
+    [main(), guidedLine('conduit', { support: 'none' })], [main(), guidedLine('installation', { group: other })],
+    [main({ support: 'standard' }), support], [main({ support: 'standard', upgrade: 'accepted' }), support],
+    [main({ support: 'heavy', upgrade: 'pending' }), support], [main({ support: 'heavy', upgrade: 'accepted' })],
+    [main({ support: 'pvc', upgrade: 'budget' }), support], [main({ support: 'none' }), support],
+    [main({ upgrade: 'accepted' })], [main({ coating: 'accepted' }), guidedLine('coating', {}, 1)],
+    [main({ support: 'rubber' }), guidedLine('support', {}, 3)], [main(), guidedLine('installation', {}, 1)],
+    [{ ...main(), catalogItemId: 'service', quantity: 1.5 }],
+  ]) await rejectCode(quote(lines), 'invalid_guided_items');
+  await rejectCode(quote(input.lines, 2), 'guided_version_required');
+  await rejectCode(cmd('quote_document', { ...sale, lines: input.lines }), 'guided_version_required');
+  assert.ok(![...db.store.keys()].some(k => k.includes('/commands/') || k.includes('/documents/')));
+});
+
 test('invoice revision keeps one number and prior evidence across duplicate clicks, changed input and stale writers', async () => {
   const { db, cmd } = fixture();
   const doc = await directInvoice(cmd);

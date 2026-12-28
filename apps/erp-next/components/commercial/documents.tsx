@@ -22,6 +22,7 @@ import {
   type CommercialDocument,
   type SourceReceipt,
 } from './documents-types';
+import { OfferHistory } from './guided-selector';
 import styles from './documents.module.css';
 
 export function CommercialDocuments({ type }: { type: DocumentType }) {
@@ -458,6 +459,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
           {!changeCollection && findByNumber}
         </div>
+        {!changeCollection && access?.canSell && <OfferHistory records={records} />}
         {records.length > 0 && (
           <div className={styles.scroll}>
             <table>

@@ -1,8 +1,10 @@
+import type { Guidance } from './guided-items';
 import type { DocumentType } from './documents-types';
 
 export const paymentTerms = ['Due on delivery', 'Due on receipt', 'Net 15', 'Net 30', 'Net 60', 'custom'] as const;
 export type Term = typeof paymentTerms[number];
 export type Row = {
+  guided?: Guidance;
   key: string; catalogItemId: string; quantity: string; discount: string; btu: string; description: string;
   discountMode?: 'amount' | 'percent'; // Older drafts and issued revisions hold an amount.
 };

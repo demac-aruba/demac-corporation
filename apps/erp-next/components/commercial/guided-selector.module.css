@@ -1,0 +1,42 @@
+.options,.bar,.offer,.finish,.match,.count,.size { display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;min-width:0; }
+.options,.box,.history {font-size:.86rem}
+.options button,.box select,.count input,.finish .apply {
+  padding:.52rem .76rem; border:1px solid var(--border-strong); background:var(--surface); color:var(--text);
+  border-radius:.5rem; font:inherit; font-weight:550; min-width:0; max-width:100%; min-height:2.25rem;
+}
+.options button:hover:enabled,.box select:hover {border-color:var(--brand)}
+.options button[aria-pressed=true],.box select[data-chosen=true] {background:var(--brand-soft);border-color:var(--brand);color:var(--brand)}
+.box {border:1px solid var(--border-strong);border-radius:.7rem;background:var(--surface-2);padding:1rem;display:grid;gap:.8rem;margin-top:.7rem}
+.bar,.offer,.finish {justify-content:space-between;gap:.7rem}
+.bar strong {font-size:1rem}
+.line {display:grid;grid-template-columns:9rem minmax(0,1fr);align-items:center;gap:.65rem}
+.box small,.history small {display:block;font-size:.8rem;line-height:1.45;color:var(--muted);margin-top:.24rem}
+.offer {background:var(--surface);padding:.7rem;border-radius:.5rem;border-left:3px solid var(--brand)}
+.upgrade {font-size:.74rem;margin-left:.5rem;color:var(--brand);font-weight:700}
+.count {gap:0;flex-wrap:nowrap}
+.count button {padding:.35rem .56rem;color:var(--brand)}
+.count input {width:3.1rem;text-align:center;appearance:textfield;padding:.35rem .25rem}
+.count input::-webkit-inner-spin-button,.count input::-webkit-outer-spin-button {appearance:none;margin:0}
+.size {flex-direction:column;gap:.2rem}
+.match select {flex:1 1 16rem;text-overflow:ellipsis}
+.match small {flex-basis:100%}
+.link,.warning {font-size:.82rem;color:var(--brand);font-weight:600}
+.link {border:none;background:transparent;align-self:flex-start;padding:.25rem .35rem;text-align:left}
+.link:hover {text-decoration:underline}
+.warning {color:var(--danger)}
+.finish {padding-top:.85rem;border-top:1px solid var(--border)}
+.finish strong {margin-left:auto}
+.finish .apply {border-color:#0966eb;background:#0966eb;color:white;padding-inline:1rem}
+.history {margin:.8rem 0;padding:.75rem;border:1px solid var(--border);border-radius:.65rem;background:var(--surface-2);overflow-wrap:anywhere}
+.history summary {cursor:pointer;font-weight:650;color:var(--brand)}
+.history p {margin:.65rem 0 .2rem;line-height:1.5}
+@container document (max-width: 44rem) {
+  .box {padding:.7rem;gap:.7rem}
+  .line {grid-template-columns:minmax(0,1fr);gap:.32rem}
+  .options button,.box select {font-size:.81rem;padding:.42rem .55rem}
+  .finish .apply {flex:1 1 100%}
+}
+@media print {.history {display:none!important}}
+.quick {margin-bottom:.9rem;scroll-margin-top:7rem}
+.name {font-size:.88rem;overflow-wrap:anywhere}
+p.reminder {margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;background:var(--brand-soft);color:var(--brand);font-size:.85rem}

@@ -9,6 +9,7 @@ const { arubaDate } = require('./commercialSalesTax');
 const { adjustmentBalance, planInvoiceAdjustment, verifyPostedAdjustments } = require('./commercialAdjustments');
 const { isPieceUnit } = require('./inventoryUnits');
 const { invoiceDueDate, billingName } = require('./commercialTerms');
+const { guidedItems } = require('./commercialGuidedItems');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 const MAX_LINE_CENTS = 100_000_000;
@@ -120,7 +121,7 @@ function saleAccounts(read, accounts) {
   };
 }
 
-async function catalogLines(read, data, accounts, now) {
+async function catalogLines(read, data, accounts, now, originalLines) {
   const inputs = data.lines;
   if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 60 || inputs.some(row => !row || typeof row !== 'object')) {
     fail('invalid_lines', 'Selecciona de 1 a 60 conceptos.');
@@ -129,6 +130,7 @@ async function catalogLines(read, data, accounts, now) {
     id: 'line-' + (index + 1), serviceId: identity(row.catalogItemId), quantity: row.quantity,
     btu: row.btu, description: row.description,
   })));
+  const guidance = guidedItems(data, normal, originalLines);
   const [pricingSettings, ...items] = await Promise.all([
     read('businessSettings/company-service-pricing-rules'), ...normal.map(line => read('services/' + line.serviceId)),
   ]);
@@ -158,6 +160,7 @@ async function catalogLines(read, data, accounts, now) {
       description: line.description ?? (typeof item.description === 'string' ? item.description.trim().slice(0, 1000) : ''), quantity: line.quantityMillis / 1000,
       ...classification, unitCents, ...(discountCents ? { discountCents } : {}),
       totalCents: listCents - discountCents, pricingVersion: price.pricingVersion,
+      ...(guidance[index] ? { guided: guidance[index] } : {}),
     };
   }));
 }
@@ -175,7 +178,7 @@ async function quoteFor({ data, read, now, today, canDiscount = false, originalL
     fail('permission-denied', 'Solo Finanzas o Dirección pueden crear o editar documentos con descuentos.', 403);
   }
   const [party, accounts] = await Promise.all([partySnapshot(read, data.customerId, data.propertyId), readAccounts(read)]);
-  const lines = await catalogLines(read, data, accounts, now);
+  const lines = await catalogLines(read, data, accounts, now, originalLines);
   const quote = { ...party, ...documentDates(data, today), terms: text(data.terms), currency: 'AWG', lines, totalCents: sumLines(lines) };
   if (lines.some(discounted)) await validateDiscounts({ lines, date: quote.date, read });
   return { ...quote, quoteToken: createHash('sha256').update(JSON.stringify(quote)).digest('hex') };
