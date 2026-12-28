@@ -254,21 +254,19 @@ async function verifyRole(browser, role) {
       await button('Generate Report').click();
       await button('Income Statement CSV').waitFor();
       // Financial amounts and incomplete snapshots belong to the actual report.
-      const statement = page.getByRole('table', { name: 'Income Statement', exact: true });
-      for (const label of ['Net Sales', 'Operating Income']) {
-        const row = statement.getByRole('row').filter({ has: page.getByText(label, { exact: true }) });
-        assert.equal(await row.getByRole('cell').innerText(), 'Afl 0.00');
-      }
-      assert.equal(await page.locator('dt').filter({ hasText: 'Net Payments' }).locator('..').locator('dd').innerText(), 'Afl 0.00');
+      const emptyReport = page.getByText('No transactions for the selected period.', { exact: true });
+      await emptyReport.waitFor();
+      assert.equal(await page.getByRole('table', { name: 'Income Statement', exact: true }).count(), 0);
       assert.doesNotMatch(await page.locator('body').innerText(), /76,500|Browser Test Data|58,240|Test Operations|ABC Hotel/i);
       interruptReport = true;
       await button('Generate Report').click();
       await page.getByRole('alert').filter({ hasText: 'The cutoff changed.' }).waitFor();
-      assert.equal(await statement.count(), 0);
+      assert.equal(await emptyReport.count(), 0);
       assert.equal(await button('Income Statement CSV').count(), 0);
       interruptReport = false;
       await button('Generate Report').click();
       await button('Income Statement CSV').waitFor();
+      await emptyReport.waitFor();
       await openMenu('/banking/', 'Bank Reconciliation');
       await page.getByLabel('Opening bank balance').waitFor();
       await openMenu('/expenses/', 'Expenses');
