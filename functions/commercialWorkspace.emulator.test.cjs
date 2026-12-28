@@ -123,3 +123,49 @@ test('revising an unpaid invoice retains one number and cannot race a receipt on
     assert.equal((await db.collection(root + '/documents').get()).size,1);
   } finally { await db.terminate(); }
 });
+
+test('guided decisions round trip through Firestore, remain private to the document and survive conversion', async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^(127\.0\.0\.1|localhost):\d+$/, 'Local emulator required');
+  const db = new Firestore({ projectId: 'demo-guided-' + randomUUID().slice(0, 8) });
+  const day = '2026-12-28';
+  const root = 'commercialWorkspaces/DEMAC';
+  try {
+    await db.doc('users/office').set({ active: true, role: 'office' });
+    await db.doc('clients/test').set({ name: 'Test customer' });
+    await db.doc('services/unit').set({ name: 'Test split', itemType: 'Producto', basePrice: 600, active: true });
+    await db.doc('services/coating').set({ name: 'Workshop coating', itemType: 'Servicio', basePrice: 100, active: true });
+    for (const [catalogItemId, accountId] of [['unit', 'residential-split'], ['coating', 'labor-split']]) {
+      await db.doc(root + '/itemAccounts/' + catalogItemId).set({ catalogItemId, accountId, version: 1 });
+    }
+    const workspace = createCommercialWorkspace({
+      db, clock: () => new Date(day + 'T17:00:00Z'), getConfig: () => ({ enabled: true, startDate: day }),
+    });
+    const call = (action, data, requestId = randomUUID()) => workspace.execute('office', { action, data, requestId });
+    const group = randomUUID();
+    const input = { customerId: 'test', date: day, guidedVersion: 1, lines: [
+      { catalogItemId: 'unit', quantity: 1, guided: { group, role: 'main', coating: 'budget', support: 'none' } },
+    ] };
+    const { quote } = await call('quote_document', input);
+    const { document } = await call('create_estimate', { ...input, quoteToken: quote.quoteToken });
+    const estimateId = document.id;
+    const read = (await call('get_document', { id: estimateId })).document;
+    assert.deepEqual(read.lines[0].guided, input.lines[0].guided);
+    const change = { ...input, estimateId, expectedVersion: 1, lines: [
+      { ...input.lines[0], guided: { ...read.lines[0].guided, coating: 'accepted' } },
+      { catalogItemId: 'coating', quantity: 1, guided: { group, role: 'coating' } },
+    ] };
+    const { quote: revised } = await call('quote_document', change);
+    const key = randomUUID();
+    const edit = () => call('update_estimate', { ...change, quoteToken: revised.quoteToken }, key);
+    const [first, retry] = await Promise.all([edit(), edit()]);
+    assert.deepEqual(first, retry);
+    assert.deepEqual((await db.doc(root + '/documents/' + estimateId + '/revisions/1').get()).data(), read);
+    await call('approve_estimate', { estimateId, expectedVersion: 2, approvalReference: 'Test' });
+    const { document: invoice } = await call('convert_estimate', { estimateId, expectedVersion: 3, date: day });
+    assert.equal(invoice.totalCents, 70000);
+    assert.equal(invoice.sourceEstimateId, estimateId);
+    assert.deepEqual(invoice.lines.map(line => line.guided), change.lines.map(line => line.guided));
+    assert.deepEqual((await call('list_documents', { type: 'invoice' })).documents[0].lines, invoice.lines);
+    assert.equal((await db.collection('inventoryMovements').get()).empty, true);
+  } finally { await db.terminate(); }
+});

@@ -21,6 +21,7 @@ import {
   type StockLine,
 } from './documents-types';
 import { DocumentBody } from './document-body';
+import { OfferHistory } from './guided-selector';
 import { Icon } from './document-presentation';
 import sheet from './invoice-sheet.module.css';
 import { PaymentReview } from './payment-review';
@@ -472,6 +473,7 @@ export function DocumentDetail({
           <div className={sheet.primary}>{outputs}{collect}</div>
         </div>
       )}
+      {access.canSell && <OfferHistory records={[doc]} single />}
       {error && (
         <p role="alert" className={styles.error}>
           {error}

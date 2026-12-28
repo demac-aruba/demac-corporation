@@ -1,3 +1,4 @@
+import type { Guidance } from './guided-items';
 import { isMeterUnit, isPieceUnit } from '../../../../functions/inventoryUnits.js';
 
 export { billingName, invoiceDueDate } from '../../../../functions/commercialTerms.js';
@@ -12,6 +13,7 @@ export type IncomeAccount = {
   type: string;
 };
 export type SaleLine = {
+  guided?: Guidance;
   id: string;
   catalogItemId: string;
   kind: 'service' | 'product';
