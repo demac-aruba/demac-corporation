@@ -1,6 +1,8 @@
 'use client';
 
 import Link from 'next/link';
+import { Bell, ChevronDown, Moon, Search, Sun } from 'lucide-react';
+import { DocumentNavIcon } from './commercial/document-nav-icon';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { TextSizeControl } from '@/components/accessibility/text-size-control';
@@ -11,7 +13,7 @@ import { MONITOR_PATH } from '@/lib/messaging-monitor-types';
 import { commercialWorkspaceEnabled } from '@/lib/navigation';
 import { sidebarGroups } from '@/lib/sidebar-navigation';
 
-function ThemeControl() {
+function ThemeControl({ icons }: { icons: boolean }) {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
@@ -27,8 +29,8 @@ function ThemeControl() {
 
   return (
     <div className="theme-control" aria-label="Theme">
-      <button className={theme === 'light' ? 'active' : ''} onClick={() => apply('light')} type="button">Light</button>
-      <button className={theme === 'dark' ? 'active' : ''} onClick={() => apply('dark')} type="button">Dark</button>
+      <button className={theme === 'light' ? 'active' : ''} onClick={() => apply('light')} type="button">{icons && <Sun size={16} aria-hidden />}Light</button>
+      <button className={theme === 'dark' ? 'active' : ''} onClick={() => apply('dark')} type="button">{icons && <Moon size={16} aria-hidden />}Dark</button>
     </div>
   );
 }
@@ -121,6 +123,8 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const currentPath = pathname?.replace(/\/$/, '') || '/';
   const liveCommercial = commercialWorkspaceEnabled &&
     (/^\/(invoices|estimates|payments|finance|banking|catalog|inventory|expenses)$/.test(currentPath) || currentPath.startsWith('/expenses/'));
+  const documents = liveCommercial && (currentPath === '/invoices' || currentPath === '/estimates');
+  const alertCount = visibleNotifications.length + (monitor.available && monitor.health !== 'healthy' ? 1 : 0);
   const technicianFieldShell = principal.role === 'technician'
     && (pathname === '/field' || Boolean(pathname?.startsWith('/field/')));
 
@@ -135,7 +139,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   }
 
   return (
-    <div className="erp-frame">
+    <div className="erp-frame" data-document-shell={documents ? (currentPath === '/invoices' ? 'invoice' : 'estimate') : undefined}>
       <aside className={`erp-sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="brand-block">
           <div className="brand-mark">D</div>
@@ -151,7 +155,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
                 const link = (
                   <Link className={`nav-item ${active ? 'active' : ''}`} href={item.href} key={item.href}
                     aria-current={active ? 'page' : undefined} onClick={() => setSidebarOpen(false)}>
-                    <span aria-hidden="true" className="nav-glyph">{item.short}</span><span>{item.label}</span>
+                    <span aria-hidden="true" className="nav-glyph">{documents ? <DocumentNavIcon href={item.href} /> : item.short}</span><span>{item.label}</span>
                   </Link>
                 );
                 if (!item.create) return link;
@@ -180,14 +184,19 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
         <header className="erp-topbar">
           <button className="menu-trigger" type="button" onClick={() => setSidebarOpen((value) => !value)} aria-label="Open navigation">☰</button>
           <label className="global-search" onClick={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }}>
-            <span>⌕</span>
+            <span>{documents ? <Search size={19} aria-hidden /> : '⌕'}</span>
             <input aria-label="Global search" value={query} onFocus={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }} onChange={(event) => setQuery(event.target.value)} placeholder="Search modules, customers, work orders, invoices..." />
             <kbd>⌘ K</kbd>
           </label>
           <div className="topbar-actions">
-            <MessagingMonitorChip /><ThemeControl />
+            {documents && <div className="commercial-live-note" role="note" tabIndex={0}>
+              <strong>Live</strong><span>Saved transactions update DEMAC records.</span>
+            </div>}
+            <MessagingMonitorChip /><ThemeControl icons={documents} />
             <div className="notification-anchor">
-              <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>◌<b>{visibleNotifications.length + (monitor.available && monitor.health !== 'healthy' ? 1 : 0)}</b></button>
+              <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>
+                {documents ? <Bell size={21} aria-hidden /> : '◌'}{(!documents || alertCount > 0) && <b>{alertCount}</b>}
+              </button>
               {notificationsOpen ? (
                 <div className="notification-popover">
                   <header>
@@ -209,6 +218,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
               <button className="owner-chip" type="button" aria-label="Account and session" aria-expanded={sessionOpen} onClick={() => { setSessionOpen((current) => !current); setNotificationsOpen(false); setCommandOpen(false); }} style={{ border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}>
                 <div className="avatar">{initials(principal.displayName)}</div>
                 <div><strong>{principal.displayName}</strong><span>{status === 'loading' ? 'Checking session…' : principalRoleLabel(principal)}</span></div>
+                {documents && <ChevronDown size={16} aria-hidden />}
               </button>
               {sessionOpen ? <div className="session-popover"><header><strong>{principal.displayName}</strong><span>{principalRoleLabel(principal)}</span></header><div><span>Security mode</span><strong>Firebase authenticated</strong></div><div><span>Firebase client</span><strong>{firebaseConfigured ? 'Configuration detected' : 'Configuration unavailable'}</strong></div><TextSizeControl compact /><button className="danger" type="button" onClick={logout}>Sign out securely</button></div> : null}
             </div>
@@ -217,7 +227,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
 
         <main className="erp-content">
           {pathname?.startsWith('/scheduling') ? <MessagingScheduleAlert /> : null}
-          {liveCommercial && <div className="commercial-live-note" role="note"><strong>Live</strong> Saved transactions update DEMAC records.</div>}
+          {liveCommercial && !documents && <div className="commercial-live-note" role="note"><strong>Live</strong> Saved transactions update DEMAC records.</div>}
           {children}
         </main>
       </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Boxes, ChartPie, Check, CircleAlert, Clock3, FileText, Plus, ReceiptText, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { CommercialRequestError, commercialRequest } from '@/lib/commercial-workspace';
 import { loadFirebaseWebSession } from '@/lib/firebase/session';
@@ -22,15 +23,17 @@ import {
   type CommercialDocument,
   type SourceReceipt,
 } from './documents-types';
-import { OfferHistory } from './guided-selector';
+import { OfferHistory } from './offer-history';
 import styles from './documents.module.css';
+import register from './document-register.module.css';
+import './document-theme.css';
 
 export function CommercialDocuments({ type }: { type: DocumentType }) {
   const { principal } = useAuth();
   const canSchedule = principal.active && principal.capabilities?.has('scheduling.manage') &&
     principal.capabilities.has('scheduling.view') && isAuthenticatedRouteAllowed('/scheduling', principal.role);
-  return <Workspace key={principal.userId + '-' + principal.role + '-' + type}
-    allowShell={principal.active && ['super_admin', 'operations', 'office_operator', 'finance'].includes(principal.role)} type={type} uid={principal.userId} canSchedule={canSchedule} />;
+  return <div data-document-theme={type}><Workspace key={principal.userId + '-' + principal.role + '-' + type}
+    allowShell={principal.active && ['super_admin', 'operations', 'office_operator', 'finance'].includes(principal.role)} type={type} uid={principal.userId} canSchedule={canSchedule} /></div>;
 }
 
 export function CommercialPayments() {
@@ -49,6 +52,15 @@ export function CommercialPayments() {
 }
 type Page = { documents: CommercialDocument[]; nextCursor: string | null };
 const fallbackError = (e: unknown) => (e instanceof Error ? e.message : 'Could not complete the request.');
+
+function RegisterStatus({ status }: { status: ReturnType<typeof paymentStatus> }) {
+  const warning = status.startsWith('Overdue') || status === 'Check balance' || status === 'Refund due';
+  const waiting = status === 'Unpaid' || status === 'Partially paid';
+  const Icon = warning ? CircleAlert : waiting ? Clock3 : Check;
+  return <span className={register.status} data-tone={warning ? 'warning' : waiting ? 'pending' : 'complete'}>
+    <Icon size={14} aria-hidden />{status}
+  </span>;
+}
 
 function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
   allowShell?: boolean;
@@ -325,6 +337,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
       if (id && !reading) selectDocument(id);
     }}>
       <label>{changeCollection && documentLabel[type] + ' number'}
+        {!changeCollection && <Search size={18} aria-hidden />}
         <input name="number" aria-label={documentLabel[type] + ' number'} required maxLength={80}
           autoComplete="off" disabled={lock || reading} value={lookup} onChange={(event) => setLookup(event.target.value)}
           pattern=".*\S.*" placeholder={type === 'invoice' ? 'e.g. INV-2027' : 'e.g. EST-123456'}
@@ -338,8 +351,11 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
       {!changeCollection && ready && canOpen && <CreateShortcut onCreate={kind => {
         if (kind === type && !lock && !editor && !reading) start();
       }} />}
-      {!showEditor && <header className={styles.head}>
+      {!showEditor && <header className={changeCollection ? styles.head : register.heading}>
         <div>
+          {!changeCollection && <span className={register.docIcon}>
+            {type === 'invoice' ? <ReceiptText size={25} aria-hidden /> : <FileText size={25} aria-hidden />}
+          </span>}
           <h1>{changeCollection ? 'Payments' : type === 'invoice' ? 'Invoices' : 'Estimates'}</h1>
         </div>
         <div className={styles.actions}>
@@ -356,16 +372,16 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
             </>
           ) : (
             <>
-              <a className="btn" href="/catalog/">Catalog</a>
-              {access?.canClassify && <a className="btn" href="/expenses/accounts/">Chart of Accounts</a>}
+              <a className="btn" href="/catalog/"><Boxes size={18} aria-hidden />Catalog</a>
+              {access?.canClassify && <a className="btn" href="/expenses/accounts/"><ChartPie size={18} aria-hidden />Chart of Accounts</a>}
             </>
           )}
           <button type="button" className="btn" disabled={lock || loading} onClick={reopen}>
-            Refresh
+            {!changeCollection && <RefreshCw size={18} aria-hidden />}Refresh
           </button>
           {!changeCollection && canOpen && (
             <button type="button" className="btn primary" disabled={lock} onClick={start}>
-              New {documentLabel[type]}
+              <Plus size={18} aria-hidden />New {documentLabel[type]}
             </button>
           )}
         </div>
@@ -454,12 +470,12 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           reload={() => void readDocument(selected.document.id)}
         />
       )}
-      {!showEditor && !deferredRegister.current && <section className={styles.panel}>
-        <div className={styles.panelHead}>
+      {!showEditor && !deferredRegister.current && !changeCollection && access?.canSell && <OfferHistory records={records} />}
+      {!showEditor && !deferredRegister.current && <section className={changeCollection ? styles.panel : register.panel}>
+        <div className={changeCollection ? styles.panelHead : register.toolbar}>
           <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>
           {!changeCollection && findByNumber}
         </div>
-        {!changeCollection && access?.canSell && <OfferHistory records={records} />}
         {records.length > 0 && (
           <div className={styles.scroll}>
             <table>
@@ -489,7 +505,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
                     <td>{d.customerName}</td>
                     <td>{d.date}</td>
                     {type === 'invoice' && <td>{d.dueDate || '—'}</td>}
-                    <td>{paymentStatus(d, today)}</td>
+                    <td>{changeCollection ? paymentStatus(d, today) : <RegisterStatus status={paymentStatus(d, today)} />}</td>
                     <td>
                       {money(d.totalCents)}
                       {d.type === 'invoice' && d.balanceCents != null && d.balanceCents > 0 && paymentStatus(d, today) !== 'Check balance' && (

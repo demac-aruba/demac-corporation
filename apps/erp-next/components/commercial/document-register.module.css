@@ -1,0 +1,118 @@
+.heading, .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 13px;
+  justify-content: space-between;
+  align-items: center;
+  min-width: 0;
+}
+.heading {
+  min-height: 82px;
+  margin-bottom: -1rem;
+  padding-block: 15px;
+}
+.heading > div:first-child { display: flex; align-items: center; gap: 13px; }
+.heading h1 { font-size: 1.8125rem; }
+.heading h1, .toolbar h2 { color: var(--cm-ink); font-weight: 735; letter-spacing: -.034em; }
+.docIcon {
+  display: grid;
+  place-items: center;
+  color: white;
+  width: 43px;
+  height: 43px;
+  border-radius: 13px;
+  background: linear-gradient(150deg,var(--cm-bright),var(--cm-accent));
+  box-shadow: 0 5px 12px var(--cm-glow);
+}
+.heading :is(a,button), .toolbar button, .panel > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 7px 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-weight: 620;
+  letter-spacing: -.012em;
+  font-size: .875rem;
+  border-radius: 10px;
+  box-shadow: 0 2px 2px #16366b08;
+  color: var(--cm-ink);
+}
+.heading button:global(.primary) {
+  color: white;
+  border-color: var(--cm-accent);
+  background: linear-gradient(140deg,var(--cm-bright),var(--cm-accent) 70%);
+  box-shadow: 0 4px 10px var(--cm-glow), inset 0 1px 0 #ffffff35;
+}
+.heading a:hover, .heading button:enabled:hover, .toolbar button:enabled:hover, .panel > button:enabled:hover {
+  border-color: var(--cm-accent);
+}
+.panel {
+  min-width: 0;
+  border: 1px solid var(--cm-rule);
+  background: var(--surface);
+  border-radius: 17px;
+  overflow: hidden;
+  box-shadow: 0 5px 15px #12396208, 0 2px 4px #13335b05;
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar { padding: 21px 25px; }
+.toolbar h2 { font-size: 1.25rem; }
+.toolbar form { min-width: 0; max-width: 100%; }
+.toolbar label { position: relative; flex: 1 1 12rem; }
+.toolbar label svg { position: absolute; top: 50%; left: 15px; color: var(--cm-dim); transform: translateY(-50%); }
+.toolbar label input {
+  width: 263px;
+  padding-left: 42px;
+  background: color-mix(in srgb,var(--surface) 60%,var(--surface-2));
+  border-color: var(--border-strong);
+  border-radius: 10px;
+}
+.toolbar button, .panel > button { color: var(--cm-deep); background: var(--cm-soft); border-color: var(--cm-stroke); }
+.panel > p { padding: 0 25px 21px; }
+.panel > button { margin: 17px 25px; }
+.panel table { min-width: 46rem; }
+.panel table th, .panel table td {
+  padding: 14px clamp(12px,1.5vw,25px);
+  border-color: var(--cm-rule);
+  vertical-align: middle;
+}
+.panel table th { font-size: .8125rem; font-weight: 650; background: #183960; color: white; }
+.panel table td { padding-block: 23px; }
+.panel td:nth-child(2) { width: 26%; overflow-wrap: anywhere; }
+.panel table td:last-child { font-size: 1.0625rem; font-weight: 670; overflow-wrap: anywhere; }
+.panel table td:last-child small { font-size: .8rem; font-weight: 500; }
+.panel table tr > :last-child { text-align: right; }
+.panel tbody tr:last-child td { border-bottom: none; }
+.panel td button { font-weight: 670; color: var(--cm-deep); text-decoration: none; }
+.panel td button:enabled:hover { text-decoration: underline; }
+.panel tbody tr:hover { background: var(--surface-2); }
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: .75rem;
+  font-weight: 660;
+  border-radius: 30px;
+  padding: 5px 10px;
+  background: #d9f8eb;
+  color: #047552;
+}
+.status svg { flex: none; }
+.status[data-tone='warning'] { color: #af392e; background: #ffe8e6; }
+.status[data-tone='pending'] { color: #995704; background: #fff0cb; }
+:global(html[data-theme='dark']) .status { color: #74f1c7; background: #0a4037; }
+:global(html[data-theme='dark']) .status[data-tone='warning'] { color: #ffaea4; background: #51242a; }
+:global(html[data-theme='dark']) .status[data-tone='pending'] { color: #ffd37e; background: #493414; }
+@media (max-width: 720px) {
+  .heading h1 { font-size: 1.5rem; }
+  .heading :is(a,button), .toolbar button { flex: 1 1 auto; padding: 7px 10px; }
+  .toolbar { padding: 16px; }
+  .toolbar form { width: 100%; }
+  .toolbar label input { width: 100%; }
+  .panel table td { padding-block: 15px; }
+  .panel > button { margin: 14px; }
+}
