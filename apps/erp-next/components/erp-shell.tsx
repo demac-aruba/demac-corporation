@@ -189,8 +189,9 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <kbd>⌘ K</kbd>
           </label>
           <div className="topbar-actions">
-            {documents && <div className="commercial-live-note" role="note" aria-label="Live. Saved transactions update DEMAC records."
-              title="Saved transactions update DEMAC records."><strong>Live</strong></div>}
+            {documents && <div className="commercial-live-note" role="note" tabIndex={0}>
+              <strong>Live</strong><span>Saved transactions update DEMAC records.</span>
+            </div>}
             <MessagingMonitorChip /><ThemeControl icons={documents} />
             <div className="notification-anchor">
               <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>

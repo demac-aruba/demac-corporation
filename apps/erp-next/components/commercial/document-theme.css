@@ -103,7 +103,13 @@ html[data-theme="dark"] [data-document-theme="invoice"] {
   [data-document-shell] .owner-chip .avatar {
     background: linear-gradient(130deg,#1f61e8,#20a9fb); border-radius: 50%; width: 37px; height: 37px; font-size: .8125rem;
   }
-  [data-document-shell] .commercial-live-note { margin: 0; white-space: nowrap; padding: 0; }
+  [data-document-shell] .commercial-live-note { position: relative; margin: 0; padding: 0; cursor: help; }
+  [data-document-shell] .commercial-live-note span {
+    position: absolute; top: 100%; right: -12px; width: min(224px, 54vw); padding: 10px 12px;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow); clip-path: inset(50%); pointer-events: none;
+  }
+  [data-document-shell] .commercial-live-note:is(:hover,:focus) span { clip-path: none; pointer-events: auto; }
 }
 @media screen and (min-width: 921px) {
   [data-document-shell] .erp-main { margin-left: 230px; }
