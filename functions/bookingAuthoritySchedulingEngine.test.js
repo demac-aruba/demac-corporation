@@ -9,6 +9,7 @@ const {
   generateCanonicalOptions,
   parseStructuredTimeConstraint,
   resolveWorkScope,
+  serviceIdForRequest,
   singleWork,
   supportStartTimes,
   timeAllowed,
@@ -47,6 +48,16 @@ const canonicalInstallation = {
     bookingCode: "standard_installation",
     duration: { minutes: 120 },
   },
+};
+
+const workshopCoating = {
+  id: "s-coating",
+  name: "Workshop coating",
+  itemType: "Servicio",
+  active: true,
+  durationMinutes: 0,
+  basePrice: 55,
+  serviceDefinition: { version: 1, bookingCode: "coat_workshop", workshopOnly: true, duration: { minutes: 0 } },
 };
 
 const canonicalOther = {
@@ -380,6 +391,106 @@ test("legacy appointment presets remain a temporary fallback for unmigrated serv
     () => exactPreset(schedulingData({ canonical: false }), { presetId: "not-configured", serviceId: "missing" }),
     (error) => error.code === BOOKING_ERROR_CODES.INVALID_REQUEST,
   );
+});
+
+test("workshop charges cannot reserve time through an explicit service, code or legacy lookup", () => {
+  const data = schedulingData();
+  data.services.push(workshopCoating);
+  data.businessSettings[0].presets.push(
+    { id: "coat_workshop", label: "Legacy preset" },
+    { id: "legacy_id", serviceId: workshopCoating.id },
+    { id: "legacy_label", label: workshopCoating.name },
+  );
+  for (const line of [
+    { serviceId: workshopCoating.id, presetId: "standard_service" },
+    { serviceId: workshopCoating.id, presetId: "coat_workshop" },
+    { serviceId: "coat_workshop", presetId: "standard_service" },
+    { serviceId: "missing", presetId: "legacy_id" },
+    { presetId: "coat_workshop" }, { presetId: "legacy_id" }, { presetId: "legacy_label" },
+  ]) {
+    assert.throws(() => resolveWorkScope(bookingRequest({ workLines: [
+      { presetId: "standard_installation", quantity: 1 }, { ...line, quantity: 1 },
+    ] }), data), { code: BOOKING_ERROR_CODES.INVALID_REQUEST });
+  }
+  assert.equal(serviceIdForRequest({ workLines: [{ serviceId: workshopCoating.id }] }, {}, data.services), "");
+});
+
+test("exact visit IDs survive workshop code and label collisions in legacy scheduling and operational moves", () => {
+  const line = { serviceId: "maintenance", presetId: "regular_inspection", quantity: 1 };
+  const request = bookingRequest({ workLines: [line] });
+  const legacy = { id: line.serviceId, name: "Inspection" };
+  const scheduled = { ...canonicalStandardService, ...legacy, serviceDefinition: {
+    ...canonicalStandardService.serviceDefinition, bookingCode: "maint_visit",
+  } };
+  const businessSettings = [{ id: "appointment-work-presets", presets: [
+    { id: line.presetId, label: legacy.name, durationMinutesPerUnit: 90 },
+  ] }];
+  for (const active of [true, false]) for (const bookingCode of [line.serviceId, line.presetId]) {
+    const coating = { ...workshopCoating, active, name: legacy.name,
+      serviceDefinition: { ...workshopCoating.serviceDefinition, bookingCode } };
+    for (const visit of [legacy, scheduled]) for (const services of [[coating, visit], [visit, coating]]) {
+      const scope = resolveWorkScope(request, { services, businessSettings });
+      assert.equal(scope.workItems[0].serviceId, line.serviceId);
+      assert.equal(scope.totalDurationMinutes, visit === legacy ? 90 : 60);
+      assert.equal(serviceIdForRequest(request, scope.singlePreset, services), line.serviceId);
+      assert.equal(serviceIdForRequest(request, {}, services), line.serviceId);
+      assert.throws(() => exactPreset({ services, businessSettings }, { ...line, serviceId: coating.id }),
+        { code: BOOKING_ERROR_CODES.INVALID_REQUEST });
+    }
+  }
+});
+
+test("an independent Scheduling Work Type keeps its own time and never inherits a workshop service by name", () => {
+  const data = schedulingData();
+  data.services.push(workshopCoating);
+  data.businessSettings[0].workTypesVersion = 2;
+  data.businessSettings[0].presets.push({ id: "coat_workshop", label: workshopCoating.name, durationMinutesPerUnit: 90 });
+  const request = bookingRequest({ workLines: [{ presetId: "coat_workshop", quantity: 1 }] });
+  const scope = resolveWorkScope(request, data);
+  assert.equal(scope.totalDurationMinutes, 90);
+  assert.equal(scope.singlePreset.source, "scheduling_work_types");
+  assert.equal(scope.workItems[0].serviceId, "");
+  assert.equal(serviceIdForRequest(request, scope.singlePreset, data.services), "");
+});
+
+test("a two-hour installation keeps two slots when charging for a workshop service separately", async () => {
+  const { TransactionalFirestore } = require("./test-support/transactionalFirestore");
+  const { createAppointmentCharges } = require("./appointmentCharges");
+  const data = schedulingData();
+  data.services.push(workshopCoating);
+  const result = generateCanonicalOptions({
+    request: bookingRequest({
+      workLines: [{ presetId: "standard_installation", quantity: 1 }],
+      constraints: { requestedDate: "2026-09-02", requestedTime: "08:30" },
+    }),
+    property: data.properties[0], data, routeConfig: normalizeRouteConfig(),
+    today: "2026-09-01", requiredPrimaryVanId: "VAN-1", requireRequestedTarget: true,
+  });
+  const [option] = result.options;
+  assert.equal(option.assignments[0].slots, 2);
+  assert.equal(option.endTime, "10:30");
+  const now = new Date("2026-09-02T14:30:00Z");
+  const workOrder = { status: "Confirmada", scheduledSlots: option.assignments[0].slots, appointmentWorkItems: option.workItems };
+  const db = new TransactionalFirestore({
+    "users/office": { active: true, role: "office" },
+    "services/s-coating": workshopCoating,
+    "appointments/apt": { customerId: "c1", propertyId: "p1", status: "confirmed", workOrderIds: ["wo"], assignments: option.assignments },
+    "workOrders/wo": workOrder,
+    "appointments/apt/chargeEditing/current": {
+      ownerId: "office", sessionId: "fixture-session-0000000001", token: "fixture-token", expiresAtMs: now.getTime() + 90000,
+    },
+  });
+  const charges = createAppointmentCharges({ db, clock: () => now });
+  const lines = [{ id: "coating-line", serviceId: workshopCoating.id, quantity: 2 }];
+  const { quote } = await charges.execute({ action: "quote_appointment_charges", uid: "office", data: { lines } });
+  assert.equal(quote.totalCents, 11000);
+  await charges.execute({ action: "finalize_appointment_charges", uid: "office", data: {
+    appointmentId: "apt", editSessionId: "fixture-session-0000000001", editToken: "fixture-token",
+    expectedVersion: 0, requestId: "workshop-charge-test", scopeReviewed: true, lines, quoteToken: quote.quoteToken,
+  } });
+  assert.equal(db.read("appointments/apt").jobCharges.final.totalCents, 11000);
+  assert.deepEqual(db.read("appointments/apt").assignments, option.assignments);
+  assert.deepEqual(db.read("workOrders/wo"), workOrder);
 });
 
 test("support start candidates are broad and physical capacity decides which ones actually fit", () => {

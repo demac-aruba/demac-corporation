@@ -264,6 +264,48 @@ async function run() {
     await filter(finance,'Premium Deep');
     await check(pricePanel(finance),'operations','58%','113.10');
     assert.equal(await finance.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+
+    // A pre-treated unit carries a billable service without scheduling another visit.
+    await button(admin,'+ Service').click();
+    const workshop = dialog.getByLabel('Workshop only',{exact:true});
+    const hours = dialog.getByLabel(/^Duration \(hours\)/);
+    await hours.fill('2');
+    await workshop.check();
+    assert.equal(await hours.count(),0);
+    await workshop.uncheck();
+    assert.equal(await hours.inputValue(),'2');
+    await workshop.check();
+    const coatingName = '12K BTU Split Unit Anti-Corrosive Coating - Workshop';
+    await rate('Name').fill(coatingName);
+    await rate('SKU').fill('AC-W-12K');
+    await dialog.getByLabel('Price (AWG)',{exact:false}).fill('220');
+    await dialog.getByLabel('Set up this item’s rule').uncheck();
+    await button(dialog,'Save canonical item').click();
+    await admin.getByText('Workshop only · No visit time').waitFor();
+    await item(admin).selectOption('labor-coating');
+    await button(admin,'Save income account').click();
+    await admin.getByText(/Assigned to 4150/).waitFor();
+    const coatingId = requests.filter(r => r.action === 'save_item_account').at(-1).data.catalogItemId;
+    const readCoating = () => db.read('services/' + coatingId);
+    assert.equal(readCoating().name,coatingName);
+    assert.equal(readCoating().basePrice,220);
+    assert.equal(readCoating().durationMinutes,0);
+    assert.equal(readCoating().featured,false);
+    assert.equal(readCoating().serviceDefinition.workshopOnly,true);
+    await button(admin,'Edit').click();
+    assert.equal(await workshop.isDisabled(),true);
+    assert.equal(await workshop.isChecked(),true);
+    assert.equal(await hours.count(),0);
+    await dialog.getByLabel('Price (AWG)',{exact:false}).fill('235');
+    await dialog.getByLabel('Set up this item’s rule').uncheck();
+    await button(dialog,'Save canonical item').click();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(readCoating().basePrice,235);
+    assert.equal(readCoating().serviceDefinition.duration.minutes,0);
+    assert.equal(readCoating().durationMinutes,0);
+    assert.equal(readCoating().serviceDefinition.workshopOnly,true);
+    assert.equal(db.read(root+'itemAccounts/'+coatingId).accountId,'labor-coating');
+    assert.equal(db.read(root+'allocationPolicies/item-'+coatingId),undefined);
     assert.deepEqual(errors,[]);
     console.log('PASS service creation and revision, saved breakdown, product replacement, private allocations, retry, catalog pricing protections, new product, preset and item assignments, roles, version conflict, exact retry and paged read-only checks.');
   } finally { await browser.close(); }

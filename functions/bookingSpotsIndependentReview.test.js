@@ -76,6 +76,26 @@ function reservation(vanId, time, durationMinutes = 60) {
     vanId, status: 'Confirmada', appointmentDurationMinutes: durationMinutes, scheduledSlots: Math.ceil(durationMinutes / 60) };
 }
 
+test('an outstanding offer cannot reserve an ID subsequently registered for workshop use', async () => {
+  const f = fixture({
+    'users/review-office': { active: true, role: 'office' },
+    'businessSettings/appointment-work-presets': {
+      presets: [{ id: 'standard_service', label: 'Standard Service', durationMinutesPerUnit: 60 }],
+    },
+  });
+  const proposal = await check(f, [{ presetId: 'standard_service', serviceId: 's-coating', quantity: 2 }]);
+  await require('./serviceCatalogEditing').createServiceCatalogEditing({ db: f.db }).execute({
+    action: 'save_catalog_item', uid: 'review-office', data: {
+      id: 's-coating', expectedToken: null, patch: {
+        name: 'Coating', active: true, itemType: 'Servicio', basePrice: null, featured: false, durationMinutes: 0,
+        serviceDefinition: { version: 1, workshopOnly: true, bookingCode: 'coat_workshop', duration: { minutes: 0 } },
+      },
+    },
+  });
+  await assert.rejects(f.authority.createAppointment(commitInput(proposal)), { code: BOOKING_ERROR_CODES.SLOT_CONFLICT });
+  for (const name of ['appointments', 'workOrders', 'bookingCapacityLocks']) assert.equal(collection(f, name).length, 0);
+});
+
 test('mixed overflow commits one canonical work scope and nonbillable resource support, with exact retry', async () => {
   const f = fixture();
   const offer = await selectedOffer(f);

@@ -53,6 +53,7 @@ function formatHours(minutes: number) {
 }
 
 function durationLabel(item: CatalogItem) {
+  if (item.serviceDefinition?.workshopOnly) return 'Workshop only · No visit time';
   const minutes = item.serviceDefinition?.duration.minutes ?? item.durationMinutes;
   if (!minutes) return 'Not configured';
   return `${formatHours(minutes)}${item.serviceDefinition ? ' per execution' : ' · legacy'}`;
@@ -294,7 +295,7 @@ export function ServiceCatalogWorkspace() {
     if (!principal || !editable || saving || submitting.current || pendingCommand) return;
     const name = draft.name.trim();
     if (!name) return setEditorError('Name is required.');
-    if (draft.itemType === 'Servicio') {
+    if (draft.itemType === 'Servicio' && !draft.serviceDefinition?.workshopOnly) {
       const minutes = Number(draft.serviceDefinition?.duration.minutes || 0);
       if (minutes < 30) return setEditorError('Service duration must be at least 0.5 hours.');
       if (minutes > 720) return setEditorError('Service duration cannot exceed 12 hours.');
@@ -440,7 +441,12 @@ export function ServiceCatalogWorkspace() {
                 ? <p className={styles.notice}>Activate this item to assign an income account.</p>
                 : <CatalogIncomeAccount chart={chart} kind="catalogItemId" id={selected.id} />)}
 
-              {catalogItemType(selected) === 'Servicio' && selected.serviceDefinition ? (
+              {selected.serviceDefinition?.workshopOnly ? (
+                <section className={styles.section}>
+                  <h3>Workshop preparation</h3>
+                  <p>Bill per unit. This charge adds no time to the installation or the van schedule.</p>
+                </section>
+              ) : catalogItemType(selected) === 'Servicio' && selected.serviceDefinition ? (
                 <section className={styles.section}>
                   <h3>Commercial service timing</h3>
                   <p>This duration describes one execution of this detailed catalog service. New Appointment uses the separate Scheduling Work Type duration unless an exact catalog service is explicitly referenced later in the workflow.</p>
@@ -543,10 +549,24 @@ export function ServiceCatalogWorkspace() {
 
               {draft.itemType === 'Servicio' && draft.serviceDefinition ? (
                 <section className={styles.formSection}>
-                  <header><strong>Commercial service duration</strong><span>Enter the expected time for one execution of this detailed service. Scheduling quick categories are configured separately in System Settings.</span></header>
-                  <div className={styles.grid2}>
+                  <header><strong>Commercial service duration</strong><span>Scheduling quick categories are configured separately in System Settings.</span></header>
+                  {(!editingId || draft.serviceDefinition.workshopOnly) && (
+                    <label className={styles.checkbox}>
+                      <input type="checkbox" disabled={Boolean(editingId)} checked={draft.serviceDefinition.workshopOnly === true}
+                        onChange={event => {
+                          const workshopOnly = event.target.checked;
+                          setDraft(current => current.serviceDefinition ? {
+                            ...current, serviceDefinition: { ...current.serviceDefinition, workshopOnly },
+                          } : current);
+                        }} />
+                      Workshop only
+                    </label>
+                  )}
+                  {draft.serviceDefinition.workshopOnly ? (
+                    <p>Bill per unit without adding visit time. This setting is fixed once saved.</p>
+                  ) : <div className={styles.grid2}>
                     <label className={styles.field}><span>Duration (hours)</span><input className={styles.input} type="number" min="0.5" max="12" step="0.25" value={Math.round((draft.serviceDefinition.duration.minutes / 60) * 100) / 100} onChange={(event) => updateDurationHours(fieldNumber(event.target.value))} /><small>Examples: 0.5 = 30 min · 1 = 60 min · 1.5 = 90 min · 2 = 120 min.</small></label>
-                  </div>
+                  </div>}
                 </section>
               ) : null}
             </fieldset>

@@ -19,7 +19,7 @@ const {
 } = require("./bookingSchedulingPrimitives");
 const { canonicalizeSchedulingData, resolveCanonicalVanId } = require("./bookingVanIdentity");
 const { isOpenBusinessDate } = require("./operatingCalendarService");
-const { mergeBookablePresets } = require("./serviceCatalog");
+const { legacyVisitServiceId, mergeBookablePresets } = require("./serviceCatalog");
 const { resolveAppointmentRecipients } = require("./customerContactDirectory");
 
 const AFTER_HOURS_VERSION = 1;
@@ -288,7 +288,10 @@ function createAfterHoursAuthority({
       const presets = mergeBookablePresets(services, [legacyPreset]);
       const resolvedWorkLines = requestedWorkLines.map((line, index) => {
         const preset = presets.find((item) => item.id === line.presetId || (line.serviceId && item.serviceId === line.serviceId));
-        if (!preset || preset.active === false) {
+        // Open-ended emergencies can bypass the regular workload resolver.
+        // An independent Work Type cannot turn a workshop charge into van work.
+        if (!preset || preset.active === false ||
+            (line.serviceId && legacyVisitServiceId(services, { serviceId: line.serviceId }) === null)) {
           throw new BookingAuthorityError(
             BOOKING_ERROR_CODES.INVALID_REQUEST,
             "Every selected after-hours work type must be active in Scheduling.",

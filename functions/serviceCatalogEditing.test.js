@@ -11,6 +11,74 @@ function fixture(seed={}, options={}) {
 }
 const service=(overrides={})=>({name:'Synthetic service',itemType:'Servicio',durationMinutes:60,basePrice:null,active:true,category:'Service',serviceDefinition:{version:1,bookingCode:'synthetic_service',duration:{minutes:60}},...overrides});
 const rejects=(promise,code)=>assert.rejects(promise,e=>e.code===code);
+const workshop = (patch = {}, definition = {}) => service({
+  name: '12K BTU Split Unit Anti-Corrosive Coating - Workshop',
+  featured: false, durationMinutes: 0,
+  serviceDefinition: { version: 1, bookingCode: '12K Coating - Workshop', workshopOnly: true, duration: { minutes: 0 }, ...definition },
+  ...patch,
+});
+
+test('only explicitly declared workshop services may have zero visit minutes', async () => {
+  const { save, db } = fixture();
+  const before = [...db.store];
+  for (const invalid of [
+    workshop({ itemType: 'Producto' }), workshop({ itemType: undefined }),
+    workshop({ featured: true }), workshop({ featured: undefined }),
+    workshop({}, { version: 2 }), workshop({}, { bookingCode: '---' }),
+    ...['true', 1, null, {}].map(workshopOnly => workshop({}, { workshopOnly })),
+  ]) await rejects(save('invalid', invalid), 'catalog_definition');
+  for (const invalid of [
+    workshop({ durationMinutes: undefined }), workshop({ durationMinutes: '0' }),
+    workshop({}, { duration: { minutes: null } }), workshop({}, { duration: { minutes: 30 } }),
+    workshop({ durationMinutes: 30 }, { duration: { minutes: 30 } }),
+    workshop({}, { workshopOnly: false }), workshop({ serviceDefinition: undefined }),
+    service({ durationMinutes: 0, serviceDefinition: { version: 1, bookingCode: 'visit', duration: { minutes: 0 } } }),
+  ]) await rejects(save('invalid', invalid), 'catalog_duration');
+  assert.deepEqual([...db.store], before);
+  const normal = await save('normal', service({ name: workshop().name }));
+  assert.equal(normal.item.durationMinutes, 60);
+  assert.equal(normal.item.serviceDefinition.workshopOnly, undefined);
+});
+
+test('workshop mode survives partial edits and cannot replace a historical service or be removed by an older editor', async () => {
+  const { save, call, db } = fixture({ 'services/legacy': service({ serviceDefinition: undefined }) });
+  const legacy = (await call('list_managed_catalog')).items[0];
+  const normal = (await save('normal', service())).item;
+  for (const item of [legacy, normal])
+    await rejects(save(item.id, workshop(), item.catalogToken, 'admin'), 'catalog_definition');
+  const created = (await save('coat', workshop())).item;
+  const before = [...db.store];
+  for (const patch of [service(), workshop({}, { workshopOnly: false }), { featured: true }, { serviceDefinition: null }])
+    await rejects(save('coat', patch, created.catalogToken, 'admin'), 'catalog_definition');
+  await rejects(save('coat', { durationMinutes: 60 }, created.catalogToken), 'catalog_duration');
+  assert.deepEqual([...db.store], before);
+  const edited = (await save('coat', { description: 'Updated details' }, created.catalogToken)).item;
+  await rejects(save('coat', { description: 'Stale' }, created.catalogToken, 'other'), 'catalog_conflict');
+  assert.deepEqual(edited.serviceDefinition, created.serviceDefinition);
+  assert.equal(edited.durationMinutes, 0);
+  const full = (await save('coat', workshop({ name: 'Updated workshop service' }), edited.catalogToken)).item;
+  assert.equal(full.serviceDefinition.workshopOnly, true);
+  assert.equal(full.serviceDefinition.duration.minutes, 0);
+});
+
+test('active workshop and scheduled services share one code claim, including pre-claim records', async () => {
+  const code = '12k_coating_workshop';
+  const visit = service({ serviceDefinition: { ...service().serviceDefinition, bookingCode: code } });
+  const { save, db } = fixture();
+  const first = (await save('coat', workshop())).item;
+  assert.equal(first.serviceDefinition.bookingCode, code);
+  const claims = () => [...db.store].filter(([key]) => key.includes('/codeClaims/')).map(([, value]) => value);
+  assert.deepEqual(claims(), [{ serviceId: 'coat', bookingCode: code }]);
+  await rejects(save('other', workshop()), 'catalog_code_conflict');
+  await rejects(save('visit', visit), 'catalog_code_conflict');
+  const inactive = (await save('coat', { active: false }, first.catalogToken)).item;
+  assert.deepEqual(claims(), []);
+  await save('visit', visit);
+  await rejects(save('coat', { active: true }, inactive.catalogToken), 'catalog_code_conflict');
+  assert.deepEqual(claims(), [{ serviceId: 'visit', bookingCode: code }]);
+  await rejects(fixture({ 'services/preclaim': workshop({}, { bookingCode: code }) }).save('visit', visit), 'catalog_code_conflict');
+});
+
 test('uniqueness uses the booking consumer identity for versionless and fallback legacy definitions',async()=>{
  for(const legacy of [service({serviceDefinition:{bookingCode:'synthetic_service',duration:{minutes:60}}}),service({bookingCode:'synthetic_service',serviceDefinition:{}}),service({serviceDefinition:{}})]) {
   const {save}=fixture({'services/synthetic_service':legacy});await rejects(save('new',service()),'catalog_code_conflict');
@@ -89,6 +157,31 @@ function itemRule(overrides = {}) {
 function withRuleInput(id, overrides = {}) {
   return { id, expectedToken: null, patch: service({basePrice:125}), allocationPolicy: itemRule(), ...overrides };
 }
+
+test('workshop pricing and policy use the usual permissions, atomic save, audit and exact retry', async () => {
+  const { db, save, call } = fixture({}, { commercialEnabled: () => true });
+  const data = withRuleInput('coat', { patch: workshop({ basePrice: 125 }) });
+  await rejects(call(withPolicy, data, 'office'), 'permission_denied');
+  await rejects(save('coat', data.patch), 'permission_denied');
+  await rejects(call(withPolicy, { ...data, patch: workshop({ durationMinutes: 60 }) }, 'admin'), 'catalog_duration');
+  assert.equal(db.read(policyRoot + 'coat'), undefined);
+  const { item } = await call(withPolicy, data, 'admin');
+  assert.equal(item.basePrice, 125);
+  assert.equal(db.read(policyRoot + 'coat').version, 1);
+  assert.equal(db.read('services/coat').serviceDefinition.workshopOnly, true);
+  assert.equal([...db.store.keys()].filter(key => key.includes('/catalogEvents/')).length, 1);
+  const after = [...db.store];
+  assert.equal((await call(withPolicy, data, 'admin')).replayed, true);
+  await rejects(call(withPolicy, { ...data, patch: workshop({ basePrice: 0 }) }, 'admin'), 'catalog_replay');
+  await rejects(save('coat', { basePrice: 0 }, item.catalogToken), 'permission_denied');
+  await rejects(save('coat', workshop({ basePrice: 125 }, { bookingCode: '12k_standard_service' }), item.catalogToken), 'permission_denied');
+  assert.deepEqual([...db.store], after);
+  const { createAppointmentCharges } = require('./appointmentCharges');
+  const { quote } = await createAppointmentCharges({ db }).execute({ action: 'quote_appointment_charges', uid: 'office',
+    data: { lines: [{ id: 'line', serviceId: 'coat', label: item.name, quantity: 2 }] } });
+  assert.equal(quote.totalCents, 25000);
+  assert.deepEqual([...db.store], after);
+});
 
 test('combined save atomically creates and versions a private policy, preserving normal catalog and replay projections', async () => {
   const { db, call, save } = fixture({}, { commercialEnabled: () => true });
