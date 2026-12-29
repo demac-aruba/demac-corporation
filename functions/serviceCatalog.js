@@ -25,7 +25,7 @@ function serviceItem(service = {}) {
 // A catalog service is considered explicitly featured only when the field is
 // true; missing legacy fields must never opt an item into Scheduling by default.
 function serviceVisibleInScheduling(service = {}) {
-  return serviceItem(service) && service.featured === true;
+  return serviceItem(service) && service.serviceDefinition?.workshopOnly !== true && service.featured === true;
 }
 
 function normalizeDuration(definition = {}, service = {}) {
@@ -35,14 +35,54 @@ function normalizeDuration(definition = {}, service = {}) {
   return { mode: "per_unit", minutes };
 }
 
-function normalizeCatalogService(service = {}) {
-  if (!serviceItem(service)) return null;
+function catalogIdentity(service) {
+  if (!service || !serviceItem(service)) return null;
   const definition = service.serviceDefinition;
   if (!definition || typeof definition !== "object" || Array.isArray(definition)) return null;
 
   const bookingCode = cleanText(definition.bookingCode || service.bookingCode || service.id, 120);
   const label = cleanText(service.name || definition.label || bookingCode, 180);
-  if (!bookingCode || !label) return null;
+  return bookingCode && label ? { bookingCode, label } : null;
+}
+
+// Workshop services retain their active commercial code claim, even though
+// they must never acquire a visit duration through a catalog or legacy preset.
+function catalogBookingCode(service) {
+  return catalogIdentity(service)?.bookingCode || "";
+}
+
+// A service ID is authoritative. A workshop may share a name or booking code
+// with an unrelated visit's ID. Only use active code/name fallbacks without
+// an exact record. null means forbidden, "" an unlinked legacy preset.
+function legacyVisitServiceId(services, { serviceId, presetServiceId, presetId, label }) {
+  const ids = [serviceId, presetServiceId].map((value) => cleanText(value, 120)).filter(Boolean);
+  for (const id of ids) {
+    const exact = services.find((service) => cleanText(service.id, 120) === id);
+    if (exact) return exact.serviceDefinition?.workshopOnly === true ? null : id;
+  }
+
+  const code = cleanText(presetId, 120);
+  const workshop = services.filter((service) => service.active !== false && service.serviceDefinition?.workshopOnly === true);
+  if (workshop.some((service) => {
+    const bookingCode = catalogBookingCode(service);
+    return bookingCode && (bookingCode === code || ids.includes(bookingCode));
+  })) return null;
+
+  if (label) {
+    const name = normalizeText(label);
+    const visit = services.find((service) => serviceItem(service) && service.serviceDefinition?.workshopOnly !== true &&
+      normalizeText(service.name) === name);
+    if (visit) return cleanText(visit.id, 120);
+    if (workshop.some((service) => normalizeText(service.name) === name)) return null;
+  }
+  return ids[0] || "";
+}
+
+function normalizeCatalogService(service = {}) {
+  const identity = catalogIdentity(service);
+  if (!identity || service.serviceDefinition.workshopOnly === true) return null;
+  const { bookingCode, label } = identity;
+  const definition = service.serviceDefinition;
 
   const duration = normalizeDuration(definition, service);
   return {
@@ -93,11 +133,8 @@ function compactLegacyPreset(item = {}, services = []) {
   const id = cleanText(item.id, 120);
   if (!id || item.active === false) return null;
   const label = cleanText(item.label || id, 180);
-  const matchingService = services.find((service) => {
-    if (!serviceItem(service)) return false;
-    if (cleanText(service.id, 120) === cleanText(item.serviceId, 120)) return true;
-    return normalizeText(service.name) === normalizeText(label);
-  });
+  const serviceId = legacyVisitServiceId(services, { serviceId: item.serviceId, presetId: id, label });
+  if (serviceId === null) return null;
   return {
     id,
     label,
@@ -105,7 +142,7 @@ function compactLegacyPreset(item = {}, services = []) {
     durationMinutesPerUnit: boundedInteger(item.durationMinutesPerUnit, 60, 30, 720),
     durationMode: item.perUnit === false ? "fixed" : "per_unit",
     active: true,
-    serviceId: cleanText(matchingService?.id || item.serviceId, 120),
+    serviceId,
     source: LEGACY_PRESET_SOURCE,
     serviceDefinitionVersion: 0,
   };
@@ -153,9 +190,11 @@ module.exports = {
   SERVICE_CATALOG_SOURCE,
   SERVICE_DEFINITION_VERSION,
   bookableCatalogPresets,
+  catalogBookingCode,
   catalogServicePresets,
   compactLegacyPreset,
   legacyPresetSettings,
+  legacyVisitServiceId,
   mergeBookablePresets,
   normalizeCatalogService,
   resolveCatalogService,

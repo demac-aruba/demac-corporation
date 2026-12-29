@@ -20,7 +20,7 @@ const {
   weekday,
 } = require("./bookingSchedulingPrimitives");
 const { candidateAvailability } = require("./bookingCapacityAvailability");
-const { resolveCatalogService } = require("./serviceCatalog");
+const { legacyVisitServiceId, resolveCatalogService } = require("./serviceCatalog");
 
 const CANONICAL_SCHEDULING_ENGINE_VERSION = 10;
 const CLIENT_OPTION_LIMIT = 2;
@@ -163,10 +163,18 @@ function exactPreset(data, workOrPresetId) {
       { presetId, serviceId: cleanText(work.serviceId, 120) },
     );
   }
-  const matchingService = (data.services || []).find((service) => (
-    cleanText(service.id, 120) === cleanText(work.serviceId, 120)
-    || normalizeText(service.name) === normalizeText(preset.label || presetId)
-  ));
+  // Independent Scheduling Work Types already resolved above. A legacy
+  // preset must not turn a workshop charge into visit time by ID or name.
+  const serviceId = legacyVisitServiceId(data.services || [], {
+    serviceId: work.serviceId, presetServiceId: preset.serviceId, presetId, label: preset.label || presetId,
+  });
+  if (serviceId === null) {
+    throw new BookingAuthorityError(
+      BOOKING_ERROR_CODES.INVALID_REQUEST,
+      "Workshop-only services cannot be scheduled as visit work.",
+      { presetId, serviceId: cleanText(work.serviceId, 120) },
+    );
+  }
   return {
     id: presetId,
     label: cleanText(preset.label || presetId, 180),
@@ -174,7 +182,7 @@ function exactPreset(data, workOrPresetId) {
     durationMinutesPerUnit: Math.max(30, Number(preset.durationMinutesPerUnit || 60)),
     durationMode: preset.perUnit === false ? "fixed" : "per_unit",
     allocation: null,
-    serviceId: cleanText(matchingService?.id || work.serviceId, 120),
+    serviceId,
     source: "appointment_work_presets",
     serviceDefinitionVersion: 0,
   };
@@ -590,14 +598,8 @@ function selectClientOptions(options) {
 }
 
 function serviceIdForRequest(request, preset, services = []) {
-  if (cleanText(preset?.serviceId, 120)) return cleanText(preset.serviceId, 120);
-  const explicit = cleanText(
-    request.workLines?.find((line) => line.serviceId)?.serviceId,
-    120,
-  );
-  if (explicit) return explicit;
-  const exact = services.find((service) => normalizeText(service.name) === normalizeText(preset.label));
-  return cleanText(exact?.id, 120);
+  const serviceId = cleanText(preset?.serviceId, 120) || cleanText(request.workLines?.find((line) => line.serviceId)?.serviceId, 120);
+  return legacyVisitServiceId(services, { serviceId, label: serviceId ? "" : preset.label }) || "";
 }
 
 function sortAllocationCandidates(candidates, allocation) {
