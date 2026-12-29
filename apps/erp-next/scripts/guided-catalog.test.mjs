@@ -7,7 +7,7 @@ const browser = buildSync({
   entryPoints: ['../components/commercial/guided-catalog.ts'],
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
-const { guidedMatches, guidedAlternatives, isGuidedEquipment, itemCapacity } = await import('data:text/javascript;base64,' +
+const { guidedMatches, guidedAlternatives, guidedOptions, isGuidedEquipment, itemCapacity } = await import('data:text/javascript;base64,' +
   Buffer.from(browser.outputFiles[0].contents).toString('base64'));
 
 const service = (id, name, extra) => ({ id, name, itemType: 'Servicio', active: true, basePrice: null, ...extra });
@@ -111,6 +111,52 @@ test('workshop treatment and add-ons exclude lookalikes and incompatible sizes',
 });
 
 const alternatives = (items, kind, filters) => guidedAlternatives(items, { kind, ...filters }).map(item => item.id);
+
+test('split choices keep exact IDs first and short labels require operator confirmation for each floor', () => {
+  const generic = service('generic', '12K Split Unit Service');
+  const regular = service('regular', '12K BTU Split Units Regular Service - Ground Floor');
+  const exact = service('exact', '12K Split Standard Service - Ground Floor');
+  const another = service('another', exact.name);
+  const deep = service('deep', '12K Split Unit Service', { category: 'Deep Cleaning' });
+  const tariff = service('tariff', 'Split maintenance', { serviceDefinition: { pricingRuleKind: 'deep_cleaning' } });
+  const standard = service('standard', 'Split maintenance', { pricingDefinition: { ruleKind: 'standard_service' } });
+  const catalog = [generic, deep, regular, exact, tariff, standard, another];
+  const ground = { btu: 12000, location: 'ground' };
+  const second = { ...ground, location: 'second' };
+  assert.deepEqual(guidedOptions(catalog, { ...ground, kind: 'standard' }), {
+    matches: [exact, another], options: [exact, another, generic, regular, standard],
+  });
+  assert.deepEqual(guidedOptions(catalog, { ...second, kind: 'standard' }), {
+    matches: [], options: [generic, standard],
+  });
+  for (const where of [ground, second]) {
+    assert.deepEqual(guidedOptions(catalog, { ...where, kind: 'deep' }), { matches: [], options: [deep, tariff] });
+  }
+});
+
+test('neither short labels nor company rules override conflicting floors, scope, job or capacity', () => {
+  const name = '12K BTU Split Unit Service';
+  const items = [
+    service('wrong-floor', name + ' - First Floor'),
+    service('floor-in-booking', name, { bookingCode: '12k_standard_service_first_floor' }),
+    service('floor-in-category', name, { category: 'Deep Cleaning Second Floor' }),
+    service('floor-in-sku', name, { sku: '12K-ROOFTOP' }),
+    service('wrong-size', name, { sku: '18K' }),
+    service('wrong-size-category', name, { category: '18K Deep Cleaning' }),
+    service('wrong-size-deep', name, { bookingCode: '18k_deep_cleaning' }),
+    service('mismatch', name, { pricingRuleKind: 'standard_service', category: 'Deep Cleaning' }),
+    service('mixed', name + ' Standard / Deep Cleaning'),
+    service('repairs', name + ' Repairs', { pricingRuleKind: 'standard_service' }),
+    service('repair-category', name, { category: 'Repairs', pricingRuleKind: 'deep_cleaning' }),
+    service('check', name + ' diagnostic'), service('part', name + ' compressor'),
+    service('inactive', name, { active: false }), product('product', name),
+    service('install', name + ' Installation'), service('removal', name + ' Removal'),
+    service('commercial', name, { category: 'Cassette' }), service('unknown', 'Other service'),
+  ];
+  for (const kind of ['standard', 'deep']) {
+    assert.deepEqual(guidedOptions(items, { kind, btu: 12000, location: 'ground' }), { matches: [], options: [] });
+  }
+});
 
 test('manual fallback can fill omitted details but never override an explicit location, type or capacity', () => {
   const items = [

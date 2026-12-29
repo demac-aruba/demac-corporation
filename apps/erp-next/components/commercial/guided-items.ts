@@ -1,7 +1,7 @@
 import type { CatalogItem } from '../../lib/service-catalog';
 import { needsCapacity } from '../../lib/catalog-price-mode';
 import { blankRow, type Row } from './document-drafts';
-import { guidedAlternatives, guidedMatches, itemCapacity, type GuidedKind, type GuidedLocation } from './guided-catalog';
+import { guidedOptions, itemCapacity, nameShowsSize, type GuidedKind, type GuidedLocation } from './guided-catalog';
 import type { CommercialDocument } from './documents-types';
 
 export const objections = {
@@ -59,7 +59,22 @@ export function supportTip(v: Selection) {
   return 'Floor-mounted? Consider PVC risers. For wall mounts, offer the Heavy Duty upgrade.';
 }
 
-export function resolveSlots(v: Selection, catalog: CatalogItem[]) {
+// Reuse only within the current catalog snapshot. Changing quantities or switching
+// tabs never needs another full catalog scan for an unchanged service and location.
+export function slotResolver(catalog: CatalogItem[]) {
+  const cache = new Map<string, ReturnType<typeof guidedOptions>>();
+  const lookup: typeof guidedOptions = (items, query) => {
+    const key = JSON.stringify(query);
+    const known = cache.get(key);
+    if (known) return known;
+    const found = guidedOptions(items, query);
+    cache.set(key, found);
+    return found;
+  };
+  return (v: Selection) => resolveSlots(v, catalog, lookup);
+}
+
+export function resolveSlots(v: Selection, catalog: CatalogItem[], lookup = guidedOptions) {
   const f = v.family, result: Slot[] = [];
   const sizes = Object.keys(v.sizes).map(Number).filter(n => v.sizes[n] > 0);
   const btu = sizes[0];
@@ -67,9 +82,8 @@ export function resolveSlots(v: Selection, catalog: CatalogItem[]) {
   const add = (role: Role, kind: GuidedKind, label: string, qty: number, size?: number, key: string = role) => {
     const loc = split(f) || kind === 'install' || role !== 'main' ? location : undefined;
     const query = { kind, btu: size, extended: kind === 'install' ? v.installation === 'extended' : undefined };
-    const matches = guidedMatches(catalog, { ...query, location: loc });
     // A generic item without a floor is never selected silently in place of a specific rate.
-    const options = [...matches, ...guidedAlternatives(catalog, { ...query, location: loc })];
+    const { matches, options } = lookup(catalog, { ...query, location: loc });
     const id = v.picks[key];
     const item = id ? options.find(i => i.id === id) : matches.length === 1 ? matches[0] : undefined;
     result.push({ role, key, label, qty, btu: size, matches, options, item });
@@ -124,9 +138,11 @@ export function applySelection(start: Start, v: Selection, slots: Slot[], rows: 
     const prefix = (size?: number, floor?: Location, mode?: Guidance['installation']) => {
       const place = (split(v.family) || installation) && floor ? locations[floor] : '';
       const service = installation && mode ? (mode === 'extended' ? 'Extended' : 'Standard') : '';
-      return [size && !itemCapacity(item) && (role === 'main' || installation || role === 'coating')
-        ? (size / 1000) + 'K BTU' : '', service, place].filter(text =>
-          text && !item.name.toLowerCase().includes(text.toLowerCase())).join(' · ');
+      // A range, list or hidden SKU cannot tell the customer which split was serviced.
+      const showSize = size && (split(v.family) ? !nameShowsSize(item.name, size)
+        : !itemCapacity(item) && (role === 'main' || installation || role === 'coating'));
+      const context = [service, place].filter(text => text && !item.name.toLowerCase().includes(text.toLowerCase()));
+      return [size && showSize ? (size / 1000) + 'K BTU' : '', ...context].filter(Boolean).join(' · ');
     };
     const before = prior?.guided && prefix(prior.guided.capacity, prior.guided.location, prior.guided.installation);
     const after = prefix(btu, v.location, v.installation);

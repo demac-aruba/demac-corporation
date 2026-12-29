@@ -76,7 +76,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   const [form, setForm] = useState(() => initialValues(initial));
   const { rows, date, customerId, propertyId, term, notes, manualDueDate } = form;
   const [draft, setDraft] = useState<FormData | 'unreadable' | null>(null);
-  const [selector, setSelector] = useState<Start>();
+  const [selector, setSelector] = useState<Start & { minimized?: boolean }>();
   const quick = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState('');
   const [confirmPrice, setConfirmPrice] = useState(false);
@@ -354,10 +354,12 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
               onClick={addLine}><Icon name="plus" />Add line</button>}
           </div>
           {!appointmentId && <QuickItems open={selector?.family} disabled={busy || loading.catalog || !authorized || !!selector?.row}
-            onOpen={family => setSelector(selector?.family === family ? undefined : { family })} />}
+            onOpen={family => setSelector({ family })} />}
         </div>
-        {selector && <GuidedSelector key={selector.family + (selector.row?.key || '') + Boolean(selector.copy)}
-          start={selector} catalog={catalog} rows={rows} onClose={() => setSelector(undefined)}
+        {selector && <GuidedSelector key={selector.row?.key || 'new'}
+          start={selector} catalog={catalog} rows={rows}
+          onOpen={family => setSelector({ family })}
+          onClose={keep => setSelector(keep ? { ...selector, minimized: true } : undefined)}
           onApply={updated => { change({ rows: updated }); setSelector(undefined); }} />}
         <div className={s.panel + ' ' + s.sheet} hidden={!!selector} inert={!!selector}>
           {appointmentId ? <div className={s.fixedLines}>

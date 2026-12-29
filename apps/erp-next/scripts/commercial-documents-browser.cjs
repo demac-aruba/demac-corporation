@@ -23,6 +23,14 @@ const customers = [
   { id: 'company', company: 'Example Services', name: 'Test Contact', phone: '+297 000-0001' },
 ];
 const properties = [{ id: 'site', clientId: 'demo-client', name: 'Sitio de prueba' }];
+const floorServices = [
+  { id: 'ground12', name: 'Split Standard Service 12K · Ground Floor', basePrice: 125 },
+  { id: 'second18', name: 'Split Standard Service 18K · Second Floor', basePrice: 135 },
+  { id: 'roof24', name: 'Split Standard Service 24K · Rooftop', basePrice: 145 },
+  { id: 'third36', name: 'Split Standard Service 36K · Third Floor', basePrice: 175 },
+  { id: 'deepGround12', name: 'Split Deep Cleaning 12K · Ground Floor', basePrice: 195 },
+  { id: 'deepSecond12', name: 'Split Deep Cleaning 12K · Second Floor', basePrice: 195 },
+];
 const catalog = [
   { id: 'optima', name: 'Adina Optima 12K BTU', active: true, itemType: 'Producto', inventoryUse: 'equipment', basePrice: 699 },
   { id: 'coat', name: 'Workshop anti-corrosive coating 12K', active: true, itemType: 'Servicio', basePrice: 190 },
@@ -43,6 +51,7 @@ const catalog = [
   { id: 'split', name: 'Split de prueba', active: true, itemType: 'Producto', basePrice: 1000 },
   { id: 'wire', name: 'Cable de señal', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'm', basePrice: 10 },
   { id: 'mount', name: 'Bracket', sku: 'DEMO-BRACKET-67', active: true, itemType: 'Producto', inventoryUse: 'material', inventoryUnit: 'unidad', basePrice: 20 },
+  ...floorServices.map(service => ({ ...service, active: true, itemType: 'Servicio' })),
 ];
 const directory = { clients: customers, properties, services: catalog };
 const db = new TransactionalFirestore({
@@ -54,6 +63,7 @@ const db = new TransactionalFirestore({
     rubber:'parts-sales', rooftop:'labor-installation',
     split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
     matrix:'labor-split', tiered:'labor-split', standard24:'labor-split',
+    ...Object.fromEntries(floorServices.map(service => [service.id, 'labor-split'])),
   }).map(([catalogItemId,accountId]) => ['commercialWorkspaces/DEMAC/itemAccounts/' + catalogItemId, {catalogItemId,accountId,version:1}])),
   'users/demo-office': { role: 'admin', active: true },
   'businessSettings/company-service-pricing-rules': { version: 1, standardServiceSplit: [{ btu: 12000, price: 125 }] },
@@ -1542,6 +1552,83 @@ async function run() {
     await button('Add selection').click();
     await checkPreview('Invoice', 'Afl 125.00');
     assert.equal(documentCount(), issuedBefore);
+
+    // Keep the first invoice line while a second selection spans services, locations and a sale.
+    const count = name => panel.getByRole('spinbutton', { name, exact: true });
+    const selected = name => count(name + ' quantity');
+    const units = name => count(name + ' units');
+    await button('Standard Service').click();
+    await button('Multiple sizes').click();
+    await units('12K Ground Floor').fill('2');
+    for (const cell of ['18K Second Floor', '24K Rooftop', '36K Third Floor', '9K Ground Floor']) {
+      await units(cell).fill('1');
+    }
+    assert.ok(await button('Add selection').isDisabled(), 'No catalog rate for 9K ground');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await button('Deep Cleaning').click();
+    assert.equal(await selected('Standard Service 12K Ground Floor').inputValue(), '2');
+    assert.ok(await button('Add selection').isDisabled(), 'Switching tabs must not bypass a missing rate');
+    await button('Remove Standard Service 9K Ground Floor').click();
+    await selected('Standard Service 12K Ground Floor').fill('3');
+    await button('12K').click();
+    await button('Ground Floor').click();
+    await button('Second Floor').click();
+    await button('Multiple sizes').click();
+    assert.equal(await units('12K Ground Floor').inputValue(), '1');
+    assert.equal(await units('12K Second Floor').inputValue(), '1');
+    await units('36K Ground Floor').fill('1');
+    const generic = panel.getByRole('group', { name: 'Deep Cleaning 36K Ground Floor', exact: true })
+      .getByRole('combobox', { name: '36K catalog item', exact: true });
+    assert.ok(await button('Add selection').isDisabled(), 'A generic tariff needs manual confirmation');
+    await generic.selectOption('deep');
+    await button('Hide selector').click();
+    assert.ok(await button('Save').isDisabled());
+    await button('Resume selection').click();
+    assert.equal(await generic.inputValue(), 'deep');
+    await button('Sell AC').click();
+    assert.ok(await button('Add selection').isEnabled(), 'An empty tab must not create a charge');
+    await button('12K').click();
+    assert.ok(await button('Add selection').isDisabled(), 'An incomplete sale cannot be applied');
+    await button('N/A').click();
+    await button('No installation').click();
+    await button('No new support').click();
+    await button('Add another AC').click();
+    await button('12K').click();
+    await button('Standard · back-to-back').click();
+    await button('Rooftop').click();
+    await button('No new support').click();
+    assert.equal(await selected('Sell AC 12K #1').inputValue(), '1');
+    await selected('Sell AC 12K Rooftop #2').fill('2');
+    assert.equal(await units('Sell AC').inputValue(), '2');
+    await button('Remove Sell AC 12K Rooftop #2').click();
+    assert.equal(await selected('Sell AC 12K').inputValue(), '1');
+    await page.setViewportSize({ width: 1420, height: 940 });
+    await button('Standard Service').click();
+    await button('Standard Service').click();
+    assert.equal(await generic.inputValue(), 'deep');
+    assert.equal(await units('12K Ground Floor').inputValue(), '3');
+    await button('Subtract 12K Ground Floor units').click();
+    assert.equal(await selected('Standard Service 12K Ground Floor').inputValue(), '2');
+    assert.equal(await selected('Deep Cleaning 12K Ground Floor').inputValue(), '1');
+    assert.equal(await selected('Deep Cleaning 12K Second Floor').inputValue(), '1');
+    await panel.locator('[aria-live="polite"]').getByText('Afl 2,044.00', { exact: true }).waitFor();
+    await button('Add selection').click();
+    await checkPreview('Invoice', 'Afl 2,169.00');
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + '/api' && r.request().postDataJSON().action === 'quote_document'),
+      button('Review invoice').click(),
+    ]);
+    assert.equal(response.status(), 200);
+    const { data: { quote: reviewed } } = await response.json();
+    await button('Issue Invoice').waitFor();
+    assert.equal(reviewed.totalCents, 216900);
+    assert.deepEqual(reviewed.lines.map(l => [l.catalogItemId, l.quantity]).sort(), [
+      ['maintenance', 1], ['ground12', 2], ['second18', 1], ['roof24', 1], ['third36', 1],
+      ['deepGround12', 1], ['deepSecond12', 1], ['deep', 1], ['optima', 1],
+    ].sort());
+    assert.match(reviewed.lines.find(l => l.catalogItemId === 'deep').description, /Ground Floor/);
+    assert.equal(documentCount(), issuedBefore, 'A combined review must not issue an invoice');
+    console.log('PASS: Mixed floors, multiple sizes, shared selection, quantity edits, removal, catalog confirmation and combined quote.');
     console.log('PASS: Guided estimate, direct invoice, mobile, reconfiguration, upgrade and objection history, no decision data in the customer PDF.');
     assert.deepEqual(errors, []);
     console.log(
