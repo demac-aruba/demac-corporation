@@ -999,3 +999,42 @@
     grid-template-columns: 1fr;
   }
 }
+
+@media screen {
+  :global([data-erp-ui="field"]) .mobileHeader { background: var(--sd-navy); box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui="field"]) .mobileContent {
+    background: linear-gradient(140deg, var(--sd-green-soft), var(--sd-field) 42%, var(--sd-blue-soft));
+  }
+  :global([data-erp-ui="field"]) :is(.adminPreviewBar, .panel, .section, .workflowDisclosure, .moreOptions) {
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="field"]) .daySummary > div {
+    background: linear-gradient(125deg, var(--sd-surface) 32%, var(--status-tint, var(--sd-blue-soft)));
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="field"]) .daySummary > div:nth-child(2) { --status-tint: var(--sd-green-soft); }
+  :global([data-erp-ui="field"]) .daySummary > div:nth-child(3) { --status-tint: var(--sd-purple-soft); }
+  :global([data-erp-ui="field"]) .daySummary > div:nth-child(4) { --status-tint: var(--sd-amber-soft); }
+  :global([data-erp-ui="field"]) .panelHead {
+    background: linear-gradient(110deg, var(--sd-blue-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui="field"]) .nextPanel .panelHead {
+    background: linear-gradient(110deg, var(--sd-green-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui="field"]) :is(.primary, .primaryWorkAction) {
+    color: #fff;
+    background: var(--sd-primary);
+    border-color: transparent;
+  }
+  :global([data-erp-ui="field"]) :is(.primaryWorkAction, .jobFeatured .primary) { background: var(--sd-confirm); }
+  :global([data-erp-ui="field"]) :is(.flowStepComplete, .syncBadge) {
+    color: var(--sd-green);
+    background: var(--sd-green-soft);
+  }
+  :global([data-erp-ui="field"]) :is(.select, .textarea) { background: var(--sd-field); }
+  :global([data-erp-ui="field"]) .workflowDisclosure[open] > summary {
+    color: var(--sd-blue);
+    background: var(--sd-blue-soft);
+    border-radius: 14px 14px 0 0;
+  }
+}

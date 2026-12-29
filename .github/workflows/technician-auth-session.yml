@@ -3,9 +3,13 @@ on:
   pull_request:
     paths:
       - 'apps/erp-next/components/auth/**'
+      - 'apps/erp-next/components/erp-shell.*'
+      - 'apps/erp-next/components/erp-workspace.css'
+      - 'apps/erp-next/components/erp-palette.css'
       - 'apps/erp-next/lib/firebase/**'
       - 'apps/erp-next/scripts/auth-session-*'
       - 'apps/erp-next/scripts/auth-tabs-browser.cjs'
+      - 'apps/erp-next/scripts/commercial-live-browser.cjs'
       - 'apps/erp-next/app/login/**'
       - 'apps/erp-next/lib/quickbooks-entry.ts'
       - 'apps/erp-next/lib/sidebar-navigation.ts'
@@ -59,6 +63,13 @@ jobs:
         run: |
           npm run build --prefix apps/erp-next
           node apps/erp-next/scripts/auth-tabs-browser.cjs
+      - name: Exercise the commercial navigation as owner and auditor on the same local export
+        env:
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-erp-tabs
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/auth-tools/node_modules/playwright
+        run: |
+          npm ci --prefix functions --ignore-scripts --no-audit --no-fund
+          node apps/erp-next/scripts/commercial-live-browser.cjs
       - name: Preserve regression results and fixture screenshots
         if: always()
         uses: actions/upload-artifact@v4

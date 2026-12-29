@@ -206,3 +206,35 @@
 @media(max-width:760px){.rollBuilder{grid-template-columns:minmax(0,1fr)}.countInputs{grid-template-columns:repeat(2,minmax(0,1fr))}.countInputs button{grid-column:1/-1}}
 
 .mobileLocationMetrics strong, .summaryStats strong, .snapshotRow span { white-space: normal; overflow-wrap: anywhere; }
+
+@media screen {
+  :global([data-erp-ui="inventory"]) .page :is(.panel, .metricCard, .tabs, .mobileLocationCard, .mobileStockList) {
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="inventory"]) .metricCard {
+    background: linear-gradient(115deg, var(--sd-surface), var(--sd-field));
+  }
+  :global([data-erp-ui="inventory"]) .panelHead,
+  :global([data-erp-ui="inventory"]) .toolDrawer > header {
+    background: linear-gradient(112deg, var(--sd-blue-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui="inventory"]) .snapshotHead { background: var(--sd-navy); color: white; }
+  :global([data-erp-ui="inventory"]) .workspaceVisual {
+    background: linear-gradient(125deg, var(--sd-blue-soft), var(--sd-field));
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui="inventory"]) .warehouseVisual { background: linear-gradient(125deg, var(--sd-green-soft), var(--sd-field)); }
+  :global([data-erp-ui="inventory"]) .officeVisual { background: linear-gradient(125deg, var(--sd-purple-soft), var(--sd-field)); }
+  :global([data-erp-ui="inventory"]) .page :is(.primary, .addToolButton) {
+    background: var(--sd-confirm) !important;
+    border-color: transparent !important;
+  }
+  :global([data-erp-ui="inventory"]) .tabs .activeTab {
+    background: var(--sd-primary) !important;
+    color: white !important;
+  }
+  :global([data-erp-ui="inventory"]) .mobileLocationNav .mobileLocationActive { background: var(--sd-primary); color: white; }
+  :global([data-erp-ui="inventory"]) .mobilePageHeader > button { background: var(--sd-confirm); color: white; }
+  :global([data-erp-ui="inventory"]) :is(.alertChip, .attention, .pending, .warnValue) { color: var(--sd-amber); }
+  :global([data-erp-ui="inventory"]) :is(.modalBackdrop, .toolDrawerBackdrop) { background: var(--sd-scrim); }
+}

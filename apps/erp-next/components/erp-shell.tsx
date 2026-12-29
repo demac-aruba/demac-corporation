@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { Bell, ChevronDown, Moon, Search, Sun } from 'lucide-react';
 import { ErpNavIcon } from './erp-nav-icon';
 import './erp-shell.css';
+import './erp-workspace.css';
+import './erp-field.css';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { TextSizeControl } from '@/components/accessibility/text-size-control';
@@ -14,7 +16,7 @@ import { MONITOR_PATH } from '@/lib/messaging-monitor-types';
 import { commercialWorkspaceEnabled } from '@/lib/navigation';
 import { sidebarGroups } from '@/lib/sidebar-navigation';
 
-function ThemeControl({ icons }: { icons: boolean }) {
+function ThemeControl() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
@@ -30,8 +32,8 @@ function ThemeControl({ icons }: { icons: boolean }) {
 
   return (
     <div className="theme-control" aria-label="Theme">
-      <button className={theme === 'light' ? 'active' : ''} onClick={() => apply('light')} type="button">{icons && <Sun size={16} aria-hidden />}Light</button>
-      <button className={theme === 'dark' ? 'active' : ''} onClick={() => apply('dark')} type="button">{icons && <Moon size={16} aria-hidden />}Dark</button>
+      <button className={theme === 'light' ? 'active' : ''} onClick={() => apply('light')} type="button"><Sun size={16} aria-hidden />Light</button>
+      <button className={theme === 'dark' ? 'active' : ''} onClick={() => apply('dark')} type="button"><Moon size={16} aria-hidden />Dark</button>
     </div>
   );
 }
@@ -127,13 +129,15 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const documents = liveCommercial && (currentPath === '/invoices' || currentPath === '/estimates');
   const workspaceStyle = documents ? (currentPath === '/invoices' ? 'invoice' : 'estimate')
     : currentPath === '/scheduling' ? 'schedule' : undefined;
+  // Keep the three original themes intact. Other workspaces share the ERP palette.
+  const workspace = workspaceStyle ? undefined : currentPath.slice(1);
   const alertCount = visibleNotifications.length + (monitor.available && monitor.health !== 'healthy' ? 1 : 0);
   const technicianFieldShell = principal.role === 'technician'
     && (pathname === '/field' || Boolean(pathname?.startsWith('/field/')));
 
   if (technicianFieldShell) {
     return (
-      <div className="technician-frame">
+      <div className="technician-frame" data-erp-ui={workspace}>
         {/* The Field portal exposes personal sign-out in its own Profile tab. */}
 
         <div className="technician-content">{children}</div>
@@ -142,7 +146,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
   }
 
   return (
-    <div className="erp-frame" data-workspace-style={workspaceStyle}>
+    <div className="erp-frame" data-workspace-style={workspaceStyle} data-erp-ui={workspace}>
       <aside className={`erp-sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="brand-block">
           <div className="brand-mark">D</div>
@@ -187,7 +191,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
         <header className="erp-topbar">
           <button className="menu-trigger" type="button" onClick={() => setSidebarOpen((value) => !value)} aria-label="Open navigation">☰</button>
           <label className="global-search" onClick={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }}>
-            <span>{workspaceStyle ? <Search size={19} aria-hidden /> : '⌕'}</span>
+            <span><Search size={19} aria-hidden /></span>
             <input aria-label="Global search" value={query} onFocus={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }} onChange={(event) => setQuery(event.target.value)} placeholder="Search modules, customers, work orders, invoices..." />
             <kbd>⌘ K</kbd>
           </label>
@@ -195,10 +199,10 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
             {documents && <div className="commercial-live-note" role="note" tabIndex={0}>
               <strong>Live</strong><span>Saved transactions update DEMAC records.</span>
             </div>}
-            <MessagingMonitorChip /><ThemeControl icons={Boolean(workspaceStyle)} />
+            <MessagingMonitorChip /><ThemeControl />
             <div className="notification-anchor">
               <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>
-                {workspaceStyle ? <Bell size={21} aria-hidden /> : '◌'}{(!workspaceStyle || alertCount > 0) && <b>{alertCount}</b>}
+                <Bell size={21} aria-hidden />{(!workspaceStyle || alertCount > 0) && <b>{alertCount}</b>}
               </button>
               {notificationsOpen ? (
                 <div className="notification-popover">
@@ -221,7 +225,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
               <button className="owner-chip" type="button" aria-label="Account and session" aria-expanded={sessionOpen} onClick={() => { setSessionOpen((current) => !current); setNotificationsOpen(false); setCommandOpen(false); }} style={{ border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}>
                 <div className="avatar">{initials(principal.displayName)}</div>
                 <div><strong>{principal.displayName}</strong><span>{status === 'loading' ? 'Checking session…' : principalRoleLabel(principal)}</span></div>
-                {workspaceStyle && <ChevronDown size={16} aria-hidden />}
+                <ChevronDown size={16} aria-hidden />
               </button>
               {sessionOpen ? <div className="session-popover"><header><strong>{principal.displayName}</strong><span>{principalRoleLabel(principal)}</span></header><div><span>Security mode</span><strong>Firebase authenticated</strong></div><div><span>Firebase client</span><strong>{firebaseConfigured ? 'Configuration detected' : 'Configuration unavailable'}</strong></div><TextSizeControl compact /><button className="danger" type="button" onClick={logout}>Sign out securely</button></div> : null}
             </div>

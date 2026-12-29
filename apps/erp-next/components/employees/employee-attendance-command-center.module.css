@@ -611,3 +611,59 @@
 .calendarColumn { min-width: 0; }
 .dailyBreakdownTable { min-width: 560px; }
 .dailyBreakdownTable tfoot { font-weight: 750; background: var(--surface-2, #f4f8fd); }
+
+@media screen {
+  :global([data-erp-ui="employees"]) .workspace {
+    --ink: var(--sd-ink);
+    --line: var(--sd-line);
+    --panel: var(--sd-surface);
+    --accent: var(--sd-blue);
+    --att-blue: var(--sd-blue);
+    --att-ink: var(--sd-ink);
+    --att-muted: var(--sd-dim);
+    --att-line: var(--sd-line);
+    --att-soft: var(--sd-field);
+  }
+  :global([data-erp-ui]) .breadcrumb span { color: var(--sd-dim); }
+  :global([data-erp-ui]) .tabs button { color: var(--sd-dim); }
+  :global([data-erp-ui]) .tabs :is(.activeTab, button:hover) {
+    background: var(--sd-blue-soft);
+    border-radius: 10px 10px 0 0;
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) :is(.periodSelector, .employeeStrip, .calendarCard, .dailyCard, .advanceLedger, .advanceFormCard, .metricCard) {
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) :is(.calendarToolbar, .sectionHeader, .employeeStrip) {
+    background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui]) .weekHeader { background: var(--sd-navy); color: white; }
+  :global([data-erp-ui]) .weekHeader span { border-color: #ffffff29; }
+  :global([data-erp-ui]) .daySelected { background: var(--sd-blue-soft); box-shadow: inset 0 0 0 2px var(--sd-blue); }
+  :global([data-erp-ui]) .daySelected::after { background: var(--sd-blue); }
+  :global([data-erp-ui]) :is(.periodSelector button, .squareButton, .rangesIcon) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) :is(.dayState, .statusChip)[data-tone='Present'] { color: var(--sd-green); }
+  :global([data-erp-ui]) :is(.dayState, .statusChip)[data-tone='Late'] { color: var(--sd-amber); }
+  :global([data-erp-ui]) :is(.dayState, .statusChip)[data-tone='Vacation'] { color: var(--sd-blue); }
+  :global([data-erp-ui]) :is(.dayState, .statusChip)[data-tone='Day Off'] { color: var(--sd-dim); }
+  :global([data-erp-ui]) :is(.dayState, .statusChip):is([data-tone='Sick'], [data-tone='Absent']) { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); }
+  :global([data-erp-ui]) .statusChip[data-tone] {
+    border-color: color-mix(in srgb, currentColor 26%, var(--sd-surface));
+    background: color-mix(in srgb, currentColor 10%, var(--sd-surface));
+  }
+  :global([data-erp-ui]) .avatarLarge { background: var(--sd-primary); color: white; }
+  :global([data-erp-ui]) :is(.ghostButton, .viewBadge, .profileButton, .changeEmployee) { color: var(--sd-ink); background: var(--sd-surface); }
+  :global([data-erp-ui]) .saveButton { background: var(--sd-confirm); color: white; }
+  :global([data-erp-ui]) :is(.totalPill, .methodPill, .notice) { color: var(--sd-blue); background: var(--sd-blue-soft); border-color: var(--sd-line); }
+  :global([data-erp-ui]) :is(.activeStatus, .success) { color: var(--sd-green); }
+  :global([data-erp-ui]) .success { background: var(--sd-green-soft); }
+  :global([data-erp-ui]) .error { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); background: var(--danger-soft); }
+  :global([data-erp-ui]) :is(.dailyHeader strong, .field > span, .advanceTable td, .rangesCard p strong) { color: var(--sd-ink); }
+  :global([data-erp-ui]) :is(.metricSub, .metricLabel, .periodSelector > svg, .periodSelector span,
+    .miniStat span, .miniStat small, .employeeSubline, .dayNoRecord, .calendarLegend, .summaryRow,
+    .dailyHeader small, .dailyHeader span:not(.statusChip), .dailyHeader strong svg,
+    .advanceFormCard > p, .sectionHeader p, .rangesCard p, .empty) { color: var(--sd-dim); }
+}

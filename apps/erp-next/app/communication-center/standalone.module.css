@@ -39,3 +39,15 @@
 @media(max-width:1450px){.host>section>div:has(>aside[class*="inboxPanel"]){grid-template-columns:minmax(230px,255px) minmax(175px,195px) minmax(430px,1fr) minmax(275px,300px)!important}.host>section{padding:7px 9px 9px!important}}
 @media(max-width:1180px){.host>section>div:has(>aside[class*="inboxPanel"]){grid-template-columns:minmax(230px,260px) minmax(0,1fr) minmax(260px,290px)!important}.shell{overflow:auto}.host{overflow:visible}}
 @media(max-width:860px){.host>section>div:has(>aside[class*="inboxPanel"]){grid-template-columns:1fr!important;height:auto!important}.shell{overflow:auto}.host{overflow:visible}}
+
+@media screen {
+  .shell[data-erp-ui] .header { background: var(--sd-navy); border-color: #274970; }
+  .shell[data-erp-ui] .brand strong { color: white; }
+  .shell[data-erp-ui] .brand span { color: #c8dbf4; }
+  .shell[data-erp-ui] .mark { background: var(--sd-confirm); color: white; }
+  .shell[data-erp-ui] .status {
+    background: #146061;
+    border-color: #32958e;
+    color: #dcfff6;
+  }
+}

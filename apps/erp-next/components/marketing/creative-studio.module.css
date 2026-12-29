@@ -158,3 +158,24 @@
   .blocker { grid-template-columns: 1fr; }
   .blocker a, .blocker button { grid-column: 1; grid-row: auto; }
 }
+
+@media screen {
+  :global([data-erp-ui]) .workspace .hero {
+    border-radius: 18px;
+    border-color: var(--sd-line);
+    background: linear-gradient(118deg, var(--sd-surface) 20%, var(--sd-blue-soft) 77%, var(--sd-purple-soft));
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .workspace .metrics article {
+    background: linear-gradient(135deg, var(--sd-surface), var(--sd-blue-soft));
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .workspace .metrics article:nth-child(even) {
+    background: linear-gradient(135deg, var(--sd-surface), var(--sd-green-soft));
+  }
+  :global([data-erp-ui]) .workspace .panel { border-color: var(--sd-line); box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) .workspace .primaryButton { color: white; background: var(--sd-confirm); border-color: transparent; }
+
+  :global([data-erp-ui]) .heroActions .activeView { color: white; background: var(--sd-primary); }
+  :global([data-erp-ui]) .workspace .approveButton { color: white; background: var(--sd-confirm); }
+}

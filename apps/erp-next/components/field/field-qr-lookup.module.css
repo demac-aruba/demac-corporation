@@ -28,3 +28,8 @@
 @media (max-width: 600px) {
   .controls { grid-template-columns: 1fr; }
 }
+
+@media screen {
+  :global([data-erp-ui="field"]) .card { background: var(--sd-field); }
+  :global([data-erp-ui="field"]) .controls button { color: white; background: var(--sd-primary); border-color: transparent; }
+}

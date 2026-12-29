@@ -154,3 +154,16 @@
 @container (max-width: 32rem) {
   .receipt > .fields > .actions button { flex: 1 1 28%; min-height: 2.6rem; padding-inline: .3rem; white-space: normal; }
 }
+
+@media screen {
+  :global([data-erp-ui="payments"]) .workspace :global(.btn.primary) {
+    color: white;
+    border-color: transparent;
+    background: var(--sd-confirm);
+  }
+  :global([data-erp-ui="payments"]) .panel { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui="payments"]) .summary { background: var(--sd-green-soft); }
+  :global([data-erp-ui="payments"]) .entry { background: var(--sd-field); border-radius: 12px; }
+  :global([data-erp-ui="payments"]) .notice { background: var(--sd-blue-soft); }
+  :global([data-erp-ui="payments"]) .link { color: var(--sd-green); }
+}

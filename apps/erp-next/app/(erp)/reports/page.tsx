@@ -1,3 +1,4 @@
+import { ErpNavIcon } from '../../../components/erp-nav-icon';
 import { BrowserReportDelivery } from '../../../components/communications/browser-report-delivery';
 import { reportCatalog } from '@/lib/management-operations';
 
@@ -5,7 +6,7 @@ export default function ReportsPage() {
   return (
     <div className="mo-stack">
       <section className="page-head">
-        <div><div className="eyebrow">Reporting & Traceability</div><h1>Reports & Intelligence</h1><p>Role-specific reports that reconcile to source transactions, expose exceptions and support drill-down instead of disconnected spreadsheets.</p></div>
+        <div><div className="eyebrow">Reporting & Traceability</div><h1><ErpNavIcon href="/reports" />Reports & Intelligence</h1><p>Role-specific reports that reconcile to source transactions, expose exceptions and support drill-down instead of disconnected spreadsheets.</p></div>
         <div className="page-actions"><button className="btn" type="button">Scheduled Reports</button><button className="btn primary" type="button">+ Build Report</button></div>
       </section>
 

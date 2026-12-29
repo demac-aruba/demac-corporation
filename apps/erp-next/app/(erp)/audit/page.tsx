@@ -1,9 +1,10 @@
+import { ErpNavIcon } from '../../../components/erp-nav-icon';
 import { auditEvents } from '@/lib/system-governance';
 
 export default function AuditPage() {
   return (
     <div className="sg-stack">
-      <section className="page-head"><div><div className="eyebrow">Governance & Traceability</div><h1>Audit Log</h1><p>Significant business and security events remain attributable to an actor, timestamp, area, object and outcome instead of being silently overwritten.</p></div><div className="page-actions"><button className="btn" type="button">Export</button><button className="btn primary" type="button">Advanced Search</button></div></section>
+      <section className="page-head"><div><div className="eyebrow">Governance & Traceability</div><h1><ErpNavIcon href="/audit" />Audit Log</h1><p>Significant business and security events remain attributable to an actor, timestamp, area, object and outcome instead of being silently overwritten.</p></div><div className="page-actions"><button className="btn" type="button">Export</button><button className="btn primary" type="button">Advanced Search</button></div></section>
       <section className="sg-audit-summary"><article><span>Events Today</span><strong>42</strong><small>Preview event stream</small></article><article><span>Security Controls</span><strong>8</strong><small>Protected actions</small></article><article><span>Failed Actions</span><strong>0</strong><small className="sg-good">No critical failures</small></article><article><span>Retention</span><strong>Governed</strong><small>Immutable-event design</small></article></section>
       <section className="panel sg-audit-panel">
         <header className="panel-head"><div><h2>Recent System Events</h2><span>Actor · action · object · result</span></div><span>Latest first</span></header>

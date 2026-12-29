@@ -24,3 +24,10 @@
 .history table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .history td, .history th { padding: 9px; border-bottom: 1px solid var(--border, #d6e2f0); vertical-align: top; min-width: 70px; }
 @media (max-width: 500px) { .dialog { padding: 18px; } .row { grid-template-columns: 1fr; gap: 0; } }
+
+@media screen {
+  :global([data-erp-ui]) .dialog::backdrop { background: var(--sd-scrim); }
+  :global([data-erp-ui]) .dialog .primary { background: var(--sd-confirm); border-color: transparent; color: white; }
+  :global([data-erp-ui]) :is(.actions .danger, .error) { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); }
+  :global([data-erp-ui]) .error { background: var(--danger-soft); }
+}

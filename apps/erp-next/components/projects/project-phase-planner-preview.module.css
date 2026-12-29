@@ -26,3 +26,20 @@
 @media(max-width:640px){.workspace{gap:11px}.previewBanner{align-items:flex-start;flex-direction:column}.previewBanner>div:first-child{grid-template-columns:1fr}.previewBanner>div:first-child>span{grid-row:auto;justify-self:start;padding:6px 8px}.previewBanner>div:last-child{justify-content:flex-start}.pageHeader h1,.projectTitle h1{font-size:24px}.headerActions,.panelActions{display:grid;grid-template-columns:1fr 1fr;width:100%}.headerActions>*,.panelActions>*{width:100%}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.projectPickerBar{grid-template-columns:1fr}.projectPickerBar>*{border-right:0!important;border-bottom:1px solid var(--border)!important}.projectPickerBar>*:last-child{border-bottom:0!important}.tabs>span{display:none}.phaseRow{grid-template-columns:1fr 1fr}.phaseIdentity,.rowActions{grid-column:1/-1}.phaseRow>div{padding:8px}.phaseRow>div:not(.phaseIdentity):not(.rowActions){display:block!important}.phaseRow>div:not(.phaseIdentity):not(.rowActions)::before{content:attr(data-label);display:block;margin-bottom:4px;color:var(--muted);font-size:5.8px;text-transform:uppercase}.capacityStrip{grid-template-columns:1fr}.capacityStrip>div,.capacityStrip>div:first-child{grid-column:auto;border-right:0;border-bottom:1px solid var(--border)!important}.capacityStrip>div:last-child{border-bottom:0!important}.detailFooter{align-items:flex-start;flex-direction:column}.detailFooter>div:last-child{width:100%;justify-content:flex-end}.modal{max-height:100vh;border-radius:0}.overlay{padding:0}.modal>header{padding:14px}.modalBody,.templateGrid,.simpleForm{padding:13px}.formGrid{grid-template-columns:1fr}.formWide{grid-column:auto}.modal form>footer,.modalFooterOnly{padding:12px 13px}.scheduleFooter{display:grid!important;grid-template-columns:1fr 1fr!important}.scheduleFooter>span{display:none}.scheduleFooter>a{grid-column:1/-1}.jobMeta{grid-template-columns:1fr}.jobMeta>div{border-right:0;border-bottom:1px solid var(--border)}.jobMeta>div:last-child{border-bottom:0}.techActions{align-items:stretch;flex-direction:column}.techActions>*{width:100%}.techActions>span{display:none}.completionForm{grid-template-columns:1fr}.completionForm>*{grid-column:1!important}}
 @media(max-width:420px){.metrics{grid-template-columns:1fr}.headerActions,.panelActions{grid-template-columns:1fr}.rowActions{display:grid!important;grid-template-columns:1fr 1fr}.rowActions button{min-height:32px}.emptyState>div{display:grid;width:100%}.phaseSelect small{white-space:normal}.templateMeta{align-items:flex-start;flex-direction:column}}
 @media(prefers-reduced-motion:reduce){.primaryButton,.secondaryButton,.phaseRow{transition:none}.primaryButton:hover,.secondaryButton:hover{transform:none}}
+
+@media screen {
+  /* The planner dialogs also appear in the two live project workspaces. */
+  :global([data-erp-ui^="projects"]) .overlay { background: var(--sd-scrim); }
+  :global([data-erp-ui^="projects"]) .modal > header {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui^="projects"]) .modal :is(input:not([type=checkbox]), select, textarea) {
+    background-color: var(--sd-field);
+  }
+  :global([data-erp-ui^="projects"]) .modal .primaryButton {
+    background: var(--sd-confirm);
+    color: white;
+    border-color: transparent;
+  }
+  :global([data-erp-ui^="projects"]) .templateCard { box-shadow: var(--sd-shadow); }
+}

@@ -73,3 +73,14 @@
   }
   .actions { justify-content: flex-start; }
 }
+
+@media screen {
+  :global([data-erp-ui="finance/payroll"]) .page {
+    --ink: var(--sd-ink);
+    --line: var(--sd-line);
+    --panel: var(--sd-surface);
+  }
+  :global([data-erp-ui="finance/payroll"]) .breadcrumb { color: var(--sd-blue); }
+  :global([data-erp-ui="finance/payroll"]) .link { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui="finance/payroll"]) .link:hover { color: var(--sd-blue); border-color: var(--sd-blue); }
+}

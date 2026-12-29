@@ -166,3 +166,83 @@
   .profileActions { width: 100%; }
   .profileActions button { flex: 1; }
 }
+
+@media screen {
+  /* Preserve the directory, profile, and relationship columns at every breakpoint. */
+  :global([data-erp-ui]) .metricCard {
+    --accent: var(--sd-blue);
+    background: linear-gradient(115deg, var(--sd-surface) 30%, color-mix(in srgb, var(--accent) 8%, var(--sd-surface)));
+    border-color: color-mix(in srgb, var(--accent) 13%, var(--sd-line));
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .metricCard:nth-child(2) { --accent: var(--sd-green); }
+  :global([data-erp-ui]) .metricCard:nth-child(3) { --accent: var(--sd-purple); }
+  :global([data-erp-ui]) .metricCard:nth-child(4) { --accent: var(--sd-amber); }
+  :global([data-erp-ui]) .metricCard :is(span, strong) { color: var(--accent); }
+  :global([data-erp-ui]) :is(.workspace, .detailCard, .intelligenceCard, .recordsPanel) { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) :is(.customerRail, .intelligenceRail, .searchBox) { background: var(--sd-field); }
+  :global([data-erp-ui]) :is(.railHeader, .jobHead) {
+    background: var(--sd-navy);
+    color: white;
+  }
+  :global([data-erp-ui]) .railHeader > div > span { color: #d6e6f9; }
+  :global([data-erp-ui]) .liveBadge {
+    color: #99ffe4 !important;
+    background: #25d6a826;
+    font-size: 9px !important;
+  }
+  :global([data-erp-ui]) .liveBadge.errorBadge {
+    color: #ffd0d8 !important;
+    background: #ed546333;
+  }
+  :global([data-erp-ui]) .customerRowActive {
+    background: var(--sd-blue-soft);
+    box-shadow: inset 3px 0 var(--sd-blue);
+  }
+  :global([data-erp-ui]) :is(.customerAvatar, .centerState button, .intelligenceCard button) {
+    background: var(--sd-primary);
+    color: white;
+  }
+  :global([data-erp-ui]) .profileHeader {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 62%, var(--sd-blue-soft));
+  }
+  :global([data-erp-ui]) .profileIdentity > div:last-child { min-width: 0; }
+  :global([data-erp-ui]) .profileIdentity p { overflow-wrap: anywhere; }
+  :global([data-erp-ui]) .pageActions :global(.btn.primary),
+  :global([data-erp-ui]) :is(.heroAvatar, .profileActions .primaryAction) {
+    background: var(--sd-confirm);
+    border-color: transparent;
+    color: white;
+  }
+  :global([data-erp-ui]) .profileActions a {
+    box-shadow: var(--sd-shadow);
+    background: var(--sd-surface);
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) .profileActions a[href^="https://wa.me/"] { color: var(--sd-green); }
+  :global([data-erp-ui]) .summaryGrid article { overflow-wrap: anywhere; }
+  :global([data-erp-ui]) .tabs .tabActive {
+    background: var(--sd-blue-soft);
+    border-radius: 9px 9px 0 0;
+  }
+  :global([data-erp-ui]) :is(.cardHead, .recordsPanel > header) {
+    background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface));
+    border-radius: 14px 14px 0 0;
+  }
+  :global([data-erp-ui]) .timelineCard .cardHead {
+    background: linear-gradient(115deg, var(--sd-purple-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui]) .intelligenceTitle > span { background: linear-gradient(135deg, #8660ec, #6240b9); }
+  :global([data-erp-ui]) :is(.metricCard span, .metricCard em, .customerIdentity small, .profileIdentity p,
+    .cardHead span, .infoRows span, .assetRows small, .activityRow p, .activityRow time, .compactEmpty,
+    .intelligenceCard p, .intelligenceTitle small, .sourceNotice, .jobRow small, .recordsPanel > header p) {
+    font-size: 10px;
+  }
+  :global([data-erp-ui]) :is(.railHeader span, .summaryGrid span, .summaryGrid small,
+    .idLine span, .idLine b, .cardLabel, .jobHead) { font-size: 9px; }
+  :global([data-erp-ui]) :is(.customerIdentity strong, .tabs button, .profileActions a, .profileActions button,
+    .cardHead strong, .intelligenceTitle strong, .intelligenceCard > strong, .searchBox input,
+    .infoRows strong, .assetRows strong, .activityRow strong, .jobRow strong) {
+    font-size: 11px;
+  }
+}

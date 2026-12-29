@@ -35,3 +35,12 @@
 .confirm > div { display: flex; gap: 12px; }
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } .form { order: -1; } }
 @media (max-width: 500px) { .ledger, .form { padding: 14px; } .formRow { grid-template-columns: 1fr; gap: 0; } .period { gap: 7px; } }
+
+@media screen {
+  :global([data-erp-ui]) :is(.ledger, .form, .confirm) { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) :is(.amount, .eyebrow) { color: var(--sd-blue); }
+  :global([data-erp-ui]) .panel .primary { background: var(--sd-confirm); border-color: transparent; color: white; }
+  :global([data-erp-ui]) :is(.active, .success) { color: var(--sd-green); background: var(--sd-green-soft); }
+  :global([data-erp-ui]) .voided { color: var(--sd-dim); background: var(--sd-field); }
+  :global([data-erp-ui]) .error { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); background: var(--danger-soft); }
+}

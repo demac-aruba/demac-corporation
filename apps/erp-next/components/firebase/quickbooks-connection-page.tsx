@@ -88,7 +88,7 @@ export function QuickBooksConnectionPage({ intent }: { intent: Intent }) {
   const signedIn = mode === 'firebase' && status === 'ready' && principal.active;
   const authorized = signedIn && principal.role === 'super_admin';
   const target = `/quickbooks/${intent}/`;
-  return <main className={styles.page}><article className={styles.card}>
+  return <main className={styles.page} data-erp-ui="quickbooks/connection"><article className={styles.card}>
     <header><span className={styles.eyebrow}>DEMAC ERP · QuickBooks Online</span><h1>{intent === 'connect' ? 'Conectar QuickBooks con DEMAC' : 'Gestionar la desconexión de QuickBooks'}</h1>
       <p>Acceso interno de DEMAC Professional Cooling Solutions.</p></header>
     {intent === 'disconnect' ? <p>Si retiraste la autorización desde QuickBooks, vuelve a conectar cuando quieras restablecerla. Para desconectar desde el ERP, inicia sesión y confirma la operación. Abrir esta página no cambia tu conexión ni elimina facturas, pagos o gastos.</p> : <p>Autoriza la empresa de DEMAC desde tu cuenta de QuickBooks y confirma su identidad. Esta etapa no activa la sincronización contable.</p>}

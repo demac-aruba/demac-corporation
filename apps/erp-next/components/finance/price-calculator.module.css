@@ -102,3 +102,15 @@
 .table .discount small { font-size:11px; }
 .table .discount .inputError { overflow-wrap:anywhere; }
 .table input[aria-invalid="true"] { border-color:var(--danger); }
+
+@media screen {
+  :global([data-erp-ui="purchasing/calculations"]) .panel { box-shadow: var(--sd-shadow); border-radius: 16px; }
+  :global([data-erp-ui="purchasing/calculations"]) .page .primary {
+    background: var(--sd-confirm);
+    border-color: transparent;
+    color: white;
+  }
+  :global([data-erp-ui="purchasing/calculations"]) .viewSwitch button[aria-pressed="true"] { background: var(--sd-blue-soft); }
+  :global([data-erp-ui="purchasing/calculations"]) .summaryFunds [data-fund="marketing"] { background: var(--sd-purple-soft); }
+  :global([data-erp-ui="purchasing/calculations"]) .notice { background: var(--sd-blue-soft); color: var(--sd-ink); }
+}

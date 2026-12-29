@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from '../erp-nav-icon';
 import { useEffect, useMemo, useState } from 'react';
 import {
   activeStaffAbsence,
@@ -67,7 +68,7 @@ export function CanonicalTechniciansPanel() {
   )).length;
 
   return <div className="fa-stack">
-    <section className="page-head"><div><div className="eyebrow">Field Workforce · Canonical</div><h1>Technicians</h1><p>Technician and helper Van assignments are derived from the same canonical Van crew profiles used by Scheduling. Employee profiles do not own a second Van assignment.</p></div><div className="page-actions"><button className="btn" type="button" onClick={() => void refresh()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh Live Data'}</button></div></section>
+    <section className="page-head"><div><div className="eyebrow">Field Workforce · Canonical</div><h1><ErpNavIcon href="/technicians" />Technicians</h1><p>Technician and helper Van assignments are derived from the same canonical Van crew profiles used by Scheduling. Employee profiles do not own a second Van assignment.</p></div><div className="page-actions"><button className="btn" type="button" onClick={() => void refresh()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh Live Data'}</button></div></section>
     {error ? <section className="panel"><strong>Unable to load canonical workforce</strong><p>{error}</p></section> : null}
     <section className="fa-metrics"><article><span>Active Field Staff</span><strong>{fieldStaff.length}</strong><small className="fa-good">Firestore staffProfiles</small></article><article><span>Authorized Drivers</span><strong>{drivers}</strong><small>canDriveVan</small></article><article><span>Helpers / Support</span><strong>{helpers}</strong><small>Regular + third helper roles</small></article><article><span>Unavailable Today</span><strong>{unavailable}</strong><small>{today}</small></article></section>
     <section className="panel fa-table-panel"><header className="panel-head"><div><h2>Canonical Technician & Helper Roster</h2><span>Van assignment derives from the Van profile</span></div><span>LIVE</span></header><div className="fa-table fa-tech-table"><div className="fa-row fa-head"><span>Employee / Role</span><span>Regular Van</span><span>Skills</span><span>Availability</span><span>Driver</span><span>Source</span></div>{fieldStaff.map((profile) => {

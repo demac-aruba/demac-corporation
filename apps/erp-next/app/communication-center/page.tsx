@@ -1,3 +1,5 @@
+import '@fontsource-variable/inter/wght.css';
+import '../../components/erp-standalone.css';
 import { AccessibilityTextProvider } from '@/components/accessibility/text-size-provider';
 import { AuthGate } from '@/components/auth/auth-gate';
 import { CommunicationCenter } from '@/components/communications/communication-center';
@@ -7,7 +9,7 @@ export default function StandaloneCommunicationCenterPage() {
   return (
     <AuthGate>
       <AccessibilityTextProvider>
-        <main className={styles.shell}>
+        <main className={styles.shell} data-erp-ui="communication-center">
           <header className={styles.header}>
             <div className={styles.brand}>
               <span className={styles.mark}>WA</span>

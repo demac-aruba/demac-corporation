@@ -212,3 +212,93 @@
 
 .portal,.detailFrame { color-scheme:light; --text:#152e50; --muted:#526987; --surface:#fff; --surface-2:#f3f7fc; --border:#dbe6f2; --brand:#0768d0; --brand-soft:#e8f3ff; --success:#197745; --danger:#b43840; }
 .detailFrame input,.detailFrame select,.detailFrame textarea { font-size:16px; min-height:44px; }
+
+/* The standalone technician portal uses the shared colors without changing its touch layout. */
+@media screen {
+  :global([data-erp-ui="field"]) :is(.portal, .detailFrame) {
+    --text: var(--sd-ink);
+    --muted: var(--sd-dim);
+    --surface: var(--sd-surface);
+    --surface-2: var(--sd-field);
+    --border: var(--sd-line);
+    --brand: var(--sd-blue);
+    --brand-soft: var(--sd-blue-soft);
+    --success: var(--sd-green);
+    --danger: inherit;
+    color-scheme: inherit;
+    font-family: inherit;
+    color: var(--sd-ink);
+    background: linear-gradient(140deg, var(--sd-green-soft), var(--sd-field) 56%, var(--sd-blue-soft));
+  }
+  :global([data-erp-ui="field"]) :is(.surface, .detailSurface, .detailSticky, .bottomNav) {
+    background: var(--sd-surface);
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui="field"]) .headerCopy h1 { color: #fff; }
+  :global([data-erp-ui="field"]) .headerRefresh { background: var(--sd-confirm); }
+  :global([data-erp-ui="field"]) .identity { border-color: var(--sd-line); }
+  :global([data-erp-ui="field"]) .avatar {
+    color: white;
+    border-color: var(--sd-blue-soft);
+    background: var(--sd-primary);
+  }
+  :global([data-erp-ui="field"]) :is(.identityName > span, .teammates small, .summaryNote, .summary small,
+    .nextBody p, .sectionTitle > span, .rowTime small, .rowInfo > span:not(.status), .rowInfo > small,
+    .profilePanel p, .eyebrow, .contextFacts > span, .bottomNav button) { color: var(--sd-dim); }
+  :global([data-erp-ui="field"]) :is(.identityMeta > span, .contextDate > span, .identityCompact, .empty) {
+    background: var(--sd-field);
+    color: var(--sd-ink);
+  }
+  :global([data-erp-ui="field"]) :is(.identityMeta, .teammates, .contextFacts, .motto, .empty) svg { color: var(--sd-green); }
+  :global([data-erp-ui="field"]) :is(.summary strong, .nextBody h2, .sectionTitle h2, .context h2) { color: var(--sd-ink); }
+  :global([data-erp-ui="field"]) :is(.summary > div, .rowStatusIcon, .status, .notice) {
+    --tone: var(--sd-blue);
+    --tint: var(--sd-blue-soft);
+    background: var(--tint);
+    color: var(--tone);
+  }
+  :global([data-erp-ui="field"]) :is(.summary > div, .rowStatusIcon, .status)[data-tone="green"] {
+    --tone: var(--sd-green);
+    --tint: var(--sd-green-soft);
+  }
+  :global([data-erp-ui="field"]) :is(.summary > div, .rowStatusIcon, .status)[data-tone="amber"] {
+    --tone: var(--sd-amber);
+    --tint: var(--sd-amber-soft);
+  }
+  :global([data-erp-ui="field"]) :is(.rowStatusIcon, .status)[data-tone="muted"] {
+    --tone: var(--sd-dim);
+    --tint: var(--sd-field);
+  }
+  :global([data-erp-ui="field"]) .summary > div {
+    background: linear-gradient(120deg, var(--tint), var(--sd-surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 18%, var(--sd-line)), var(--sd-shadow);
+  }
+  :global([data-erp-ui="field"]) :is(.primary, .secondary, .signOut, .bottomNav button) { font-family: inherit; }
+  :global([data-erp-ui="field"]) .primary {
+    color: #fff;
+    background: var(--sd-confirm);
+    border-color: transparent;
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="field"]) :is(.secondary, .motto, .propertyPlaceholder) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui="field"]) :is(.signOut, .error) {
+    background: var(--danger-soft);
+    color: color-mix(in srgb, var(--danger) 68%, var(--sd-ink));
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--sd-line));
+  }
+  :global([data-erp-ui="field"]) :is(.nextCard, .workRow, .profilePanel) {
+    background: var(--sd-surface);
+    border-color: var(--sd-line);
+    box-shadow: var(--sd-shadow);
+    color: var(--sd-ink);
+  }
+  :global([data-erp-ui="field"]) .nextCard > header { background: var(--sd-navy); color: #fff; }
+  :global([data-erp-ui="field"]) .nextCard > .primary { background: var(--sd-primary); }
+  :global([data-erp-ui="field"]) :is(.primary, .secondary):enabled:hover { filter: brightness(.94); }
+  :global([data-erp-ui="field"]) :is(.workRow, .bottomNav button):hover { background: var(--sd-blue-soft); }
+  :global([data-erp-ui="field"]) .bottomNav button[aria-current="page"] { background: var(--sd-primary); color: white; }
+}

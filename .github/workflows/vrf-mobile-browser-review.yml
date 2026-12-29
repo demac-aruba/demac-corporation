@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   browser-review:
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 ships Chromium and WebKit for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6

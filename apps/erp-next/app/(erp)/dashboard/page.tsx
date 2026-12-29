@@ -1,3 +1,4 @@
+import { ErpNavIcon } from '../../../components/erp-nav-icon';
 const kpis = [
   { label: 'Monthly Revenue Goal', value: 'Afl. 76,500', sub: 'of Afl. 100,000 target', delta: '+8% ahead of pace', tone: 'good', progress: 76 },
   { label: 'Expense Budget', value: 'Afl. 42,000', sub: 'of Afl. 50,000 budget', delta: '17% ahead of budget pace', tone: 'warn', progress: 84 },
@@ -26,7 +27,7 @@ export default function DashboardPage() {
       <section className="page-head">
         <div>
           <div className="eyebrow">Executive Operations</div>
-          <h1>Command Center</h1>
+          <h1><ErpNavIcon href="/dashboard" />Command Center</h1>
           <p>One live view of DEMAC operations, financial pace, field execution and the exceptions that need management attention.</p>
         </div>
         <div className="page-actions">

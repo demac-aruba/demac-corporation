@@ -31,3 +31,29 @@
 .panel button:disabled { cursor:not-allowed; opacity:.55; }
 @media(min-width:760px) { .cards { grid-template-columns:1fr 1fr; } }
 @media(max-width:380px) { .illustration { width:58px; height:62px; } .illustration svg { width:40px; } .card { gap:10px; padding:12px; } .card[aria-pressed=true] { padding:11px; } }
+
+@media screen {
+  :global([data-erp-ui="field"]) .panel { color: var(--sd-ink); }
+  :global([data-erp-ui="field"]) :is(.air, .card, .refresh button, .release, .release textarea) {
+    background: var(--sd-surface);
+    color: var(--sd-ink);
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui="field"]) .card { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui="field"]) .air {
+    background: linear-gradient(120deg, var(--sd-green-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui="field"]) .card[aria-pressed=true] {
+    background: linear-gradient(120deg, var(--sd-blue-soft), var(--sd-surface));
+    border-color: var(--sd-blue);
+  }
+  :global([data-erp-ui="field"]) :is(.illustration, .info, .status) {
+    color: var(--sd-blue);
+    background: var(--sd-blue-soft);
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui="field"]) :is(.air > svg, .owner, .release summary) { color: var(--sd-green); }
+  :global([data-erp-ui="field"]) :is(.air, .cardText, .refresh) small { color: var(--sd-dim); }
+  :global([data-erp-ui="field"]) .stale { background: var(--sd-amber-soft); color: var(--sd-amber); border-color: currentColor; }
+  :global([data-erp-ui="field"]) .error { background: var(--danger-soft); color: color-mix(in srgb, var(--danger) 68%, var(--sd-ink)); border-color: currentColor; }
+}
