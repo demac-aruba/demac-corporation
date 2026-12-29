@@ -245,7 +245,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
               const bps = rows[i].discountMode === 'percent' && discountValue(rows[i]);
               return bps && line.discountCents ? { ...line, discountBps: bps } : line;
             }),
-            ...(initial ? { [type + 'Id']: initial.id, expectedVersion: initial.version } : {}),
+            ...(initial ? { [type + 'Id']: initial.id, expectedVersion: initial.version, supportQuantityVersion: 1 } : {}),
           }, followUp);
           return;
         }

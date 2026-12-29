@@ -531,6 +531,51 @@ test('guided invoice binds decisions to the quote, exact retry, actor, revision 
   await rejectCode(cmd('create_invoice', original, 'guided-invoice-01'), 'permission-denied');
 });
 
+test('only PVC and rubber support lines allow multiple whole pieces per unit, priced by the catalog', async () => {
+  const { cmd, db, quoted } = guidedFixture();
+  for (const [kind, price] of [['rubber', 75], ['pvc', 18]]) {
+    db.write('services/' + kind, { name: kind, active:true, itemType:'Producto',
+      inventoryUse:'material', inventoryUnit:'unit', basePrice:price });
+    db.write(base + '/itemAccounts/' + kind, { catalogItemId:kind, accountId:'parts-sales', version:1 });
+    const data = (units, pieces) => ({ ...sale, guidedVersion:1, lines:[
+      guidedLine('main', { support:kind, upgrade:'not_applicable', capacity:60000 }, units),
+      { ...guidedLine('support', {}, pieces), catalogItemId:kind },
+    ] });
+    const input = await quoted(data(1, 4));
+    await rejectCode(cmd('create_estimate', { ...data(1, 2), quoteToken:input.quoteToken },
+      'stale-support-' + kind), 'quote_changed');
+    const save = () => cmd('create_estimate', input, 'pieces-support-' + kind);
+    const { document } = await save();
+    assert.deepEqual(await save(), { document });
+    assert.equal(document.lines[1].quantity, 4);
+    assert.equal(document.lines[1].totalCents, price * 400);
+    const revision = await quoted({ ...data(1, 1), estimateId:document.id, expectedVersion:1 });
+    await rejectCode(cmd('update_estimate', revision, 'old-editor-' + kind), 'guided_version_required');
+    const { document: revised } = await cmd('update_estimate', { ...revision, supportQuantityVersion:1 },
+      'new-editor-' + kind);
+    assert.equal(revised.lines[1].quantity, 1);
+    assert.equal(db.read(base + '/documents/' + document.id + '/revisions/1').lines[1].quantity, 4);
+    const { quote } = await cmd('quote_document', data(2, 8));
+    assert.equal(quote.lines[1].totalCents, price * 800);
+    for (const pieces of [1, 1.5, 3, 1000]) {
+      await rejectCode(quoted(data(2, pieces)), 'invalid_guided_items');
+    }
+  }
+  for (const [support, upgrade] of [['standard', 'budget'], ['heavy', 'accepted']]) {
+    await rejectCode(quoted({ ...sale, guidedVersion:1, lines:[
+      guidedLine('main', { support, upgrade }), guidedLine('support', {}, 8),
+    ] }), 'invalid_guided_items');
+  }
+  for (const role of ['installation', 'coating']) {
+    await rejectCode(quoted({ ...sale, guidedVersion:1, lines:[
+      guidedLine('main', { support:'rubber', coating:'accepted', installation:'standard' }),
+      guidedLine('support', {}, 8), guidedLine('coating', {}, role === 'coating' ? 8 : 2),
+      guidedLine('installation', {}, role === 'installation' ? 8 : 2),
+    ] }), 'invalid_guided_items');
+  }
+  assert.ok(![...db.store.keys()].some(k => k.startsWith('payments/') || k.startsWith('inventoryMovements/')));
+});
+
 test('guided groups are independent, bounded and cannot record contradictions or untrusted fields', async () => {
   const { cmd, input, db } = guidedFixture();
   const quote = (lines, guidedVersion = 1) => cmd('quote_document', { ...sale, lines, guidedVersion });

@@ -20,12 +20,18 @@ function serviceItem(service = {}) {
   return service.active !== false && type !== "producto" && type !== "product";
 }
 
+// Both types are billable. Neither is a separate unit of work on a visit.
+function hasNoSeparateVisit(service) {
+  const definition = service.serviceDefinition;
+  return definition?.workshopOnly === true || definition?.includedInInstallation === true;
+}
+
 // Kept only for backwards compatibility with catalog callers. Scheduling no
 // longer derives its Work & Allocation picker from commercial service records.
 // A catalog service is considered explicitly featured only when the field is
 // true; missing legacy fields must never opt an item into Scheduling by default.
 function serviceVisibleInScheduling(service = {}) {
-  return serviceItem(service) && service.serviceDefinition?.workshopOnly !== true && service.featured === true;
+  return serviceItem(service) && !hasNoSeparateVisit(service) && service.featured === true;
 }
 
 function normalizeDuration(definition = {}, service = {}) {
@@ -45,42 +51,42 @@ function catalogIdentity(service) {
   return bookingCode && label ? { bookingCode, label } : null;
 }
 
-// Workshop services retain their active commercial code claim, even though
+// Non-schedulable services retain their active commercial code claim, even though
 // they must never acquire a visit duration through a catalog or legacy preset.
 function catalogBookingCode(service) {
   return catalogIdentity(service)?.bookingCode || "";
 }
 
-// A service ID is authoritative. A workshop may share a name or booking code
+// A service ID is authoritative. A charge may share a name or booking code
 // with an unrelated visit's ID. Only use active code/name fallbacks without
 // an exact record. null means forbidden, "" an unlinked legacy preset.
 function legacyVisitServiceId(services, { serviceId, presetServiceId, presetId, label }) {
   const ids = [serviceId, presetServiceId].map((value) => cleanText(value, 120)).filter(Boolean);
   for (const id of ids) {
     const exact = services.find((service) => cleanText(service.id, 120) === id);
-    if (exact) return exact.serviceDefinition?.workshopOnly === true ? null : id;
+    if (exact) return hasNoSeparateVisit(exact) ? null : id;
   }
 
   const code = cleanText(presetId, 120);
-  const workshop = services.filter((service) => service.active !== false && service.serviceDefinition?.workshopOnly === true);
-  if (workshop.some((service) => {
+  const charges = services.filter((service) => service.active !== false && hasNoSeparateVisit(service));
+  if (charges.some((service) => {
     const bookingCode = catalogBookingCode(service);
     return bookingCode && (bookingCode === code || ids.includes(bookingCode));
   })) return null;
 
   if (label) {
     const name = normalizeText(label);
-    const visit = services.find((service) => serviceItem(service) && service.serviceDefinition?.workshopOnly !== true &&
+    const visit = services.find((service) => serviceItem(service) && !hasNoSeparateVisit(service) &&
       normalizeText(service.name) === name);
     if (visit) return cleanText(visit.id, 120);
-    if (workshop.some((service) => normalizeText(service.name) === name)) return null;
+    if (charges.some((service) => normalizeText(service.name) === name)) return null;
   }
   return ids[0] || "";
 }
 
 function normalizeCatalogService(service = {}) {
   const identity = catalogIdentity(service);
-  if (!identity || service.serviceDefinition.workshopOnly === true) return null;
+  if (!identity || hasNoSeparateVisit(service)) return null;
   const { bookingCode, label } = identity;
   const definition = service.serviceDefinition;
 

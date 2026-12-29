@@ -230,15 +230,19 @@ test("after-hours emergency creates one canonical open-ended appointment, work o
   assert.equal(storedGuard.workOrderId, result.workOrderIds[0]);
 });
 
-test("an emergency cannot attach workshop charges as additional work to an active preset", async () => {
+test("an emergency cannot attach workshop or installation add-on charges as work to an active preset", async () => {
   const { db, authority } = fixture({
     "services/coating": {
       itemType: "Servicio", name: "Workshop coating", active: true, durationMinutes: 0, featured: false,
       serviceDefinition: { version: 1, bookingCode: "coat_workshop", workshopOnly: true, duration: { minutes: 0 } },
     },
+    "services/removal": {
+      itemType: "Servicio", name: "Old AC Removal", active: true, durationMinutes: 0, featured: false,
+      serviceDefinition: { version: 1, bookingCode: "old_ac_removal", includedInInstallation: true, duration: { minutes: 0 } },
+    },
   });
   const before = structuredClone([...db.store]);
-  for (const serviceId of ["coating", "coat_workshop"]) {
+  for (const serviceId of ["coating", "coat_workshop", "removal", "old_ac_removal"]) {
     await assert.rejects(authority.createEmergency(input({ workLines: [
       { presetId: "standard_installation", quantity: 1 },
       { presetId: "standard_service", serviceId, quantity: 2 },

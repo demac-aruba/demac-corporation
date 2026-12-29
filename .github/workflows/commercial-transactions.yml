@@ -1,5 +1,8 @@
 name: Commercial transaction verification
 on:
+  push:
+    branches: [main]
+    paths: ['functions/commercialGuidedItems.js']
   pull_request:
     paths:
       - 'functions/commercial*'
@@ -32,3 +35,48 @@ jobs:
           set -euo pipefail
           echo '{"emulators":{"firestore":{"port":8081},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/commercial.json"
           npx --yes firebase-tools@15.30.0 emulators:exec --only firestore --project demo-demac-commercial --config "$RUNNER_TEMP/commercial.json" "npm --prefix functions run test:native-commerce:emulator"
+
+
+  release-installation-extras:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[deploy-installation-extras] ') && !contains(github.event.head_commit.message, '[merge-only]')
+    needs: transactions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: commercial-workspace-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the reviewed change on the main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --name-only HEAD^1 HEAD | grep -Fx 'functions/commercialGuidedItems.js'
+          echo 'f6094ed7112d4faf6efe9032eb8db67ce6d1e8146c0e348075d5da621ed24ac3  functions/commercialGuidedItems.js' | sha256sum --check -
+          test -s functions/package-lock.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update the existing commercial writer and verify the active revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=(commercialWorkspace --project=demac-corporation --gen2 --region=us-central1)
+          revision() {
+            gcloud functions describe "${target[@]}" --format='value(state,buildConfig.entryPoint,serviceConfig.revision)'
+          }
+          read -r state entry prior < <(revision)
+          test "$state" = ACTIVE && test "$entry" = commercialWorkspace && test -n "$prior" || exit 1
+          # Keep the existing runtime identity, access policy, environment and scaling.
+          gcloud functions deploy "${target[@]}" --source=functions --quiet --format='value(state)'
+          read -r state entry current < <(revision)
+          test "$state" = ACTIVE
+          test "$entry" = commercialWorkspace
+          test -n "$current"
+          test "$current" != "$prior"
