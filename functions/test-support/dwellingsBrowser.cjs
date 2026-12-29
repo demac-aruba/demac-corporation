@@ -22,6 +22,10 @@ const output=process.env.PREVIEW_EVIDENCE_DIR; fs.mkdirSync(output,{recursive:tr
  await page.reload();await page.getByRole('button',{name:/DO DEMO Owner A /}).click();await page.getByRole('button',{name:'Properties',exact:true}).click();await card.getByRole('button',{name:'Edit property',exact:true}).click();
  await panel.getByRole('button',{name:'Editar Apartment 1',exact:true}).click();assert.match(await panel.getByRole('textbox',{name:'Indicaciones de acceso',exact:true}).inputValue(),/gate on the left/);await page.screenshot({path:output+'/crm-desktop.png',fullPage:true});await panel.getByRole('button',{name:'Cancelar',exact:true}).click();
  console.log('PASS persisted CRM reload');
+ // The first open slot can be in the past depending on Aruba local time.
+ await page.addLocatorHandler(page.getByRole('alertdialog').filter({hasText:'Backdated appointment'}), async warning => {
+   await warning.getByRole('button',{name:'OK',exact:true}).click();
+ });
  await page.goto(base+'/scheduling');await page.getByRole('region',{name:'Van 1 schedule',exact:true}).getByRole('button',{name:'BOOK',exact:true}).first().click();
  await page.getByRole('textbox',{name:/search customer/i}).fill('DEMO Test Lane 100');
  await page.getByRole('dialog',{name:'Create appointment'}).getByRole('button',{name:/DEMO Owner A.*SELECT/}).waitFor();

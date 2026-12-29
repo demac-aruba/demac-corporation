@@ -13,6 +13,10 @@ for(const [name,engine,device]of [['android',chromium,'Pixel 7'],['iphone',webki
  await panel.getByRole('textbox',{name:'Nombre de la unidad',exact:true}).waitFor();
  await page.screenshot({path:output+'/crm-'+name+'.png',fullPage:true});console.log('PASS '+name+' authenticated CRM, 40 dwellings, explicit search');
  await panel.getByRole('button',{name:'Cancelar',exact:true}).click();
+ // The first open slot can be in the past depending on Aruba local time.
+ await page.addLocatorHandler(page.getByRole('alertdialog').filter({hasText:'Backdated appointment'}), async warning => {
+   await warning.getByRole('button',{name:'OK',exact:true}).click();
+ });
  await page.goto(base+'/scheduling');await page.getByRole('region',{name:'Van 2 schedule',exact:true}).getByRole('button',{name:'BOOK',exact:true}).first().click();const d=page.getByRole('dialog',{name:'Create appointment'});
  if(name==='android'){
  await d.getByRole('button',{name:/^Standard Service 1 hour/}).click();await d.getByRole('textbox',{name:'Technician instructions',exact:true}).fill('DEMO preserve this work and van while creating');
