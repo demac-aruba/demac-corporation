@@ -12,7 +12,10 @@ const { createCommercialWorkspace } = require('../../../functions/commercialWork
 
 const app = path.resolve(__dirname, '../out');
 const origin = 'https://demac-aruba.com';
-const functions = 'https://us-central1-demac-corporation.cloudfunctions.net';
+// Match the isolated auth-tabs build or the local default. All requests stay intercepted.
+const functions = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID === 'demo-erp-tabs'
+  ? 'https://us-central1-demo-erp-tabs.cloudfunctions.net'
+  : 'https://us-central1-demac-corporation.cloudfunctions.net';
 const reads = new Set(['list_documents', 'get_item_accounts', 'list_accounts', 'list_expenses', 'get_report', 'get_stock_replenishment']);
 const headers = {
   'Access-Control-Allow-Origin': origin,
