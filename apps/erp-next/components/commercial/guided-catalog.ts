@@ -99,9 +99,19 @@ function active(item: CatalogItem) {
 
 function equipment(item: CatalogItem, name: string): Match {
   if (!product(item) || (item.inventoryUse && item.inventoryUse !== 'equipment')) return false;
+  const category = words(item.category);
+  // A complete inverter can list this feature between specification separators.
+  // Keep the parts filter for standalone coils and every other field of the title.
+  const feature = /\|\s*double condenser coil\s*(?=\|)/i;
+  if (item.inventoryUse === 'equipment' && feature.test(item.name)) {
+    const remainder = words(item.name.replace(feature, '|'));
+    const scope = remainder + ' ' + category;
+    if (system.test(words(item.name.split('|', 1)[0])) && /\binverter\b/.test(remainder) &&
+        itemCapacity(item) && !parts.test(scope) && !otherWork.test(scope) &&
+        !/\b(for|para|spare|only|coils?)\b/.test(scope)) name = remainder;
+  }
   if (bracket.test(name) || coating.test(name) || conduit.test(name) || installation.test(name) ||
       /\b(filters?|filtros?|board|pcb|remote|control|compressor|compresor|parts?|motor|rubber|pvc|cable|cover|supports?|kits?|coil|fan)\b/.test(name)) return false;
-  const category = words(item.category);
   if (system.test(name) || commercial.some(([, pattern]) => pattern.test(name))) return 'exact';
   if (system.test(category) || commercial.some(([, pattern]) => pattern.test(category)) ||
       /\b(equipos?|equipment|aires acondicionados|air conditioners)\b/.test(category)) return 'manual';
