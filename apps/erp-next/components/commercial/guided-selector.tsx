@@ -10,9 +10,9 @@ import type { Row } from './document-drafts';
 import { catalogRateCents } from './document-prices';
 import { money } from './documents-types';
 import {
-  capacities, configurable, families, isInstall, locations, objections,
+  capacities, configurable, families, installationFloors, isInstall, locations, objections,
   selection, slotResolver, split, supports, supportTip,
-  type Answer, type Family, type Location, type Selection, type Slot, type Start, type Support,
+  type Answer, type Family, type Selection, type Slot, type Start, type Support,
 } from './guided-items';
 import { guidedMatches } from './guided-catalog';
 import { MountArt } from './selector-art';
@@ -247,7 +247,7 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
       </div>}
       {unit && !!btu && isInstall(v) && <div className={s.outdoor}>
         <b className={s.lineTitle}><MapPin size={19} />Outdoor location</b>
-        <div className={s.choices}>{(Object.keys(locations) as Location[]).map(k =>
+        <div className={s.choices}>{installationFloors.map(k =>
           <Option key={k} active={v.location === k} onClick={() => {
             if (v.location !== k) update({ location: k, support: undefined, upgrade: 'pending' },
               ['support', 'installation', ...(sale ? [] : ['main'])]);

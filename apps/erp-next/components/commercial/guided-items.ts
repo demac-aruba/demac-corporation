@@ -1,7 +1,7 @@
 import type { CatalogItem } from '../../lib/service-catalog';
 import { needsCapacity } from '../../lib/catalog-price-mode';
 import { blankRow, type Row } from './document-drafts';
-import { guidedOptions, itemCapacity, nameShowsSize, type GuidedKind, type GuidedLocation } from './guided-catalog';
+import { guidedOptions, itemCapacity, nameShowsGroundFloor, nameShowsSize, type GuidedKind, type GuidedLocation } from './guided-catalog';
 import type { CommercialDocument } from './documents-types';
 
 export const objections = {
@@ -12,6 +12,8 @@ export const supports = { standard: 'Standard brackets', heavy: 'Heavy Duty brac
   rubber: 'Anti-vibration rubber supports', none: 'No new support' };
 export const locations = { ground: 'Ground Floor', first: 'First Floor', second: 'Second Floor',
   third: 'Third Floor', roof: 'Rooftop', flat_roof: 'Flat roof' };
+export const splitFloors = ['ground', 'second', 'third', 'roof'] as const;
+export const installationFloors = [...splitFloors, 'flat_roof'] as const;
 export const families = { standard: 'Standard Service', deep: 'Deep Cleaning', sale: 'Sell AC',
   install: 'Installation', cassette: 'Cassette', floor_ceiling: 'Floor-Ceiling', air_handler: 'Air Handler' };
 export const capacities = [9000, 12000, 18000, 24000, 36000, 60000];
@@ -47,7 +49,8 @@ export function selection(start: Start, rows: Row[], catalog: CatalogItem[]): Se
     family: start.family, sizes: size && capacities.includes(size) ? { [size]: 1 } : {}, multiple: false,
     qty: Number(row?.quantity || 1), coating: start.copy ? 'pending' : main?.coating || 'pending',
     upgrade: start.copy ? 'pending' : main?.upgrade || 'pending',
-    support: start.copy ? undefined : main?.support, location: main?.location, installation: main?.installation,
+    support: start.copy ? undefined : main?.support, location: main?.location === 'first' ? 'ground' : main?.location,
+    installation: main?.installation,
     conduit: qtyOf('conduit'), removal: qtyOf('removal'),
     picks: Object.fromEntries(linked.map(r => [r.guided?.role || 'main', r.catalogItemId])),
   };
@@ -122,6 +125,9 @@ export function applySelection(start: Start, v: Selection, slots: Slot[], rows: 
   const issue = selectionProblem(v, slots);
   if (issue) throw Error(issue);
   const prior = start.copy ? undefined : start.row;
+  // Display one ground-level choice, but keep the original value and generated
+  // description when editing an older group without changing its location.
+  const location = prior?.guided?.location === 'first' && v.location === 'ground' ? 'first' : v.location;
   const linked = (r: Row) => !!prior && (r.key === prior.key ||
     !!prior.guided && r.guided?.group === prior.guided.group);
   const group = prior?.guided?.group || crypto.randomUUID();
@@ -130,13 +136,14 @@ export function applySelection(start: Start, v: Selection, slots: Slot[], rows: 
     const old = rows.find(r => linked(r) && (r.guided?.role || 'main') === role && r.catalogItemId === item.id);
     const guided: Guidance | undefined = !configurable(v.family) ? undefined : role !== 'main' ? { group, role } : {
       group, role, support: v.support, capacity: btu, installation: v.installation,
-      ...(isInstall(v) ? { location: v.location } : {}),
+      ...(isInstall(v) ? { location } : {}),
       ...(v.family === 'sale' ? { coating: v.coating } : {}),
       upgrade: v.support === 'heavy' ? 'accepted' : v.support === 'standard' ? v.upgrade : 'not_applicable',
     };
     const installation = role === 'installation' || (role === 'main' && v.family === 'install');
     const prefix = (size?: number, floor?: Location, mode?: Guidance['installation']) => {
-      const place = (split(v.family) || installation) && floor ? locations[floor] : '';
+      const place = (split(v.family) || installation) && floor &&
+        !(floor === 'ground' && nameShowsGroundFloor(item.name)) ? locations[floor] : '';
       const service = installation && mode ? (mode === 'extended' ? 'Extended' : 'Standard') : '';
       // A range, list or hidden SKU cannot tell the customer which split was serviced.
       const showSize = size && (split(v.family) ? !nameShowsSize(item.name, size)
@@ -145,7 +152,7 @@ export function applySelection(start: Start, v: Selection, slots: Slot[], rows: 
       return [size && showSize ? (size / 1000) + 'K BTU' : '', ...context].filter(Boolean).join(' · ');
     };
     const before = prior?.guided && prefix(prior.guided.capacity, prior.guided.location, prior.guided.installation);
-    const after = prefix(btu, v.location, v.installation);
+    const after = prefix(btu, location, v.installation);
     let text = old ? old.description : item.description || '';
     if (!old || before !== after) {
       // Replace only the generated context. Never discard hand-written job instructions.

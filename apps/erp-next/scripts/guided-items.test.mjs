@@ -6,7 +6,7 @@ const built = buildSync({
   entryPoints: ['../components/commercial/guided-items.ts'],
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
-const { applySelection, selection, selectionProblem, resolveSlots, offerSummary, supportTip } = await import(
+const { applySelection, selection, selectionProblem, resolveSlots, offerSummary, supportTip, splitFloors, installationFloors } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const item = (id, name, itemType = 'Servicio') => ({id, name, itemType, active:true, description: 'Catalog description'});
 const product = (id, name) => item(id, name, 'Producto');
@@ -26,9 +26,49 @@ test('one action adds mixed sizes, retains IDs, rejects missing locations and re
   const v = {...sale, family:'standard', multiple:true, sizes:{12000:2,18000:1}, location:'ground'};
   const rows = add(v);
   assert.deepEqual(rows.map(r => [r.catalogItemId, r.quantity, r.guided]), [['s12','2',undefined],['s18','1',undefined]]);
-  assert.throws(() => add({...v,location:'first'}), /catalog/);
+  assert.throws(() => add({...v,location:'second'}), /catalog/);
   assert.throws(() => add(v,Array(59).fill(rows[0])), /60-line/);
   assert.equal(add({...v,family:'cassette'})[0].catalogItemId,'c');
+});
+test('one ground floor entry matches a legacy service and competing IDs need an explicit selection', () => {
+  assert.deepEqual(splitFloors, ['ground', 'second', 'third', 'roof']);
+  assert.deepEqual(installationFloors, [...splitFloors, 'flat_roof']);
+  const v = { ...selection({ family:'standard' }, [], []), sizes:{12000:1}, location:'ground' };
+  const legacy = item('old', '12K BTU Split Unit Standard Service - First Floor');
+  const [line] = applySelection({ family:'standard' }, v, resolveSlots(v, [legacy]), []);
+  assert.equal(line.catalogItemId, 'old');
+  assert.equal(line.description, 'Catalog description', 'the name already specifies the level');
+  const both = [legacy, ...catalog];
+  const ambiguous = resolveSlots(v, both);
+  assert.deepEqual(ambiguous[0].matches.map(i => i.id), ['old','s12']);
+  assert.equal(ambiguous[0].item, undefined);
+  assert.match(selectionProblem(v, ambiguous), /catalog/);
+  const chosen = resolveSlots({ ...v, picks: { split12000:'old' } }, both);
+  assert.equal(chosen[0].item.id, 'old');
+});
+
+test('reopening legacy first floor groups preserves notes and location, copies use ground and moved groups lose old floor text', () => {
+  const prior = add({ ...sale, installation:'standard', location:'first', picks:{ installation:'i' } });
+  const install = prior.find(r => r.catalogItemId === 'i');
+  install.description += '\nUse side entrance';
+  assert.match(install.description, /First Floor/);
+  const edit = { ...start, row:prior[0] };
+  const reopened = selection(edit,prior,catalog);
+  assert.equal(reopened.location, 'ground');
+  const unchanged = add(reopened,prior,edit);
+  assert.equal(unchanged[0].guided.location, 'first');
+  assert.equal(unchanged.find(r => r.catalogItemId === 'i').description, install.description);
+  const moved = add({ ...reopened, location:'second' },prior,edit);
+  assert.equal(moved[0].guided.location, 'second');
+  const description = moved.find(r => r.catalogItemId === 'i').description;
+  assert.match(description, /Second Floor/);
+  assert.doesNotMatch(description, /First Floor|Ground Floor/);
+  assert.match(description, /Use side entrance/);
+  const copy = { ...edit, copy:true };
+  const copied = add({ ...selection(copy,prior,catalog), support:'none' },prior,copy);
+  assert.equal(copied[prior.length].guided.location, 'ground');
+  assert.match(copied.at(-1).description, /Ground Floor/);
+  assert.equal(prior[0].guided.location, 'first');
 });
 test('accepted coating, objections and non-applicable upgrades count once per unit across conversion', () => {
   const rows = add(sale), other = add({...sale, support:'pvc', coating:'already_covered'});

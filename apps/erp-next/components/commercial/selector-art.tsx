@@ -1,27 +1,28 @@
 import { CircleSlash } from 'lucide-react';
 import type { Location, Support } from './guided-items';
 
-const floors = { ground: 0, first: 1, second: 2, third: 3, roof: 4, flat_roof: 4 };
+const floors = { ground: 0, first: 0, second: 1, third: 2, roof: 3, flat_roof: 3 };
 
 // The highlighted storey matches the adjacent floor label even before selection.
 export function FloorArt({ floor, selected }: { floor: Location; selected: boolean }) {
   const level = floors[floor];
   const frame = selected ? 'var(--cm-accent)' : '#7587a7';
   const highlight = selected ? '#05a591' : '#2381fa';
-  const top = level === 4 ? 5 : 36 - 8 * level;
+  const rooftop = level === 3;
+  const top = rooftop ? 5 : 35 - 11 * level;
   return (
     <svg aria-hidden="true" viewBox="0 0 56 49" width="58">
       <path d="M7 44H49" stroke="#a6bad5" strokeWidth="2.5" strokeLinecap="round" />
       <path d="M13 44V9H41V44" fill="#f5faff" stroke={frame} strokeWidth="1.6" />
       <path d="M41 44L47 41V9L41 7Z" fill="#abc4e2" />
       <path d="M11 9H43V5H11Z" fill={frame} />
-      {Array.from({ length: 12 }, (_, i) => (
-        <rect key={i} x={16 + (i % 3) * 8} y={37 - Math.floor(i / 3) * 8}
-          width="5.6" height="4.7" rx=".9" fill="#c5d6ed" />
+      {Array.from({ length: 9 }, (_, i) => (
+        <rect key={i} x={16 + (i % 3) * 8} y={36 - Math.floor(i / 3) * 11}
+          width="5.6" height="6" rx=".9" fill="#c5d6ed" />
       ))}
-      {level === 4 && <path d="M17 3V1H28V3" fill="none" stroke={frame} strokeWidth="2" />}
-      <rect x="11" y={top} width="32" height={level === 4 ? 5 : 7} fill={highlight} />
-      <path d={`M8 ${top + (level === 4 ? 2.5 : 3.5)}H2`} stroke={highlight} strokeWidth="3" strokeLinecap="round" />
+      {rooftop && <path d="M17 3V1H28V3" fill="none" stroke={frame} strokeWidth="2" />}
+      <rect x="11" y={top} width="32" height={rooftop ? 5 : 8} fill={highlight} />
+      <path d={`M8 ${top + (rooftop ? 2.5 : 4)}H2`} stroke={highlight} strokeWidth="3" strokeLinecap="round" />
     </svg>
   );
 }

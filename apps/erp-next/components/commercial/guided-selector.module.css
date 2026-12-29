@@ -123,7 +123,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .selector[data-split=true] .capacity .option:last-child[aria-pressed=false] { color:var(--cm-deep);border:1px dashed var(--cm-stroke);background:var(--cm-soft) }
 .selector[data-split=true] .progress { padding-inline:6% }
 .location { padding:22px 0 7px }
-.buildings { grid-template-columns:repeat(5,minmax(0,1fr));gap:13px;margin-top:15px }
+.buildings { grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-top:15px }
 .floor>button { min-height:124px;gap:12px;font-size:.875rem }
 .floor { display:flex;flex-direction:column;align-items:stretch;min-width:0 }
 .floor>button { flex:1 }
@@ -257,7 +257,8 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
   .progress li { flex:1;flex-direction:column;gap:6px }
   .progress li::after { display:none }
   .selector .progress { padding:10px 3px;gap:4px;font-size:.69rem }
-  .mounts,.buildings { grid-template-columns:repeat(auto-fit,minmax(min(106px,100%),1fr));gap:14px 8px }
+  .mounts { grid-template-columns:repeat(auto-fit,minmax(min(106px,100%),1fr));gap:14px 8px }
+  .buildings { grid-template-columns:repeat(2,minmax(0,1fr));gap:8px }
   .extras + .extras { padding:0;border:none;margin:0 }
   .decision { padding:10px;gap:8px }
   .decision>div:first-of-type { flex:1 }
