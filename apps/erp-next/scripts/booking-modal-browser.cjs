@@ -557,7 +557,11 @@ async function main(){
    const writes=await page.evaluate(()=>window.__specialWrites);assert.equal(writes.length,1);assert.equal(writes[0].kind,mode==='rest_day_overtime'?'rest':'after-hours');assert.equal(await page.evaluate(()=>window.__commits.length+window.__holds.length+window.__supportWrites.length),0);
   },{__mode:mode});
   await run('historical-support-roundtrip',{width:1366,height:768},async page=>{
-   await ready(page);await supportDraft(page);const acknowledgement=page.getByLabel('I confirm this Van actually provided support on the selected date and time.');await acknowledgement.check();await source(page,'Regular Booking');await source(page,'Send van support');assert.equal(await acknowledgement.isChecked(),true);
+   await ready(page);
+   assert.match(await answerDecision(page,'accept'), /Backdated appointment/);
+   await supportDraft(page);const acknowledgement=page.getByLabel('I confirm this Van actually provided support on the selected date and time.');await acknowledgement.check();await source(page,'Regular Booking');
+   assert.equal(await page.getByRole('alertdialog').count(),0,'Do not repeat an acknowledged historical warning');
+   await source(page,'Send van support');assert.equal(await acknowledgement.isChecked(),true);
    await page.getByRole('button',{name:'Save historical support',exact:true}).click();await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const writes=await page.evaluate(()=>window.__supportWrites);assert.equal(writes.length,1);assert.equal(writes[0].bookingMode,'backdated');assert.equal(writes[0].backdatingAcknowledged,true);assert.equal(writes[0].requestedSlots,3);
   },{__backdate:true});

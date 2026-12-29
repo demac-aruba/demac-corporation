@@ -469,6 +469,8 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
       setBackdatingAcknowledged(false);
       return;
     }
+    // Switching back from van support must not ask twice for the same past slot.
+    if (backdatingAcknowledged) return;
     let current = true;
     void ask([
       'Backdated appointment',
@@ -480,7 +482,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
       else setBackdatingAcknowledged(true);
     });
     return () => { current = false; };
-  }, [ask, backdatedTarget, supportActive]);
+  }, [ask, backdatedTarget, backdatingAcknowledged, supportActive]);
 
   const refreshReferences = useCallback(async () => {
     const referenceLoadEpoch = referenceLoadEpochRef.current + 1;
