@@ -116,6 +116,7 @@ p.reminder { margin-top:.8rem;padding:.6rem .8rem;border-radius:.45rem;backgroun
 .count input { width:42px;text-align:center;border:0;font:inherit;font-weight:670;border-inline:1px solid var(--cm-rule);background:none;height:33px;appearance:textfield }
 .count input::-webkit-inner-spin-button,.count input::-webkit-outer-spin-button { appearance:none;margin:0 }
 .extras { font-size:.8125rem;flex-wrap:wrap }
+.kit { flex-basis:100%;display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px }
 .extras + .extras { padding-left:20px;border-left:1px solid var(--cm-rule);margin-left:10px }
 .selector[data-split=true] .capacity { padding:24px 0 }
 .selector[data-split=true] .capacity .option { min-height:46px;flex:1 }

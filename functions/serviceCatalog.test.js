@@ -81,6 +81,23 @@ test("workshop services retain their commercial code but never offer a visit or 
   assert.equal(compactLegacyPreset({ id: "coat_workshop", label: workshop.name }, [{ ...workshop, active: false }]).serviceId, "");
 });
 
+test("installation add-ons retain their commercial code without becoming visit, legacy or Field choices", () => {
+  const removal = {
+    ...canonicalStandardService, id: "removal", name: "Old AC Removal - Ground Floor", durationMinutes: 0,
+    serviceDefinition: { version: 1, bookingCode: "old_ac_removal", includedInInstallation: true, duration: { minutes: 0 } },
+  };
+  const services = [removal, canonicalStandardService];
+  assert.equal(catalogBookingCode(removal), "old_ac_removal");
+  assert.equal(normalizeCatalogService(removal), null);
+  assert.equal(serviceVisibleInScheduling(removal), false);
+  assert.deepEqual(catalogServicePresets(services).map(item => item.serviceId), ["service-standard"]);
+  assert.equal(resolveCatalogService(services, { serviceId: removal.id, presetId: "standard_installation" }), null);
+  assert.equal(resolveCatalogService(services, { presetId: "old_ac_removal" }), null);
+  assert.equal(compactLegacyPreset({ id: "old", serviceId: removal.id }, services), null);
+  assert.equal(compactLegacyPreset({ id: "old_ac_removal" }, services), null);
+  assert.equal(compactLegacyPreset({ id: "old", label: removal.name }, services), null);
+});
+
 test("legacy services are not implicitly opted into Scheduling", () => {
   assert.equal(serviceVisibleInScheduling(canonicalStandardService), true);
   assert.equal(serviceVisibleInScheduling({ ...canonicalStandardService, featured: false }), false);

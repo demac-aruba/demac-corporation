@@ -10,8 +10,8 @@ import type { Row } from './document-drafts';
 import { catalogRateCents } from './document-prices';
 import { money } from './documents-types';
 import {
-  capacities, configurable, families, installationFloors, isInstall, locations, objections,
-  selection, slotResolver, split, supports, supportTip,
+  capacities, coatingLabel, configurable, families, installationFloors, isInstall, kabelgootKit, locations, objections,
+  pieceSupport, selection, slotResolver, split, supportPieces, supports, supportTip,
   type Answer, type Family, type Selection, type Slot, type Start, type Support,
 } from './guided-items';
 import { guidedMatches } from './guided-catalog';
@@ -140,6 +140,7 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
   const current = here.find(g => g.id === view.active) ?? (view.active === 'new' ? undefined : here[0]);
   const v = current || selection({ family: f }, [], []);
   const btu = maintenance ? view.size : sizeOf(v);
+  const sizes = sale && btu !== 9000 ? capacities.slice(1) : capacities.slice(0, unit ? 6 : 5);
   const resolve = useMemo(() => slotResolver(catalog), [catalog]);
   const { entries, problem, total } = useMemo(() => reviewGroups(groups, resolve, rows, start),
     [groups, resolve, rows, start]);
@@ -153,6 +154,9 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
   }, [groups.length]);
   const issue = problem ? groupName(problem.group) + ' · ' + problem.issue : '';
   const slots = entries.find(e => e.group === current)?.slots || [];
+  // Preview the same eligible item as the selector without putting a charge in the basket.
+  const kit = unit && btu && kabelgootKit(v, (v.conduit ? slots : resolve({ ...v, conduit: 1 }))
+    .find(slot => slot.role === 'conduit')?.item);
   const coating = useMemo(() => sale && btu ? guidedMatches(catalog, { kind: 'coating', btu }) : [], [catalog, sale, btu]);
   const treatment = slots.find(slot => slot.role === 'coating')?.item || (coating.length === 1 ? coating[0] : undefined);
   const rate = treatment ? catalogRateCents(treatment, String(btu)) : null;
@@ -179,7 +183,8 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
     if (btu === n) return;
     if (start.row) {
       update({ sizes: { [n]: 1 }, picks: sale && v.picks.main ? { main: v.picks.main } : {},
-        coating: 'pending', support: undefined, upgrade: 'pending', conduit: 0, removal: 0 });
+        coating: 'pending', support: undefined, previousSupport: undefined, piecesPerUnit: undefined,
+        upgrade: 'pending', conduit: 0, removal: 0 });
       return;
     }
     const existing = view.active !== 'new' && here.find(g => sizeOf(g) === n);
@@ -217,7 +222,7 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
         <div className={s.capacity}>
           <b className={s.lineTitle}><Gauge size={19} />Capacity (BTU)</b>
           <div className={s.choices}>
-            {capacities.slice(0, unit ? 6 : 5).map(n =>
+            {sizes.map(n =>
               <Option key={n} active={!multiple && btu === n} onClick={() => chooseSize(n)}>{n / 1000}K</Option>)}
             {maintenance && <Option active={multiple} onClick={() => show({
               multiple: !multiple, size: btu || (here[0] && sizeOf(here[0])),
@@ -236,7 +241,7 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
         <b className={s.lineTitle}>{unit ? 'Quantity' : 'Deep Cleaning'}</b>
         <Count name={families[f] + ' units'} value={current?.qty || 0} min={start.row ? 1 : 0} set={qty => update({ qty })} />
       </div>}
-      {sale && !!btu && <Decision name="Anti-corrosive coating" value={v.coating} coating
+      {sale && !!btu && <Decision name={coatingLabel} value={v.coating} coating
         price={rate === null ? undefined : money(rate)} update={coating => update({ coating }, ['coating'])} />}
       {unit && !!btu && <div className={s.row}><b className={s.lineTitle}><Wrench size={19} />Installation</b>
         <div className={s.choices}>{(['none', 'standard', 'extended'] as const).map(k => k === 'none' && !sale ? null :
@@ -249,24 +254,39 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen 
         <b className={s.lineTitle}><MapPin size={19} />Outdoor location</b>
         <div className={s.choices}>{installationFloors.map(k =>
           <Option key={k} active={v.location === k} onClick={() => {
-            if (v.location !== k) update({ location: k, support: undefined, upgrade: 'pending' },
-              ['support', 'installation', ...(sale ? [] : ['main'])]);
+            // A floor change requires confirming the support again. Keep its ratio if reselected.
+            if (v.location !== k) update({ location: k, previousSupport: v.support ?? v.previousSupport,
+              support: undefined, upgrade: 'pending' },
+              ['support', 'installation', 'removal', ...(sale ? [] : ['main'])]);
           }}>{locations[k]}</Option>)}</div>
       </div>}
       {unit && !!btu && <>
         <div className={s.bracket}><b className={s.lineTitle}><Brackets size={19} />Support</b>
           <div className={s.mounts}>{(Object.keys(supports) as Support[]).map(k =>
             <button key={k} type="button" aria-pressed={v.support === k} onClick={() => {
-              if (v.support !== k) update({ support: k, upgrade: 'pending' }, ['support']);
+              if (v.support !== k) update({ support: k, previousSupport: undefined,
+                piecesPerUnit: v.previousSupport === k ? v.piecesPerUnit : undefined, upgrade: 'pending' }, ['support']);
             }}><MountArt support={k} />{supports[k]}{k === 'heavy' && <span className={s.upgrade}>Upgrade</span>}
               {v.support === k && <Selected />}</button>)}</div>
           <small className={s.tip}><Lightbulb size={16} />{supportTip(v)}</small>
         </div>
+        {pieceSupport(v.support) && <div className={s.row}>
+          <b className={s.lineTitle}>{v.support === 'rubber' ? 'Rubber supports' : 'PVC risers'} per unit</b>
+          <Count name="Support pieces per unit" min={1} value={supportPieces(v)}
+            set={piecesPerUnit => update({ piecesPerUnit })} />
+          <small>{v.qty * supportPieces(v)} total</small>
+        </div>}
         {v.support === 'standard' && <Decision name="Heavy Duty upgrade" value={v.upgrade}
           update={upgrade => update({ upgrade })} />}
         <div className={s.row}><b className={s.lineTitle}><PackagePlus size={19} />Extras</b>
           <div className={s.extras}>Kabelgoot <Count name="Kabelgoot quantity" value={v.conduit} set={conduit => update({ conduit })} /></div>
           {isInstall(v) && <div className={s.extras}>Remove old AC <Count name="Removal quantity" value={v.removal} set={removal => update({ removal })} /></div>}
+          {kit && <div className={s.kit}>
+            <small>Kabelgoot is priced per box of 3 × 1 m lengths and accessories.
+              {kit.boxes > 0 && ` Extended installation uses 2 boxes per AC (${kit.boxes} total).`}</small>
+            {kit.canApply &&
+              <button className={s.link} type="button" onClick={() => update({ conduit: kit.boxes })}>Use 2 boxes per AC</button>}
+          </div>}
         </div>
         {v.installation === 'extended' && <small>Check the route and access. Add extra materials by meter or piece with Add line. No automatic surcharges.</small>}
       </>}

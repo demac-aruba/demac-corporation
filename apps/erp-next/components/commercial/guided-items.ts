@@ -1,3 +1,4 @@
+import { isPieceUnit } from '../../../../functions/inventoryUnits.js';
 import type { CatalogItem } from '../../lib/service-catalog';
 import { needsCapacity } from '../../lib/catalog-price-mode';
 import { blankRow, type Row } from './document-drafts';
@@ -8,6 +9,7 @@ export const objections = {
   budget: 'Over budget', unwanted: 'Not interested', already_covered: 'Already has it',
 };
 export const answers = { ...objections, accepted: 'Accepted', pending: 'Pending', not_applicable: 'Not applicable' };
+export const coatingLabel = 'Anti Corrosive Coating';
 export const supports = { standard: 'Standard brackets', heavy: 'Heavy Duty brackets', pvc: 'PVC risers',
   rubber: 'Anti-vibration rubber supports', none: 'No new support' };
 export const locations = { ground: 'Ground Floor', first: 'First Floor', second: 'Second Floor',
@@ -30,7 +32,8 @@ export type Start = { family: Family; row?: Row; copy?: boolean };
 export type Selection = {
   family: Family; sizes: Record<number, number>; multiple: boolean; qty: number;
   location?: Location; installation?: Guidance['installation']; coating: Answer; upgrade: Answer;
-  support?: Support; conduit: number; removal: number; picks: Record<string, string>;
+  support?: Support; previousSupport?: Support; piecesPerUnit?: number;
+  conduit: number; removal: number; picks: Record<string, string>;
 };
 export type Slot = {
   key: string; role: Role; label: string; qty: number; btu?: number;
@@ -39,20 +42,40 @@ export type Slot = {
 export const split = (f: Family) => f === 'standard' || f === 'deep';
 export const configurable = (f: Family) => f === 'sale' || f === 'install';
 export const isInstall = (v: Selection) => v.family === 'install' || !!(v.installation && v.installation !== 'none');
+export const pieceSupport = (support?: Support) => support === 'pvc' || support === 'rubber';
+
+export function supportPieces(v: Selection) {
+  if (!pieceSupport(v.support)) return 1;
+  return v.piecesPerUnit ?? (v.support === 'rubber' && v.sizes[60000] ? 4 : 1);
+}
+
+// Explain only the catalog kit, never generic lengths of conduit or other products.
+export function kabelgootKit(v: Selection, item?: CatalogItem) {
+  if (item?.sku !== 'KAB-KIT-3M' || item.itemType !== 'Producto' || item.inventoryUse !== 'material' ||
+      !isPieceUnit(item.inventoryUnit)) return;
+  const boxes = v.installation === 'extended' ? v.qty * 2 : 0;
+  return { boxes, canApply: !v.conduit && boxes > 0 && boxes <= 999 };
+}
+
 export function selection(start: Start, rows: Row[], catalog: CatalogItem[]): Selection {
   const row = start.row, main = row?.guided;
   const m = row && catalog.find(c => c.id === row.catalogItemId);
   const size = main?.capacity || Number(row?.btu) || (m && itemCapacity(m));
   const linked = main ? rows.filter(r => r.guided?.group === main.group) : row ? [row] : [];
   const qtyOf = (role: Role) => Number(linked.find(c => c.guided?.role === role)?.quantity || 0);
+  const qty = Number(row?.quantity || 1);
+  const support = start.copy ? undefined : main?.support;
+  // Preserve the actual ratio on edits, including a legacy 60K with one support.
+  const piecesPerUnit = pieceSupport(support) ? qtyOf('support') / qty : undefined;
+  const copyUnavailable = start.copy && start.family === 'sale' && size === 9000;
   return {
-    family: start.family, sizes: size && capacities.includes(size) ? { [size]: 1 } : {}, multiple: false,
-    qty: Number(row?.quantity || 1), coating: start.copy ? 'pending' : main?.coating || 'pending',
+    family: start.family, sizes: size && !copyUnavailable && capacities.includes(size) ? { [size]: 1 } : {}, multiple: false,
+    qty, coating: start.copy ? 'pending' : main?.coating || 'pending',
     upgrade: start.copy ? 'pending' : main?.upgrade || 'pending',
-    support: start.copy ? undefined : main?.support, location: main?.location === 'first' ? 'ground' : main?.location,
+    support, piecesPerUnit, location: main?.location === 'first' ? 'ground' : main?.location,
     installation: main?.installation,
     conduit: qtyOf('conduit'), removal: qtyOf('removal'),
-    picks: Object.fromEntries(linked.map(r => [r.guided?.role || 'main', r.catalogItemId])),
+    picks: copyUnavailable ? {} : Object.fromEntries(linked.map(r => [r.guided?.role || 'main', r.catalogItemId])),
   };
 }
 export function supportTip(v: Selection) {
@@ -97,11 +120,11 @@ export function resolveSlots(v: Selection, catalog: CatalogItem[], lookup = guid
     add('main', f, 'Deep Cleaning', v.qty);
   } else if (btu) {
     if (f === 'sale') add('main', f, 'Equipment', v.qty, btu);
-    if (f === 'sale' && v.coating === 'accepted') add('coating', 'coating', 'Coating', v.qty, btu);
+    if (f === 'sale' && v.coating === 'accepted') add('coating', 'coating', coatingLabel, v.qty, btu);
     if (isInstall(v) && v.installation && location)
       add(f === 'install' ? 'main' : 'installation', 'install', 'Installation', v.qty, btu);
     if (v.support && v.support !== 'none') add('support', v.support === 'standard' ? 'bracket' : v.support,
-      supports[v.support], v.qty, btu);
+      supports[v.support], v.qty * supportPieces(v), btu);
     if (v.conduit) add('conduit', 'conduit', 'Kabelgoot', v.conduit);
     if (isInstall(v) && v.removal) add('removal', 'removal', 'Removal', v.removal, btu);
   }
@@ -116,6 +139,8 @@ export function selectionProblem(v: Selection, slots: Slot[]) {
   if (!slots.length || slots.some(s => !s.item || (needsCapacity(s.item) && !s.btu))) return 'Check catalog choices';
   if (configurable(v.family) && new Set(slots.map(s => s.item?.id)).size !== slots.length)
     return 'Select a different catalog item for each charge';
+  const pieces = supportPieces(v);
+  if (!Number.isSafeInteger(pieces) || pieces < 1) return 'Check pieces per unit';
   if (slots.some(s => !Number.isSafeInteger(s.qty) || s.qty < 1 || s.qty > 999)) return 'Check quantity';
   if (v.removal > v.qty) return 'Check removal quantity';
   return '';

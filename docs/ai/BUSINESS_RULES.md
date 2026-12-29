@@ -533,6 +533,7 @@ Production activation remains separately owner-approved through the server-side 
 
 - `OPS-CATALOG-001` — Existing services/products remain canonical. Empty price is unpriced, explicit zero is free; customer/Inventory/reservation consumers must preserve that distinction.
 - `OPS-CATALOG-WORKSHOP-001` — The workshop prepares treated AC units ahead of dispatch. Bill the treatment by unit and keep its price independent of the equipment. A workshop-only charge contributes zero visit minutes. An installation that takes two hours still occupies two hours when sold with coating. [Decision and release plan](adrs/workshop-charges-20261229.md).
+- `OPS-CATALOG-INSTALL-001` — Old AC removal is a separate charge with time included in the installation. Use the installation workload once. Loose PVC risers and rubber supports are priced by piece. Sell the three-metre Kabelgoot kit as one box. [Decision and release plan](adrs/installation-extras-20261229.md).
 - Catalog writers preserve a frozen observed version; stale edits fail with the draft retained. Fresh current role and exact replay are server-enforced. Existing unknown fields and creation metadata survive updates.
 - Booking-code uniqueness follows actual legacy booking resolution. Delete retains private audit/identity and rejects linked work, Field interventions/sales or stock. Deleted IDs cannot be reused.
 - No bulk rewrite/backfill is implied. Direct-write closure requires verified backend, ERP, Legacy and old-session cutover plus forward recovery. See the finance governance task/review.

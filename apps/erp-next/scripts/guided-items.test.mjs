@@ -6,7 +6,7 @@ const built = buildSync({
   entryPoints: ['../components/commercial/guided-items.ts'],
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
-const { applySelection, selection, selectionProblem, resolveSlots, offerSummary, supportTip, splitFloors, installationFloors } = await import(
+const { applySelection, kabelgootKit, selection, selectionProblem, resolveSlots, offerSummary, supportTip, splitFloors, installationFloors } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const item = (id, name, itemType = 'Servicio') => ({id, name, itemType, active:true, description: 'Catalog description'});
 const product = (id, name) => item(id, name, 'Producto');
@@ -126,4 +126,59 @@ test('never charge a combined catalog item twice in an equipment group', () => {
   const v = {...sale,support:'heavy',conduit:1};
   const slots = resolveSlots(v, [...catalog.filter(i=>i.id!=='h'),product('hd','Heavy Duty Brackets + Kabelgoot')]);
   assert.throws(()=>applySelection(start,v,slots,[]),/different catalog item/);
+});
+
+test('piece quantities scale by equipment, preserve old ratios and discounts, and leave brackets 1:1', () => {
+  const items = [...catalog, product('ac60', 'AC Unit 60K'), item('i60', 'Standard Installation 60K Rooftop'),
+    item('t60', 'Anti Corrosive Coating - 60K BTU (5 Ton) - Workshop')];
+  const install = { ...sale, sizes: {60000:1}, support:'rubber', installation:'standard', location:'roof' };
+  const select = (v, from = start, rows = []) => applySelection(from, v, resolveSlots(v, items), rows);
+  const existing = select(install);
+  assert.deepEqual(existing.map(r => [r.catalogItemId, r.quantity]), [['ac60','2'],['t60','2'],['i60','2'],['v','8']]);
+  existing[3].discount = '10';
+  existing[3].discountMode = 'percent';
+  const edit = { ...start, row: existing[0] };
+  const reopened = selection(edit, existing, items);
+  assert.equal(reopened.piecesPerUnit, 4);
+  const updated = select({ ...reopened, qty:3 }, edit, existing);
+  assert.deepEqual(updated[3], { ...existing[3], quantity:'12' });
+  const legacy = existing.map(r => ({ ...r, quantity:'2' }));
+  const openedLegacy = selection(edit, legacy, items);
+  assert.equal(openedLegacy.piecesPerUnit, 1);
+  assert.deepEqual(select(openedLegacy, edit, legacy), legacy);
+  assert.equal(select({ ...install, family:'install', support:'pvc', piecesPerUnit:2 }).at(-1).quantity, '4');
+  for (const support of ['standard','heavy']) {
+    assert.equal(select({ ...install, support, piecesPerUnit:4 }).at(-1).quantity, '2');
+  }
+  for (const piecesPerUnit of [0, -1, 1.5, 500]) {
+    assert.throws(() => select({ ...install, piecesPerUnit }), /quantity|pieces/);
+  }
+});
+
+test('a prior 9K sale remains editable while a new copy requires a different size', () => {
+  const items = [product('ac9', 'AC Unit 9K')];
+  const v = { ...sale, sizes: {9000:1}, support:'none', coating:'not_applicable' };
+  const rows = applySelection(start, v, resolveSlots(v, items), []);
+  const edit = { ...start, row: rows[0] };
+  assert.deepEqual(selection(edit, rows, items).sizes, {9000:1});
+  const copy = selection({ ...edit, copy:true }, rows, items);
+  assert.deepEqual(copy.sizes, {});
+  assert.deepEqual(copy.picks, {});
+  assert.equal(selectionProblem(copy, resolveSlots(copy, items)), 'Choose capacity');
+});
+
+test('three-meter box guidance only applies to the specific active kit sold in whole units', () => {
+  const kit = { ...product('kit','Standard Kabelgoot Kit - 3 m'), inventoryUse:'material',
+    inventoryUnit:'unit', sku:'KAB-KIT-3M' };
+  const eligible = (items, picks = {}) => kabelgootKit(sale, resolveSlots({ ...sale, conduit:1, picks }, items)
+    .find(s => s.role === 'conduit')?.item);
+  const other = { ...kit, id:'other', sku:'KAB-OTHER' };
+  assert.deepEqual(eligible([kit]), { boxes:0, canApply:false });
+  const extended = { ...sale, installation:'extended' };
+  assert.deepEqual(kabelgootKit(extended, kit), { boxes:4, canApply:true });
+  assert.deepEqual(kabelgootKit({ ...extended, conduit:1 }, kit), { boxes:4, canApply:false });
+  assert.equal(kabelgootKit({ ...extended, qty:500 }, kit).canApply, false);
+  assert.ok(eligible([kit,other], { conduit:'kit' }));
+  for (const items of [[other], [kit,other], [{ ...kit, active:false }], [{ ...kit, inventoryUnit:'m' }],
+    [{ ...kit, inventoryUse:'equipment' }], [{ ...kit, itemType:'Servicio' }]]) assert.ok(!eligible(items));
 });

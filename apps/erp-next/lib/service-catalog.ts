@@ -24,6 +24,7 @@ export type ServiceDefinition = {
   version: 1;
   bookingCode: string;
   workshopOnly?: boolean;
+  includedInInstallation?: boolean;
   duration: {
     minutes: number;
   };
@@ -109,15 +110,21 @@ export function catalogDraftPrice(value: string): number | null {
   return price;
 }
 
+export function hasNoSeparateVisit(definition?: ServiceDefinition): boolean {
+  return definition?.workshopOnly === true || definition?.includedInInstallation === true;
+}
+
 function normalizedServiceDefinition(input: ServiceDefinition | undefined, name: string): ServiceDefinition | undefined {
   if (!input) return undefined;
   if (input.version !== 1) throw new Error('Review this service version. Automatic conversion is unavailable.');
-  const duration = input.workshopOnly === true ? 0
+  if (input.workshopOnly && input.includedInInstallation) throw new Error('Select only one service timing option.');
+  const duration = hasNoSeparateVisit(input) ? 0
     : Math.max(30, Math.min(720, Math.round(Number(input.duration?.minutes || 60))));
   return {
     version: 1,
     bookingCode: bookingCodeFromName(input.bookingCode || name),
     ...(input.workshopOnly === true ? { workshopOnly: true } : {}),
+    ...(input.includedInInstallation === true ? { includedInInstallation: true } : {}),
     duration: { minutes: duration },
   };
 }
@@ -196,7 +203,7 @@ export function materializeCatalogDraft(args: {
     sku: compactText(args.draft.sku),
     description: compactText(args.draft.description),
     active: args.draft.active,
-    featured: type === 'Servicio' && !serviceDefinition?.workshopOnly ? args.draft.featured : false,
+    featured: type === 'Servicio' && !hasNoSeparateVisit(serviceDefinition) ? args.draft.featured : false,
     basePrice: catalogDraftPrice(args.draft.basePrice),
     durationMinutes: serviceDefinition?.duration.minutes ?? 0,
     pricingDefinition,

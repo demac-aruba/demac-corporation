@@ -21,7 +21,7 @@ function identity(value) {
   return value;
 }
 const normalizeCode = value => text(value, 120).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,80);
-// Workshop services still own their codes even though they have no booking preset.
+// Billable services still own their codes even though they have no booking preset.
 const bookingCode = value => value ? catalogBookingCode(value) : '';
 const claimRef = (db, code) => db.collection('businessSettings').doc('service-catalog').collection('codeClaims').doc(hash(code));
 const PAGE_SIZE = 200;
@@ -73,10 +73,15 @@ function patchInput(value) {
   }
   return patch;
 }
-function workshopOnly(definition) {
-  if (!definition || !Object.hasOwn(definition, 'workshopOnly')) return false;
-  if (typeof definition.workshopOnly !== 'boolean') fail('catalog_definition', 'El indicador de servicio de taller debe ser booleano.');
-  return definition.workshopOnly;
+function serviceTiming(definition) {
+  if (!definition) return 'visit';
+  for (const key of ['workshopOnly', 'includedInInstallation']) {
+    if (Object.hasOwn(definition, key) && typeof definition[key] !== 'boolean')
+      fail('catalog_definition', 'El indicador de modalidad del servicio debe ser booleano.');
+  }
+  if (definition.workshopOnly && definition.includedInInstallation)
+    fail('catalog_definition', 'Selecciona una sola modalidad para el servicio.');
+  return definition.workshopOnly ? 'workshop' : definition.includedInInstallation ? 'installation' : 'visit';
 }
 function validate(next, before, patch) {
   if (!next.name) fail('catalog_name', 'Escribe el nombre del artículo.');
@@ -88,26 +93,27 @@ function validate(next, before, patch) {
     if (before?.[field] && before[field] !== next[field])
       fail('catalog_unit', 'La clasificación y unidad registradas se conservan para mantener el historial físico.', 409);
   }
-  // A replacement definition from an older editor must not silently turn a
-  // workshop charge into a visit. Metadata-only patches retain the saved mode.
-  const workshop = workshopOnly(next.serviceDefinition);
-  if (before && workshop !== workshopOnly(before.serviceDefinition))
-    fail('catalog_definition', 'No se puede cambiar la modalidad de taller de un servicio existente.', 409);
-  if (workshop) {
+  // Check before merging nested fields so an older editor cannot change or
+  // drop a saved mode. Metadata-only patches retain the original definition.
+  const timing = serviceTiming(next.serviceDefinition);
+  if (before && timing !== serviceTiming(before.serviceDefinition))
+    fail('catalog_definition', 'No se puede cambiar la modalidad de un servicio existente.', 409);
+  const noSeparateVisit = timing !== 'visit';
+  if (noSeparateVisit) {
     if (next.itemType !== 'Servicio' || next.featured !== false)
-      fail('catalog_definition', 'Solo un servicio sin destacar puede registrarse como trabajo de taller.');
+      fail('catalog_definition', 'Esta modalidad solo admite servicios sin destacar.');
     if (next.durationMinutes !== 0 || next.serviceDefinition.duration?.minutes !== 0)
-      fail('catalog_duration', 'Los servicios de taller deben tener cero minutos de visita.');
+      fail('catalog_duration', 'Esta modalidad requiere cero minutos adicionales de visita.');
   } else if (!before || Object.hasOwn(patch,'durationMinutes')) {
     if (!Number.isSafeInteger(next.durationMinutes) || next.durationMinutes < 0 || next.durationMinutes > 720 || (kind === 'Servicio' && next.durationMinutes < 30)) fail('catalog_duration', 'Revisa la duración estimada del servicio.');
   }
   const replacingDefinition = Object.hasOwn(patch, 'serviceDefinition');
-  if (workshop || replacingDefinition) {
+  if (noSeparateVisit || replacingDefinition) {
     if (before?.serviceDefinition && before.serviceDefinition.version !== 1) fail('catalog_definition', 'Esta versión de servicio requiere revisión; no se convertirá automáticamente.');
     const definition = next.serviceDefinition;
     const code = normalizeCode(definition?.bookingCode);
     const minutes = definition?.duration?.minutes;
-    if (definition?.version !== 1 || !code || !Number.isSafeInteger(minutes) || (!workshop && (minutes < 30 || minutes > 720)))
+    if (definition?.version !== 1 || !code || !Number.isSafeInteger(minutes) || (!noSeparateVisit && (minutes < 30 || minutes > 720)))
       fail('catalog_definition', 'Código o duración de servicio no válidos.');
     if (minutes !== next.durationMinutes) fail('catalog_duration', 'La duración del servicio y su definición deben coincidir.');
     if (replacingDefinition) next.serviceDefinition = { ...before?.serviceDefinition, ...definition, bookingCode: code, duration: { ...before?.serviceDefinition?.duration, ...definition.duration } };

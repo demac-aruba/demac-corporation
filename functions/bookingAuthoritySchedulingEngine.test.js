@@ -454,8 +454,6 @@ test("an independent Scheduling Work Type keeps its own time and never inherits 
 });
 
 test("a two-hour installation keeps two slots when charging for a workshop service separately", async () => {
-  const { TransactionalFirestore } = require("./test-support/transactionalFirestore");
-  const { createAppointmentCharges } = require("./appointmentCharges");
   const data = schedulingData();
   data.services.push(workshopCoating);
   const result = generateCanonicalOptions({
@@ -469,11 +467,17 @@ test("a two-hour installation keeps two slots when charging for a workshop servi
   const [option] = result.options;
   assert.equal(option.assignments[0].slots, 2);
   assert.equal(option.endTime, "10:30");
+  await confirmSeparateCharge(option, workshopCoating, 2, 11000);
+});
+
+async function confirmSeparateCharge(option, service, quantity, expectedCents) {
+  const { TransactionalFirestore } = require("./test-support/transactionalFirestore");
+  const { createAppointmentCharges } = require("./appointmentCharges");
   const now = new Date("2026-09-02T14:30:00Z");
   const workOrder = { status: "Confirmada", scheduledSlots: option.assignments[0].slots, appointmentWorkItems: option.workItems };
   const db = new TransactionalFirestore({
     "users/office": { active: true, role: "office" },
-    "services/s-coating": workshopCoating,
+    ["services/" + service.id]: service,
     "appointments/apt": { customerId: "c1", propertyId: "p1", status: "confirmed", workOrderIds: ["wo"], assignments: option.assignments },
     "workOrders/wo": workOrder,
     "appointments/apt/chargeEditing/current": {
@@ -481,16 +485,44 @@ test("a two-hour installation keeps two slots when charging for a workshop servi
     },
   });
   const charges = createAppointmentCharges({ db, clock: () => now });
-  const lines = [{ id: "coating-line", serviceId: workshopCoating.id, quantity: 2 }];
+  const lines = [{ id: "extra-line", serviceId: service.id, quantity }];
   const { quote } = await charges.execute({ action: "quote_appointment_charges", uid: "office", data: { lines } });
-  assert.equal(quote.totalCents, 11000);
+  assert.equal(quote.totalCents, expectedCents);
   await charges.execute({ action: "finalize_appointment_charges", uid: "office", data: {
     appointmentId: "apt", editSessionId: "fixture-session-0000000001", editToken: "fixture-token",
-    expectedVersion: 0, requestId: "workshop-charge-test", scopeReviewed: true, lines, quoteToken: quote.quoteToken,
+    expectedVersion: 0, requestId: "installation-extra-charge-test", scopeReviewed: true, lines, quoteToken: quote.quoteToken,
   } });
-  assert.equal(db.read("appointments/apt").jobCharges.final.totalCents, 11000);
+  assert.equal(db.read("appointments/apt").jobCharges.final.totalCents, expectedCents);
   assert.deepEqual(db.read("appointments/apt").assignments, option.assignments);
   assert.deepEqual(db.read("workOrders/wo"), workOrder);
+}
+
+test("separately priced removal preserves standard and elevated installation slots", async () => {
+  const data = schedulingData();
+  const removal = {
+    id: "s-removal", name: "Old AC Removal", itemType: "Servicio", active: true, featured: false,
+    basePrice: 75, durationMinutes: 0,
+    serviceDefinition: { version: 1, bookingCode: "old_ac_removal", includedInInstallation: true, duration: { minutes: 0 } },
+  };
+  data.services.push(removal);
+  assert.throws(() => exactPreset(data, { serviceId: removal.id, presetId: "standard_service" }),
+    { code: BOOKING_ERROR_CODES.INVALID_REQUEST });
+  for (const [presetId, slots, price] of [
+    ["standard_installation", 2, 75], ["second_floor_installation", 3, 100],
+    ["third_floor_installation", 3, 125], ["rooftop_installation", 3, 100],
+  ]) {
+    const request = bookingRequest({
+      workLines: [{ presetId, quantity: 1 }],
+      constraints: { requestedDate: "2026-09-02", requestedTime: "08:30" },
+    });
+    const { options: [option] } = generateCanonicalOptions({
+      request, property: data.properties[0], data, routeConfig: normalizeRouteConfig(),
+      today: "2026-09-01", requiredPrimaryVanId: "VAN-1", requireRequestedTarget: true,
+    });
+    assert.equal(option.assignments[0].slots, slots);
+    assert.equal(option.endTime, slots === 2 ? "10:30" : "11:30");
+    await confirmSeparateCharge(option, { ...removal, basePrice: price }, 1, price * 100);
+  }
 });
 
 test("support start candidates are broad and physical capacity decides which ones actually fit", () => {
