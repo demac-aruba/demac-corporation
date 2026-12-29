@@ -14,6 +14,11 @@
 .toolbar, .paymentHead, .footer { justify-content: space-between; }
 .secondary:empty { display: none; }
 .secondary small { max-width: 16rem; }
+.secondary > button:global(.primary) {
+  background: linear-gradient(135deg, #1262d7, #0955c4);
+  border-color: #1262d7;
+  color: white;
+}
 .primary { margin-left: auto; }
 .primary > button, .secondary > button {
   display: inline-flex;
