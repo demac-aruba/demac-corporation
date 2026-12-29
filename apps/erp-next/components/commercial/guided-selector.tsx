@@ -1,21 +1,23 @@
 'use client';
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AirVent, ArrowRight, Axis3d, Brackets, Check, ChevronDown, CircleArrowRight, CircleArrowUp,
-  Clock3, Gauge, Lightbulb, MapPin, Minus, PackagePlus, Plus, ShieldCheck, Snowflake, Wrench, X,
+  Clock3, Gauge, Lightbulb, MapPin, PackagePlus, Plus, ShieldCheck, Snowflake, Trash2, Wrench, X,
 } from 'lucide-react';
 import type { CatalogItem } from '../../lib/service-catalog';
 import type { Row } from './document-drafts';
-import { catalogRateCents, priceLine } from './document-prices';
+import { catalogRateCents } from './document-prices';
 import { money } from './documents-types';
 import {
-  applySelection, capacities, configurable, families, isInstall, locations, objections,
-  resolveSlots, selection, selectionProblem, split, supports, supportTip,
+  capacities, configurable, families, isInstall, locations, objections,
+  selection, slotResolver, split, supports, supportTip,
   type Answer, type Family, type Location, type Selection, type Slot, type Start, type Support,
 } from './guided-items';
 import { guidedMatches } from './guided-catalog';
-import { FloorArt, MountArt } from './selector-art';
+import { MountArt } from './selector-art';
+import { Count, OutdoorQuantities } from './guided-quantities';
+import { applyGroups, groupName, putGroup, reviewGroups, sizeOf, splitId, splitQuantity, type Group } from './guided-basket';
 import s from './guided-selector.module.css';
 
 export { OfferHistory } from './offer-history';
@@ -39,17 +41,6 @@ export function QuickItems({ open, disabled, onOpen }: {
         <img src={'/commercial/' + art[f] + '.svg'} width={45} height={38} alt="" />
         {families[f]}{f === open && <Selected />}
       </button>)}
-  </div>;
-}
-
-function Count({ name, value, set, min = 0 }: {
-  name: string; value: number; set: (n: number) => void; min?: number;
-}) {
-  return <div className={s.count}>
-    <button type="button" aria-label={'Subtract ' + name} disabled={value <= min} onClick={() => set(value - 1)}><Minus size={15} /></button>
-    <input aria-label={name} type="number" min={min} max={999} step={1} inputMode="numeric"
-      value={value || ''} placeholder="0" onChange={e => set(Math.min(999, Math.max(0, Math.trunc(Number(e.target.value)))))} />
-    <button type="button" aria-label={'Add ' + name} disabled={value >= 999} onClick={() => set(value + 1)}><Plus size={15} /></button>
   </div>;
 }
 
@@ -80,10 +71,10 @@ function Decision({ name, value, update, coating = false, price }: {
   </div>;
 }
 
-function Progress({ v, hasSize }: { v: Selection; hasSize: boolean }) {
+function Progress({ v, hasSize, located }: { v: Selection; hasSize: boolean; located: boolean }) {
   const steps = [{ label: 'Capacity', done: hasSize }];
   if (v.family === 'sale') steps.push({ label: 'Coating', done: v.coating !== 'pending' });
-  if (split(v.family)) steps.push({ label: 'Location', done: !!v.location });
+  if (split(v.family)) steps.push({ label: 'Location', done: located });
   else steps.push(
     { label: 'Installation', done: !!v.installation && (!isInstall(v) || !!v.location) },
     { label: 'Support', done: !!v.support && (v.support !== 'standard' || v.upgrade !== 'pending') },
@@ -116,7 +107,7 @@ function CatalogChoice({ slot, amount, family, choose }: {
     {slot.options.length ? <>
       <div>
         <label className={s.choice}>
-          <span>{(!item || qty !== 1 || (split(family) && !item.name.includes(label))) && <small>{label} × {qty}</small>}
+          <span>{(!split(family) && (!item || qty !== 1)) && <small>{label} × {qty}</small>}
             {item ? item.name : 'Select catalog item'}{manual && item.sku && ' · ' + item.sku}</span>
           <ChevronDown size={16} aria-hidden />
           <select aria-label={label + ' catalog item'} value={item?.id || ''} onChange={e => choose(e.target.value)}>
@@ -126,93 +117,141 @@ function CatalogChoice({ slot, amount, family, choose }: {
             </option>)}
           </select>
         </label>
-        {manual && <small>Generic or manually selected item. Verify the scope, fit and price before adding.</small>}
+        {manual && <small>Verify scope and price for this item.</small>}
       </div>
       {item && <b>{amount === null ? 'On review' : money(amount)}</b>}
-    </> : <span className={s.warning}>{label} · No matching active item. Check Services &amp; Products or use the regular search.</span>}
+    </> : <span className={s.warning}>{role !== 'main' && label + ' · '}No matching active item. Check Services &amp; Products.</span>}
   </div>;
 }
 
-export function GuidedSelector({ start, catalog, rows, onApply, onClose }: {
-  start: Start; catalog: CatalogItem[]; rows: Row[]; onApply: (rows: Row[]) => void; onClose: () => void;
+type View = { multiple?: boolean; size?: number; active?: string };
+export function GuidedSelector({ start, catalog, rows, onApply, onClose, onOpen }: {
+  start: Start & { minimized?: boolean }; catalog: CatalogItem[]; rows: Row[]; onApply: (rows: Row[]) => void;
+  onClose: (keep?: boolean) => void; onOpen: (family: Family) => void;
 }) {
-  const [v, set] = useState(() => selection(start, rows, catalog));
+  const [groups, setGroups] = useState<Group[]>(() =>
+    start.row ? [{ ...selection(start, rows, catalog), id: start.row.key }] : []);
+  const [views, setViews] = useState<Partial<Record<Family, View>>>({});
   const [error, setError] = useState('');
-  const f = v.family, unit = configurable(f), sale = f === 'sale', maintenance = split(f);
-  const sizes = capacities.filter(n => v.sizes[n] > 0);
-  const btu = sizes[0];
-  const slots = useMemo(() => resolveSlots(v, catalog), [v, catalog]);
-  const issue = selectionProblem(v, slots);
+  const f = start.family, unit = configurable(f), sale = f === 'sale', maintenance = split(f);
+  const view = views[f] || {};
+  const multiple = !!view.multiple;
+  const here = groups.filter(g => g.family === f);
+  const current = here.find(g => g.id === view.active) ?? (view.active === 'new' ? undefined : here[0]);
+  const v = current || selection({ family: f }, [], []);
+  const btu = maintenance ? view.size : sizeOf(v);
+  const resolve = useMemo(() => slotResolver(catalog), [catalog]);
+  const { entries, problem, total } = useMemo(() => reviewGroups(groups, resolve, rows, start),
+    [groups, resolve, rows, start]);
+  const tray = useRef<HTMLDivElement>(null);
+  const previousLength = useRef(0);
+  useLayoutEffect(() => {
+    // Reveal a newly added group without moving the page or interrupting edits.
+    if (tray.current && groups.length > previousLength.current)
+      tray.current.scrollTop = tray.current.scrollHeight;
+    previousLength.current = groups.length;
+  }, [groups.length]);
+  const issue = problem ? groupName(problem.group) + ' · ' + problem.issue : '';
+  const slots = entries.find(e => e.group === current)?.slots || [];
   const coating = useMemo(() => sale && btu ? guidedMatches(catalog, { kind: 'coating', btu }) : [], [catalog, sale, btu]);
   const treatment = slots.find(slot => slot.role === 'coating')?.item || (coating.length === 1 ? coating[0] : undefined);
   const rate = treatment ? catalogRateCents(treatment, String(btu)) : null;
-  function update(patch: Partial<Selection>, clear: string[] = []) {
-    setError('');
-    const picks = { ...v.picks };
-    for (const key of clear) delete picks[key];
-    set({ ...v, picks, ...patch });
-  }
-  function apply() {
-    try { onApply(applySelection(start, v, slots, rows)); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Review the selected items.'); }
-  }
-  function setLocation(k: Location) {
-    if (v.location !== k) update({ location: k, ...(unit ? { support: undefined, upgrade: 'pending' } : {}) },
-      ['support', 'installation', ...(sale ? [] : ['main']), ...Object.keys(v.picks).filter(key => key.startsWith('split'))]);
-  }
-  const amounts = slots.map(slot => {
-    const original = start.copy ? undefined : start.row && rows.find(r => (r.key === start.row?.key ||
-      !!r.guided && r.guided.group === start.row?.guided?.group) && r.catalogItemId === slot.item?.id &&
-      (r.guided?.role || 'main') === slot.role);
-    const { totalCents } = priceLine(slot.item, { quantity: String(slot.qty), btu: String(slot.btu || ''),
-      discount: original?.discount || '', discountMode: original?.discountMode });
-    return totalCents;
-  });
-  const total = amounts.reduce<number | null>((sum, n) => sum === null || n === null ? null : sum + n, 0);
   const equipment = sale && slots.find(slot => slot.role === 'main')?.item;
   const title = (equipment && equipment.name.replace(/\s+\d+(?:,000|K)\s*(?:BTU)?$/i, '')) || families[f];
   const Icon = sale ? AirVent : f === 'install' ? Wrench : Snowflake;
+
+  function show(patch: View, family = f) {
+    setViews(old => ({ ...old, [family]: { ...old[family], ...patch } }));
+  }
+  function saveGroup(group: Group) {
+    setError('');
+    setGroups(old => putGroup(old, group));
+  }
+  function update(patch: Partial<Selection>, clear: string[] = []) {
+    const picks = { ...v.picks };
+    for (const key of clear) delete picks[key];
+    const id = current?.id || crypto.randomUUID();
+    saveGroup({ ...v, id, picks, ...patch });
+    show({ active: id });
+  }
+  function chooseSize(n: number) {
+    if (maintenance) { show({ size: n, multiple: false }); return; }
+    if (btu === n) return;
+    if (start.row) {
+      update({ sizes: { [n]: 1 }, picks: sale && v.picks.main ? { main: v.picks.main } : {},
+        coating: 'pending', support: undefined, upgrade: 'pending', conduit: 0, removal: 0 });
+      return;
+    }
+    const existing = view.active !== 'new' && here.find(g => sizeOf(g) === n);
+    if (existing) { show({ active: existing.id }); return; }
+    const id = crypto.randomUUID();
+    saveGroup({ ...selection({ family: f }, [], []), id, sizes: { [n]: 1 } });
+    show({ active: id });
+  }
+  function apply() {
+    try { onApply(applyGroups(start, entries, rows)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Review the selected items.'); }
+  }
+  const keep = !start.row && !!groups.length;
+  if (start.minimized) return <div className={s.resume}>
+    <b>Selection pending · {groups.length}</b>
+    <button className={s.link} type="button" onClick={() => onOpen(f)}>Resume selection<ArrowRight size={15} /></button>
+  </div>;
 
   return <div className={s.workspace} role="group" aria-label="Configure items">
     <div className={s.selector} data-split={maintenance}>
       <div className={s.bar}>
         <h2><span className={s.symbol}><Icon size={21} /></span>{families[f]}{!unit && !maintenance && ' · Deep Cleaning'}</h2>
-        <button className={s.link} type="button" onClick={onClose}>Close selector<X size={15} /></button>
+        <button className={s.link} type="button" onClick={() => onClose(keep)}>{keep ? 'Hide' : 'Close'} selector<X size={15} /></button>
       </div>
       {(maintenance || unit) && <>
-        <Progress v={v} hasSize={!!btu} />
+        <Progress v={v} hasSize={multiple ? !!here.length : !!btu}
+          located={here.some(g => multiple || sizeOf(g) === btu)} />
+        {unit && !!here.length && !start.row && <div className={s.configs}>
+          {here.map((g, i) => <Option key={g.id} active={g === current} onClick={() => show({ active: g.id })}>
+            #{i + 1} · {Number(sizeOf(g)) / 1000}K{g.location && ' · ' + locations[g.location]}
+          </Option>)}
+          <button type="button" className={s.link} onClick={() => show({ active: 'new' })}>
+            <Plus size={15} />{sale ? 'Add another AC' : 'Add another installation'}</button>
+        </div>}
         <div className={s.capacity}>
           <b className={s.lineTitle}><Gauge size={19} />Capacity (BTU)</b>
           <div className={s.choices}>
-            {capacities.slice(0, unit ? 6 : 5).map(n => v.multiple ?
-              <div key={n} className={s.size}><b>{n / 1000}K</b>
-                <Count name={n / 1000 + 'K units'} value={v.sizes[n] || 0} set={q => update({ sizes: { ...v.sizes, [n]: q } })} /></div> :
-              <Option key={n} active={btu === n}
-                onClick={() => { if (n !== btu) update({ sizes: { [n]: 1 },
-                  picks: sale && v.picks.main ? { main: v.picks.main } : {}, coating: 'pending',
-                  support: undefined, upgrade: 'pending', conduit: 0, removal: 0 }); }}>{n / 1000}K</Option>)}
-            {maintenance && <Option active={v.multiple} onClick={() =>
-              update({ multiple: !v.multiple, sizes: v.multiple ? {} : btu ? { [btu]: v.qty } : {}, qty: 1, picks: {} })}>Multiple sizes</Option>}
+            {capacities.slice(0, unit ? 6 : 5).map(n =>
+              <Option key={n} active={!multiple && btu === n} onClick={() => chooseSize(n)}>{n / 1000}K</Option>)}
+            {maintenance && <Option active={multiple} onClick={() => show({
+              multiple: !multiple, size: btu || (here[0] && sizeOf(here[0])),
+            })}>Multiple sizes</Option>}
           </div>
         </div>
       </>}
+      {maintenance && <OutdoorQuantities key={f} multiple={multiple} size={btu}
+        quantity={(n, k) => here.find(g => g.id === splitId(f, n, k))?.qty || 0}
+        change={(n, k, qty) => {
+          setError('');
+          setGroups(old => splitQuantity(old, f, n, k, qty));
+          show({ size: n });
+        }} />}
+      {!maintenance && (!unit || !!btu) && <div className={s.row}>
+        <b className={s.lineTitle}>{unit ? 'Quantity' : 'Deep Cleaning'}</b>
+        <Count name={families[f] + ' units'} value={current?.qty || 0} min={start.row ? 1 : 0} set={qty => update({ qty })} />
+      </div>}
       {sale && !!btu && <Decision name="Anti-corrosive coating" value={v.coating} coating
         price={rate === null ? undefined : money(rate)} update={coating => update({ coating }, ['coating'])} />}
-      {unit && <div className={s.row}><b className={s.lineTitle}><Wrench size={19} />Installation</b>
+      {unit && !!btu && <div className={s.row}><b className={s.lineTitle}><Wrench size={19} />Installation</b>
         <div className={s.choices}>{(['none', 'standard', 'extended'] as const).map(k => k === 'none' && !sale ? null :
           <Option key={k} active={v.installation === k} onClick={() => {
             if (v.installation !== k) update({ installation: k, ...(k === 'none' ? { location: undefined, removal: 0 } : {}) },
               sale ? ['installation', 'removal'] : ['main', 'removal']);
           }}>{k === 'none' ? 'No installation' : k === 'standard' ? 'Standard · back-to-back' : 'Extended'}</Option>)}</div>
       </div>}
-      {(maintenance || isInstall(v)) && <div className={maintenance ? s.location : s.outdoor}>
+      {unit && !!btu && isInstall(v) && <div className={s.outdoor}>
         <b className={s.lineTitle}><MapPin size={19} />Outdoor location</b>
-        <div className={maintenance ? s.buildings : s.choices}>{(Object.keys(locations) as Location[]).map(k =>
-          maintenance ? k === 'flat_roof' ? null :
-            <button key={k} type="button" aria-pressed={v.location === k} onClick={() => setLocation(k)}>
-              <FloorArt floor={k} selected={v.location === k} />{locations[k]}{v.location === k && <Selected />}
-            </button> :
-            <Option key={k} active={v.location === k} onClick={() => setLocation(k)}>{locations[k]}</Option>)}</div>
+        <div className={s.choices}>{(Object.keys(locations) as Location[]).map(k =>
+          <Option key={k} active={v.location === k} onClick={() => {
+            if (v.location !== k) update({ location: k, support: undefined, upgrade: 'pending' },
+              ['support', 'installation', ...(sale ? [] : ['main'])]);
+          }}>{locations[k]}</Option>)}</div>
       </div>}
       {unit && !!btu && <>
         <div className={s.bracket}><b className={s.lineTitle}><Brackets size={19} />Support</b>
@@ -235,27 +274,52 @@ export function GuidedSelector({ start, catalog, rows, onApply, onClose }: {
     <div className={s.summary}>
       <div className={s.hero}>
         <div><span>{sale ? 'Equipment' : maintenance ? 'Split unit' : 'Service'}</span><h3>{title}</h3>
-          <small>{v.multiple ? 'Multiple sizes' : btu ? btu.toLocaleString('en-US') + ' BTU'
+          <small>{multiple ? 'Multiple sizes' : btu ? btu.toLocaleString('en-US') + ' BTU'
             : unit || maintenance ? 'Select capacity' : 'Deep Cleaning'}</small></div>
         <img src={'/commercial/' + (unit || maintenance ? 'ac' : art[f]) + '.svg'} alt="" />
       </div>
       <div className={s.tray}>
-        <h3>Selection summary</h3>
-        {slots.length ? slots.map((slot, i) =>
-          <CatalogChoice key={slot.key} slot={slot} amount={amounts[i]} family={f}
-            choose={id => update({ picks: { ...v.picks, [slot.key]: id } })} />) :
+        <div className={s.trayHeading}>
+          <h3>Selection summary</h3>
+          {!!groups.length && <small>{groups.length} {groups.length === 1 ? 'selection' : 'selections'}</small>}
+        </div>
+        {entries.length ? <div ref={tray} className={s.entries}>{entries.map(({ group, slots: lines, amounts, issue: problemText }) => {
+          const isUnit = configurable(group.family);
+          const siblings = isUnit ? groups.filter(g => g.family === group.family) : [];
+          const number = siblings.length > 1 ? ' #' + (siblings.indexOf(group) + 1) : '';
+          const name = groupName(group) + number;
+          const size = sizeOf(group);
+          return <div key={group.id} className={s.entry} role="group" aria-label={name}>
+            <div className={s.entryHead}>
+              <div>
+                <b>{families[group.family]}{number}</b>
+                <small>{[size && size / 1000 + 'K',
+                  group.location && locations[group.location], !isUnit && !split(group.family) && 'Deep Cleaning'].filter(Boolean).join(' · ')}</small>
+              </div>
+              <Count name={name + ' quantity'} value={group.qty} min={start.row ? 1 : 0}
+                set={qty => saveGroup({ ...group, qty })} />
+              {!start.row && <button type="button" className={s.remove} aria-label={'Remove ' + name}
+                onClick={() => saveGroup({ ...group, qty: 0 })}><Trash2 size={16} /></button>}
+            </div>
+            {isUnit && group !== current && <button type="button" className={s.link} onClick={() => {
+              show({ active: group.id }, group.family);
+              onOpen(group.family);
+            }}>{problemText || 'Edit configuration'}<ArrowRight size={14} /></button>}
+            {lines.map((slot, i) =>
+              <CatalogChoice key={slot.key} slot={slot} amount={amounts[i]} family={group.family}
+                choose={id => saveGroup({ ...group, picks: { ...group.picks, [slot.key]: id } })} />)}
+          </div>;
+        })}</div> :
           <div className={s.empty}><span className={s.symbol}><Icon size={22}/></span>
-            {sale ? 'Choose a capacity to see available equipment.' : f === 'install'
-              ? 'Choose capacity, installation and outdoor location to see the rate.'
-              : btu ? 'Choose the outdoor location to see the service rate.' : 'Choose capacity and location to see the service rate.'}</div>}
-        {!v.multiple && <div className={s.countLine}>Quantity <Count min={1} name="Group quantity" value={v.qty} set={qty => update({ qty })} /></div>}
+            {unit ? 'Choose a capacity to get started.' : maintenance
+              ? 'Select the quantity for each capacity and outdoor location.' : 'Enter the number of units to clean.'}</div>}
         <div className={s.sum} aria-live="polite">
           <b>{issue ? 'Subtotal' : 'Selection total'}</b>
-          <strong>{!slots.length ? '—' : total === null ? 'Final price on review' : money(total)}</strong>
+          <strong>{!entries.some(entry => entry.slots.length) ? '—' : total === null ? 'Final price on review' : money(total)}</strong>
         </div>
         {issue && <small className={s.tip} role="status"><CircleArrowRight size={16} />{issue}</small>}
         {error && <p className={s.warning} role="alert">{error}</p>}
-        <button type="button" className={s.apply} disabled={!!issue} onClick={apply}>
+        <button type="button" className={s.apply} disabled={!!issue || !entries.length} onClick={apply}>
           {start.row && !start.copy ? 'Apply changes' : 'Add selection'}<ArrowRight size={18} /></button>
       </div>
     </div>

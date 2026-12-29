@@ -24,7 +24,11 @@ function capacityHints(item: CatalogItem) {
   const code = booking(item);
   // Generated booking codes strip punctuation, including the range delimiter.
   const separateCode = code && words(code) !== words(item.name) ? code : '';
-  return [item.name, separateCode, item.sku].flatMap(field => {
+  return fieldCapacities([item.name, separateCode, item.sku]);
+}
+
+function fieldCapacities(fields: (string | undefined)[]) {
+  return fields.flatMap(field => {
     if (typeof field !== 'string' || !/\d/.test(field)) return [];
     const text = field.toLowerCase().replace(/_/g, ' ')
       .replace(/(\d)[., ](?=000(?:btus?)?\b)/g, '$1')
@@ -44,6 +48,11 @@ export function itemCapacity(item: CatalogItem): number | undefined {
   return sizes.size === 1 ? [...sizes][0] : undefined;
 }
 
+export function nameShowsSize(name: string, btu: number) {
+  const [hint] = fieldCapacities([name]);
+  return hint?.sizes.length === 1 && hint.sizes[0] === btu;
+}
+
 const locations: [GuidedLocation, RegExp][] = [
   ['ground', /\b(ground(?: floor)?|planta baja)\b/],
   ['first', /\b((first|1st|1) floor|(primer|1er|1) piso|piso 1)\b/],
@@ -60,6 +69,9 @@ const standard = /\b(standard|estandar|std)\b/;
 const extended = /\b(extended|extendid[ao])\b/;
 const installation = /\b(installation|install|instalacion)\b/;
 const deep = /\b(deep ?clean(?:ing)?|limpieza profunda)\b/;
+const otherWork = /\b(repairs?|reparacion(?:es)?|diagnos(?:is|tics?|ticos?)|check ?ups?|replacements?|reemplazos?|inspections?|inspeccion(?:es)?)\b/;
+const parts = /\b(parts?|repuestos?|leaks?|refrigerant|refills?|filters?|filtros?|kits?|motors?|compressors?|compresor(?:es)?|boards?|capacitors?)\b/;
+const serviceWork = /\b(services?|servicios?|maintenance|mantenimiento|cleaning|limpieza)\b/;
 const removal = /\b(removal|remove|uninstall(?:ation)?|deinstallation|dismantling|retiro|desmontaje|desinstalacion)\b/;
 const bracket = /\b(brackets?|mensulas?)\b/;
 const heavy = /\b(heavy(?: ?duty)?|hd|reforzad[ao]s?)\b/;
@@ -94,7 +106,7 @@ export function isGuidedEquipment(item: CatalogItem): boolean {
   return active(item) && !!equipment(item, words(item.name));
 }
 
-function matchesKind(item: CatalogItem, label: string, { kind, extended: wantExtended }: GuidedQuery): Match {
+function matchesKind(item: CatalogItem, label: string, { kind, extended: wantExtended, location }: GuidedQuery): Match {
   // A single line bundling several support types cannot represent one
   // mutually exclusive choice (or count as a Heavy Duty upgrade).
   if (['bracket', 'heavy', 'pvc', 'rubber'].includes(kind)) {
@@ -120,8 +132,7 @@ function matchesKind(item: CatalogItem, label: string, { kind, extended: wantExt
       return /^(removal|retiro|desmontaje|desinstalacion)$/.test(words(item.name)) && 'manual';
   }
 
-  if (removal.test(label) || coating.test(label) || bracket.test(label) || conduit.test(label) ||
-      /\b(repair|reparacion|diagnosis|diagnostico|check up|replacement|reemplazo|inspection|inspeccion)\b/.test(label)) return false;
+  if (removal.test(label) || coating.test(label) || bracket.test(label) || conduit.test(label) || otherWork.test(label)) return false;
   if (kind === 'install') {
     if (!installation.test(label) || deep.test(label)) return false;
     const normal = standard.test(label) || /\b(back to back|b2b)\b/.test(label);
@@ -130,17 +141,33 @@ function matchesKind(item: CatalogItem, label: string, { kind, extended: wantExt
     return normal !== longer && (wantExtended === undefined || wantExtended === longer) && 'exact';
   }
   if (installation.test(label)) return false;
-  const service = label + ' ' + words(item.category) + ' ' + words(item.sku);
+  const category = words(item.category);
+  const metadata = category + ' ' + words(item.sku);
+  const service = label + ' ' + metadata;
   const units = commercial.filter(([, pattern]) => pattern.test(service));
   const regular = standard.test(service) || /\b(regular|basic|basico)\b/.test(service);
   if (units.length) {
     if (units.length !== 1 || units[0][0] !== kind || regular) return false;
     return confidence(deep.test(label) && units[0][1].test(label));
   }
-  if (otherCommercial.test(service)) return false;
-  if (kind === 'deep') return deep.test(label) && !regular && 'exact';
-  return kind === 'standard' && !deep.test(label) && standard.test(label) &&
-    (/\b(services?|servicios?|maintenance|mantenimiento|split)\b/.test(label) || /^\d+k standard$/.test(words(booking(item)))) && 'exact';
+  if (kind !== 'standard' && kind !== 'deep') return false;
+  if (otherCommercial.test(service) || parts.test(service) || otherWork.test(metadata) ||
+      installation.test(metadata) || removal.test(metadata) || coating.test(metadata) ||
+      bracket.test(metadata) || conduit.test(metadata)) return false;
+  if (location && locations.some(([floor, pattern]) => floor !== location && pattern.test(metadata))) return false;
+  if (kind === 'deep' ? regular : deep.test(service)) return false;
+  if (kind === 'deep' && deep.test(label)) return 'exact';
+  if (kind === 'standard' && standard.test(label) &&
+      (/\b(services?|servicios?|maintenance|mantenimiento|split)\b/.test(label) || /^\d+k standard$/.test(words(booking(item))))) return 'exact';
+
+  // Short legacy labels such as "Split Unit Service" lack an explicit service
+  // level. Keep them opt-in, even if a category or company rule supplies it.
+  const split = /\b(?:mini ?)?splits?\b/.test(label);
+  const work = serviceWork.test(label);
+  if (!work && !split) return false;
+  if (requiresCompanyPrice(item)) return 'manual'; // compatibleRule validates the rule below.
+  if (kind === 'deep') return deep.test(category) && 'manual';
+  return (standard.test(category) || (split && work && !/\b(deep|profunda)\b/.test(service))) && 'manual';
 }
 
 // A split tariff on an unrelated or contradictory article is not a match,
@@ -157,7 +184,10 @@ function compatibleRule(item: Parameters<typeof requiresCompanyPrice>[0], { kind
 
 function matchesSize(item: CatalogItem, kind: GuidedKind, btu: number): Match {
   const hints = capacityHints(item);
-  if (!hints.every(({ sizes, range }) =>
+  // A category can rule out a split size, but is never enough to confirm one.
+  const constraints = (kind === 'standard' || kind === 'deep') && /\d/.test(item.category)
+    ? hints.concat(fieldCapacities([item.category])) : hints;
+  if (!constraints.every(({ sizes, range }) =>
     sizes.includes(btu) || (range && sizes[0] < btu && btu < sizes[1]))) return false;
   if (item.pricingDefinition?.mode === 'tiered_btu' && !requiresCompanyPrice(item)) {
     const tiers = item.pricingDefinition.tiers;
@@ -170,22 +200,23 @@ function matchesSize(item: CatalogItem, kind: GuidedKind, btu: number): Match {
 
 // Incomplete labels may need manual review. Explicit conflicts disqualify an
 // item in both lists. Never use the absence of a floor as proof of Ground Floor.
-function findItems(catalog: CatalogItem[], query: GuidedQuery, wanted: 'exact' | 'manual') {
+function findItems(catalog: CatalogItem[], query: GuidedQuery) {
   const { kind, btu, location } = query;
-  if (btu !== undefined && (!Number.isSafeInteger(btu) || btu <= 0)) return [];
+  const matches: CatalogItem[] = [], alternatives: CatalogItem[] = [];
+  if (btu !== undefined && (!Number.isSafeInteger(btu) || btu <= 0)) return { matches, alternatives };
   const accessory = ['bracket', 'heavy', 'pvc', 'rubber', 'conduit'].includes(kind);
-  return catalog.filter(item => {
-    if (!active(item)) return false;
+  for (const item of catalog) {
+    if (!active(item)) continue;
     const isProduct = product(item);
-    if (isProduct && kind !== 'sale' && !accessory) return false;
-    if (!isProduct && (kind === 'sale' || !/^(servicio|service|labor)$/i.test(item.itemType ?? 'Servicio'))) return false;
+    if (isProduct && kind !== 'sale' && !accessory) continue;
+    if (!isProduct && (kind === 'sale' || !/^(servicio|service|labor)$/i.test(item.itemType ?? 'Servicio'))) continue;
     const label = words(isProduct ? item.name : item.name + ' ' + booking(item));
     const family = matchesKind(item, label, query);
-    if (!family || !compatibleRule(item, query)) return false;
+    if (!family || !compatibleRule(item, query)) continue;
     const floors = locations.filter(([, pattern]) => pattern.test(label));
-    if (floors.length > 1 || (location && floors.length && floors[0][0] !== location)) return false;
+    if (floors.length > 1 || (location && floors.length && floors[0][0] !== location)) continue;
     const size = btu === undefined ? 'exact' : matchesSize(item, kind, btu);
-    if (!size) return false;
+    if (!size) continue;
     // A BTU value (even 60K) doesn't identify a cassette, AHU or other
     // commercial family. The office must confirm specialized labor/accessories.
     const scope = label + ' ' + words(item.category) + ' ' + words(item.sku);
@@ -194,15 +225,21 @@ function findItems(catalog: CatalogItem[], query: GuidedQuery, wanted: 'exact' |
     const manual = specialized || (accessory && !isProduct) || family === 'manual' || size === 'manual' ||
       (location && !floors.length && (kind === 'standard' || kind === 'deep' || kind === 'install')) ||
       (!location && !!floors.length);
-    return (manual ? 'manual' : 'exact') === wanted;
-  });
+    (manual ? alternatives : matches).push(item);
+  }
+  return { matches, alternatives };
 }
 
 // Keep all competing IDs, the catalog order and the original records.
+export function guidedOptions(catalog: CatalogItem[], query: GuidedQuery) {
+  const { matches, alternatives } = findItems(catalog, query);
+  return { matches, options: [...matches, ...alternatives] };
+}
+
 export function guidedMatches(catalog: CatalogItem[], query: GuidedQuery): CatalogItem[] {
-  return findItems(catalog, query, 'exact');
+  return findItems(catalog, query).matches;
 }
 
 export function guidedAlternatives(catalog: CatalogItem[], query: GuidedQuery): CatalogItem[] {
-  return findItems(catalog, query, 'manual');
+  return findItems(catalog, query).alternatives;
 }
