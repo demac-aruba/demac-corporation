@@ -25,34 +25,36 @@
 @media(max-width:560px){.workspace{gap:11px}.pageHeader h1{font-size:25px}.headerActions{display:grid;grid-template-columns:1fr;width:100%}.metrics{grid-template-columns:1fr}.portfolioToolbar{align-items:stretch;flex-direction:column}.portfolioToolbar label{min-width:0;width:100%}.capacityStrip{grid-template-columns:1fr}.capacityStrip>div{border-right:0;border-bottom:1px solid var(--border)}.phaseNumbers{grid-template-columns:1fr 1fr}.phaseActions{grid-template-columns:1fr 1fr}.assignmentList>div{grid-template-columns:1fr}.overlay{padding:0}.modal{width:100vw;max-height:100vh;border-radius:0}.modal>header,.modal form{padding-left:15px;padding-right:15px}.emptyInline{align-items:flex-start;flex-direction:column}}
 @media(prefers-reduced-motion:reduce){.primaryButton,.secondaryButton,.phaseCard{transition:none}.primaryButton:hover,.secondaryButton:hover{transform:none}}
 
-/* Keep the project typography contract and the source status colors. */
-:global([data-erp-ui]) :is(.panel, .metric, .projectContext, .tabs) { box-shadow: var(--sd-shadow); }
-:global([data-erp-ui]) .metric {
-  --tint: var(--sd-blue-soft);
-  background: linear-gradient(115deg, var(--sd-surface) 30%, var(--tint));
+@media screen {
+  /* Keep the project typography contract and the source status colors. */
+  :global([data-erp-ui]) :is(.panel, .metric, .projectContext, .tabs) { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) .metric {
+    --tint: var(--sd-blue-soft);
+    background: linear-gradient(115deg, var(--sd-surface) 30%, var(--tint));
+  }
+  :global([data-erp-ui]) .metric:has(.iconGreen) { --tint: var(--sd-green-soft); }
+  :global([data-erp-ui]) .metric:has(.iconAmber) { --tint: var(--sd-amber-soft); }
+  :global([data-erp-ui]) .metric:has(.iconRed) { --tint: var(--danger-soft); }
+  :global([data-erp-ui]) .metric:has(.iconPurple) { --tint: var(--sd-purple-soft); }
+  :global([data-erp-ui]) .metric:has(.iconSlate) { --tint: var(--surface-2); }
+  :global([data-erp-ui]) .projectTableHeader { background: var(--sd-navy); }
+  :global([data-erp-ui]) .projectTableHeader span { color: white; }
+  :global([data-erp-ui]) :is(.portfolioToolbar label, .formGrid input, .formGrid select, .formGrid textarea) {
+    background: var(--sd-field);
+  }
+  :global([data-erp-ui]) .panelHeader { background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface)); }
+  :global([data-erp-ui]) .railHeader { background: linear-gradient(115deg, var(--sd-purple-soft), var(--sd-surface)); }
+  :global([data-erp-ui]) .railHeader > span { color: var(--sd-purple); }
+  :global([data-erp-ui]) .phaseCardSelected { box-shadow: inset 3px 0 var(--sd-blue); }
+  :global([data-erp-ui]) :is(.phaseOrder i, .projectRow .primaryButton, .tabs .activeTab) {
+    color: white;
+    background: var(--sd-primary);
+  }
+  :global([data-erp-ui]) .primaryButton {
+    background: var(--sd-confirm);
+    border-color: transparent;
+  }
+  :global([data-erp-ui]) .overlay { background: var(--sd-scrim); }
+  :global([data-erp-ui]) .modal > header { background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface)); }
+  :global([data-erp-ui]) .modal > header span { color: var(--sd-green); }
 }
-:global([data-erp-ui]) .metric:has(.iconGreen) { --tint: var(--sd-green-soft); }
-:global([data-erp-ui]) .metric:has(.iconAmber) { --tint: var(--sd-amber-soft); }
-:global([data-erp-ui]) .metric:has(.iconRed) { --tint: var(--danger-soft); }
-:global([data-erp-ui]) .metric:has(.iconPurple) { --tint: var(--sd-purple-soft); }
-:global([data-erp-ui]) .metric:has(.iconSlate) { --tint: var(--surface-2); }
-:global([data-erp-ui]) .projectTableHeader { background: var(--sd-navy); }
-:global([data-erp-ui]) .projectTableHeader span { color: white; }
-:global([data-erp-ui]) :is(.portfolioToolbar label, .formGrid input, .formGrid select, .formGrid textarea) {
-  background: var(--sd-field);
-}
-:global([data-erp-ui]) .panelHeader { background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface)); }
-:global([data-erp-ui]) .railHeader { background: linear-gradient(115deg, var(--sd-purple-soft), var(--sd-surface)); }
-:global([data-erp-ui]) .railHeader > span { color: var(--sd-purple); }
-:global([data-erp-ui]) .phaseCardSelected { box-shadow: inset 3px 0 var(--sd-blue); }
-:global([data-erp-ui]) :is(.phaseOrder i, .projectRow .primaryButton, .tabs .activeTab) {
-  color: white;
-  background: var(--sd-primary);
-}
-:global([data-erp-ui]) .primaryButton {
-  background: var(--sd-confirm);
-  border-color: transparent;
-}
-:global([data-erp-ui]) .overlay { background: var(--sd-scrim); }
-:global([data-erp-ui]) .modal > header { background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface)); }
-:global([data-erp-ui]) .modal > header span { color: var(--sd-green); }

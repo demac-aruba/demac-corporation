@@ -152,6 +152,10 @@
     background: var(--sd-primary);
     box-shadow: 0 3px 9px #1769e032;
   }
+  [data-erp-ui="executive-ai"] :is(.mi-user-question, .mi-ai-composer button) {
+    background: #1055bd;
+    color: #fff;
+  }
   [data-erp-ui] .mi-card-top h3 { font-size: .825rem; }
   [data-erp-ui] :is(.mi-tone, .mi-alert-severity, .badge, .status-dot) { font-size: .62rem; }
   [data-erp-ui] :is(.mi-forecast-note, .mi-alert-copy p, .mi-alert-row time, .mi-authority-box p) { font-size: .7rem; }
@@ -225,4 +229,8 @@
     box-shadow: var(--sd-shadow);
   }
   [data-erp-ui] .website-manager-editor :is(input, textarea, select) { background-color: var(--sd-field); }
+}
+
+@media print {
+  [data-erp-ui] .page-head h1 > svg.lucide { display: none; }
 }

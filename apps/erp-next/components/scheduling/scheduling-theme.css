@@ -1,6 +1,24 @@
 @import '../erp-palette.css';
 
-[data-schedule-ui][class] { background: transparent; }
+[data-schedule-ui][class] {
+  --border: var(--sd-line);
+  --text: var(--sd-ink);
+  --muted: var(--sd-dim);
+  --brand: var(--sd-blue);
+  --brand-soft: var(--sd-blue-soft);
+  --success: var(--sd-green);
+  --success-soft: var(--sd-green-soft);
+  --warning: var(--sd-amber);
+  --warning-soft: var(--sd-amber-soft);
+  --purple: var(--sd-purple);
+  background: transparent;
+  color: var(--text);
+  font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -.012em;
+  font-variant-numeric: tabular-nums;
+}
+[data-schedule-ui] :is(button, input, select, textarea) { font-family: inherit; }
+[data-schedule-ui] .lucide { flex-shrink: 0; vertical-align: middle; }
 
 /* The compact schedule continues to own the layout and breakpoints. */
 [data-schedule-ui] [data-schedule-messages] {

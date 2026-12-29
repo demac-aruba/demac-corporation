@@ -44,70 +44,72 @@
 .scheduleDates strong { font-size: 12px; }
 .stack, .card, .scheduleDates, .scheduleGrid .field { min-width: 0; }
 
-/* Both the fleet list and its editor use the same palette in light and dark mode. */
-:global([data-erp-ui]) .page {
-  --ink: var(--sd-ink);
-  --panel: var(--sd-surface);
-}
-:global([data-erp-ui]) :is(.workspace, .metricCard, .fleetEditor, .card, .vanCard) {
-  box-shadow: var(--sd-shadow);
-}
-:global([data-erp-ui]) .metric {
-  --accent: var(--sd-blue);
-  background: linear-gradient(115deg, var(--sd-surface) 30%, color-mix(in srgb, var(--accent) 8%, var(--sd-surface)));
-  border-color: color-mix(in srgb, var(--accent) 13%, var(--sd-line));
-  box-shadow: var(--sd-shadow);
-}
-:global([data-erp-ui]) .metric:nth-child(2) { --accent: var(--sd-green); }
-:global([data-erp-ui]) .metric:nth-child(3) { --accent: var(--sd-purple); }
-:global([data-erp-ui]) .metric:nth-child(4) { --accent: var(--sd-amber); }
-:global([data-erp-ui]) .metric :is(span, strong) { color: var(--accent); }
-:global([data-erp-ui]) .metric :is(span, small) { font-size: 10px; }
-:global([data-erp-ui]) :is(.eyebrow, .vanCardTop span, .newVanHint, .vanHeader > div > span, .profileHero small, .scheduleDates span, .timelineItem span) { color: var(--sd-blue); }
-:global([data-erp-ui]) .primaryButton {
-  background: var(--sd-confirm);
-  border-color: transparent;
-  color: white;
-}
-:global([data-erp-ui]) :is(.fleetPane, .fleetRow, .control, .textarea) { background: var(--sd-field); }
-:global([data-erp-ui]) :is(.fleetRow, .fleetEditor, .ghostButton, .iconButton) { border-color: var(--sd-line); }
-:global([data-erp-ui]) :is(.fleetEditorHead p, .fleetEditorFooter p, .fleetRow small) { color: var(--sd-dim); }
-:global([data-erp-ui]) .vanCardActive {
-  background: var(--sd-blue-soft);
-  border-color: var(--sd-blue);
-  box-shadow: inset 3px 0 var(--sd-blue);
-}
-:global([data-erp-ui]) .vanHeader {
-  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 70%, var(--sd-blue-soft));
-}
-:global([data-erp-ui]) :is(.vanImage, .vanImageLarge, .metricCard i, .maintenancePill, .info) {
-  background: var(--sd-blue-soft);
-  color: var(--sd-blue);
-}
-:global([data-erp-ui]) .tabActive {
-  color: var(--sd-blue);
-  background: var(--sd-blue-soft);
-  border-color: var(--sd-blue);
-}
-:global([data-erp-ui]) :is(.historyHead, .tableHead) { background: var(--sd-navy); color: white; }
-:global([data-erp-ui]) :is(.scheduleDates button[aria-pressed="true"], .timelineDot) {
-  background: var(--sd-primary);
-  color: white;
-  border-color: transparent;
-}
-:global([data-erp-ui]) .scheduleDates button[aria-pressed="true"] span { color: white; }
-:global([data-erp-ui]) :is(.statusAvailable, .statusGood, .success) {
-  background: var(--sd-green-soft);
-  color: var(--sd-green);
-}
-:global([data-erp-ui]) .goodText { color: var(--sd-green); }
-:global([data-erp-ui]) :is(.statusRisk, .warning) {
-  background: var(--sd-amber-soft);
-  color: var(--sd-amber);
-}
-:global([data-erp-ui]) .warnText { color: var(--sd-amber); }
-:global([data-erp-ui]) .unsaved { color: var(--sd-amber) !important; background: var(--sd-amber-soft); }
-:global([data-erp-ui]) :is(.deleteButton, .error, .repairPill) {
-  color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
-  background: var(--danger-soft);
+@media screen {
+  /* Both the fleet list and its editor use the same palette in light and dark mode. */
+  :global([data-erp-ui]) .page {
+    --ink: var(--sd-ink);
+    --panel: var(--sd-surface);
+  }
+  :global([data-erp-ui]) :is(.workspace, .metricCard, .fleetEditor, .card, .vanCard) {
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .metric {
+    --accent: var(--sd-blue);
+    background: linear-gradient(115deg, var(--sd-surface) 30%, color-mix(in srgb, var(--accent) 8%, var(--sd-surface)));
+    border-color: color-mix(in srgb, var(--accent) 13%, var(--sd-line));
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .metric:nth-child(2) { --accent: var(--sd-green); }
+  :global([data-erp-ui]) .metric:nth-child(3) { --accent: var(--sd-purple); }
+  :global([data-erp-ui]) .metric:nth-child(4) { --accent: var(--sd-amber); }
+  :global([data-erp-ui]) .metric :is(span, strong) { color: var(--accent); }
+  :global([data-erp-ui]) .metric :is(span, small) { font-size: 10px; }
+  :global([data-erp-ui]) :is(.eyebrow, .vanCardTop span, .newVanHint, .vanHeader > div > span, .profileHero small, .scheduleDates span, .timelineItem span) { color: var(--sd-blue); }
+  :global([data-erp-ui]) .primaryButton {
+    background: var(--sd-confirm);
+    border-color: transparent;
+    color: white;
+  }
+  :global([data-erp-ui]) :is(.fleetPane, .fleetRow, .control, .textarea) { background: var(--sd-field); }
+  :global([data-erp-ui]) :is(.fleetRow, .fleetEditor, .ghostButton, .iconButton) { border-color: var(--sd-line); }
+  :global([data-erp-ui]) :is(.fleetEditorHead p, .fleetEditorFooter p, .fleetRow small) { color: var(--sd-dim); }
+  :global([data-erp-ui]) .vanCardActive {
+    background: var(--sd-blue-soft);
+    border-color: var(--sd-blue);
+    box-shadow: inset 3px 0 var(--sd-blue);
+  }
+  :global([data-erp-ui]) .vanHeader {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 70%, var(--sd-blue-soft));
+  }
+  :global([data-erp-ui]) :is(.vanImage, .vanImageLarge, .metricCard i, .maintenancePill, .info) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) .tabActive {
+    color: var(--sd-blue);
+    background: var(--sd-blue-soft);
+    border-color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) :is(.historyHead, .tableHead) { background: var(--sd-navy); color: white; }
+  :global([data-erp-ui]) :is(.scheduleDates button[aria-pressed="true"], .timelineDot) {
+    background: var(--sd-primary);
+    color: white;
+    border-color: transparent;
+  }
+  :global([data-erp-ui]) .scheduleDates button[aria-pressed="true"] span { color: white; }
+  :global([data-erp-ui]) :is(.statusAvailable, .statusGood, .success) {
+    background: var(--sd-green-soft);
+    color: var(--sd-green);
+  }
+  :global([data-erp-ui]) .goodText { color: var(--sd-green); }
+  :global([data-erp-ui]) :is(.statusRisk, .warning) {
+    background: var(--sd-amber-soft);
+    color: var(--sd-amber);
+  }
+  :global([data-erp-ui]) .warnText { color: var(--sd-amber); }
+  :global([data-erp-ui]) .unsaved { color: var(--sd-amber) !important; background: var(--sd-amber-soft); }
+  :global([data-erp-ui]) :is(.deleteButton, .error, .repairPill) {
+    color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
+    background: var(--danger-soft);
+  }
 }

@@ -36,21 +36,24 @@ html[data-theme="dark"] :is(body:has([data-schedule-ui], [data-erp-ui]), [data-s
   --sd-scrim: #040c1bb5;
 }
 
-[data-schedule-ui][class], [data-erp-ui] {
-  --border: var(--sd-line);
-  --text: var(--sd-ink);
-  --muted: var(--sd-dim);
-  --brand: var(--sd-blue);
-  --brand-soft: var(--sd-blue-soft);
-  --success: var(--sd-green);
-  --success-soft: var(--sd-green-soft);
-  --warning: var(--sd-amber);
-  --warning-soft: var(--sd-amber-soft);
-  --purple: var(--sd-purple);
-  color: var(--text);
-  font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -.012em;
-  font-variant-numeric: tabular-nums;
+/* Keep print-specific report variables and document typography untouched. */
+@media screen {
+  [data-erp-ui] {
+    --border: var(--sd-line);
+    --text: var(--sd-ink);
+    --muted: var(--sd-dim);
+    --brand: var(--sd-blue);
+    --brand-soft: var(--sd-blue-soft);
+    --success: var(--sd-green);
+    --success-soft: var(--sd-green-soft);
+    --warning: var(--sd-amber);
+    --warning-soft: var(--sd-amber-soft);
+    --purple: var(--sd-purple);
+    color: var(--text);
+    font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -.012em;
+    font-variant-numeric: tabular-nums;
+  }
+  [data-erp-ui] :is(button, input, select, textarea) { font-family: inherit; }
+  [data-erp-ui] .lucide { flex-shrink: 0; vertical-align: middle; }
 }
-:is([data-schedule-ui], [data-erp-ui]) :is(button, input, select, textarea) { font-family: inherit; }
-:is([data-schedule-ui], [data-erp-ui]) .lucide { flex-shrink: 0; vertical-align: middle; }

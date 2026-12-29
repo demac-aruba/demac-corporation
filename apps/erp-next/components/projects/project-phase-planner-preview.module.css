@@ -27,17 +27,19 @@
 @media(max-width:420px){.metrics{grid-template-columns:1fr}.headerActions,.panelActions{grid-template-columns:1fr}.rowActions{display:grid!important;grid-template-columns:1fr 1fr}.rowActions button{min-height:32px}.emptyState>div{display:grid;width:100%}.phaseSelect small{white-space:normal}.templateMeta{align-items:flex-start;flex-direction:column}}
 @media(prefers-reduced-motion:reduce){.primaryButton,.secondaryButton,.phaseRow{transition:none}.primaryButton:hover,.secondaryButton:hover{transform:none}}
 
-/* The planner dialogs also appear in the two live project workspaces. */
-:global([data-erp-ui^="projects"]) .overlay { background: var(--sd-scrim); }
-:global([data-erp-ui^="projects"]) .modal > header {
-  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+@media screen {
+  /* The planner dialogs also appear in the two live project workspaces. */
+  :global([data-erp-ui^="projects"]) .overlay { background: var(--sd-scrim); }
+  :global([data-erp-ui^="projects"]) .modal > header {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui^="projects"]) .modal :is(input:not([type=checkbox]), select, textarea) {
+    background-color: var(--sd-field);
+  }
+  :global([data-erp-ui^="projects"]) .modal .primaryButton {
+    background: var(--sd-confirm);
+    color: white;
+    border-color: transparent;
+  }
+  :global([data-erp-ui^="projects"]) .templateCard { box-shadow: var(--sd-shadow); }
 }
-:global([data-erp-ui^="projects"]) .modal :is(input:not([type=checkbox]), select, textarea) {
-  background-color: var(--sd-field);
-}
-:global([data-erp-ui^="projects"]) .modal .primaryButton {
-  background: var(--sd-confirm);
-  color: white;
-  border-color: transparent;
-}
-:global([data-erp-ui^="projects"]) .templateCard { box-shadow: var(--sd-shadow); }
