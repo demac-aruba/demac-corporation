@@ -13,3 +13,44 @@
 .routeWarning p {
   margin: 3px 0;
 }
+
+/* The same van picker handles both rescheduling and remaining work. */
+:global([data-schedule-ui]) .overlay { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .header {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 72%);
+}
+:global([data-schedule-ui]) .eyebrow { color: var(--sd-green); }
+:global([data-schedule-ui]) .body {
+  background: linear-gradient(125deg, var(--sd-field), var(--sd-blue-soft));
+}
+:global([data-schedule-ui]) :is(.kpis article, .dayToolbar, .vanCard:not(.hasMatch), .assignmentBuilder) {
+  border-radius: 15px;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .vanCard > header {
+  background: var(--sd-navy);
+  color: white;
+}
+:global([data-schedule-ui]) .vanCard > header span { color: #dbeafe; }
+:global([data-schedule-ui]) .bookedSlot {
+  background: var(--sd-blue-soft);
+  border-color: color-mix(in srgb, var(--sd-blue) 25%, var(--sd-line));
+}
+:global([data-schedule-ui]) .availableSlot { background: var(--sd-green-soft); }
+:global([data-schedule-ui]) .matchSelected {
+  background: var(--sd-green-soft);
+  box-shadow: inset 0 0 0 1px var(--sd-green);
+}
+:global([data-schedule-ui]) .assignmentStep > b { background: var(--sd-primary); }
+:global([data-schedule-ui]) .supportChoiceSelected {
+  border-color: var(--sd-purple);
+  background: var(--sd-purple-soft);
+  box-shadow: inset 0 0 0 1px var(--sd-purple);
+}
+:global([data-schedule-ui]) .supportChoiceSelected > span { color: var(--sd-purple); }
+:global([data-schedule-ui]) .confirm {
+  background: var(--sd-confirm);
+  border-color: transparent;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .confirm:enabled:hover { filter: brightness(1.06); }

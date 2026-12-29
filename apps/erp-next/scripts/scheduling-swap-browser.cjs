@@ -57,7 +57,7 @@ import {LiveSchedulingOverview} from './components/scheduling/live-scheduling-ov
 import {projectLiveSchedulingAppointments} from './lib/live-scheduling';
 import {currentArubaDateKey} from './lib/scheduling-capacity';
 import readable from './components/scheduling/scheduling-readable-type.module.css';
-import shell from './components/scheduling/scheduling-page-shell.module.css';
+import shell from './components/scheduling/scheduling-page-shell.module.css';import './components/scheduling/scheduling-theme.css';
 
 // Keep the demonstration on an open Saturday even when opened on a Sunday.
 const clock = Date;
@@ -200,7 +200,7 @@ document.getElementById('trySwap').onclick=()=>{
   });
 };
 createRoot(document.getElementById('app')).render(<React.StrictMode>
-  <div className={[shell.shell,shell.scheduleCompact,readable.readable].join(' ')}><LiveSchedulingOverview/></div>
+  <div data-schedule-ui className={[shell.shell,shell.scheduleCompact,readable.readable].join(' ')}><LiveSchedulingOverview/></div>
 </React.StrictMode>);`;
 
 async function buildDemo() {

@@ -160,6 +160,16 @@ async function verifyRole(browser, role) {
     }
     assert.deepEqual(failures, []);
   }
+  async function sidebarAppearance() {
+    return page.locator('.erp-sidebar').evaluate(node => ({
+      width: node.clientWidth,
+      background: getComputedStyle(node).backgroundImage,
+      icons: [...node.querySelectorAll('a.nav-item')].map(link => [
+        link.getAttribute('href'), link.querySelector('.nav-glyph svg')?.getAttribute('class'),
+      ]),
+    }));
+  }
+
   async function openMenu(route, label, title = label) {
     await menuItem(label).click();
     await checkPage(route, title);
@@ -170,6 +180,8 @@ async function verifyRole(browser, role) {
     await checkPage('/invoices/', 'Invoices');
     await page.getByText('No documents have been issued yet.').waitFor();
     assert.ok(actions.includes('list_accounts') && actions.includes('list_documents:invoice'));
+    const sidebar = await sidebarAppearance();
+    assert.ok(sidebar.icons.length && sidebar.icons.every(([, icon]) => icon), 'Use an icon for every ERP destination');
     if (role === 'auditor') {
       assert.equal(await button('New Invoice').count(), 0);
       assert.equal(await nav.getByRole('link', { name: /^Create / }).count(), 0);
@@ -178,6 +190,8 @@ async function verifyRole(browser, role) {
       await page.goto(origin + '/payments/');
       await page.waitForURL(origin + '/dashboard/');
       await heading('Command Center').waitFor();
+      assert.deepEqual(await sidebarAppearance(), sidebar, 'Navigation must match Invoices outside commercial pages');
+      assert.equal(await page.locator('[data-workspace-style], [data-schedule-ui]').count(), 0);
       assert.equal(await heading('Payments').count(), 0);
       await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
       assert.equal(await button('Load financial summary').count(), 0);
@@ -293,6 +307,8 @@ async function verifyRole(browser, role) {
       const priorCatalogReads = catalogReads;
       await menuItem('Command Center').click();
       await heading('Command Center').waitFor();
+      assert.deepEqual(await sidebarAppearance(), sidebar, 'Navigation must match Invoices outside commercial pages');
+      assert.equal(await page.locator('[data-workspace-style], [data-schedule-ui]').count(), 0);
       await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
       await page.getByText('BROWSER TEST DATA', { exact: true }).waitFor();
       assert.deepEqual(await page.locator('.kpi-grid .kpi-label').allTextContents(),

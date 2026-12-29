@@ -2,3 +2,38 @@
 .addRow{display:flex;align-items:flex-end;gap:8px}.addRow>label{flex:1;min-width:0}.addButton{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:43px;padding:10px 12px;border:1px solid #1268ff;border-radius:8px;background:#1268ff;color:#fff;font-size:12px!important;font-weight:700;white-space:nowrap}.addButton svg{width:17px;height:17px}
 .floating{position:relative;flex-shrink:0;margin:10px 0 0}.floating .panel{position:absolute;z-index:5;bottom:calc(100% + 4px);left:0;right:0;max-height:min(380px,48dvh);display:flex;flex-direction:column;box-shadow:0 8px 32px #183a5b30;overflow:auto}.floating .results{min-height:60px;flex:1}.floating .footer{flex-shrink:0}.floating .filters{margin-top:0}
 .floating .panel{margin-top:0;box-sizing:border-box}
+
+:global([data-schedule-ui]) .picker { color: var(--sd-ink); }
+:global([data-schedule-ui]) :is(.trigger, .panel, .filters button, .result) {
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  background: var(--sd-surface);
+}
+:global([data-schedule-ui]) .trigger {
+  background: linear-gradient(110deg, var(--sd-blue-soft), var(--sd-surface));
+}
+:global([data-schedule-ui]) .search input {
+  background: var(--sd-field);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) :is(.trigger small, .selectedInfo p, .selectedInfo > span, .search > span,
+  .resultCount, .description, .empty) { color: var(--sd-dim); }
+:global([data-schedule-ui]) :is(.trigger > svg, .result > svg, .footer button, .footer a) { color: var(--sd-blue); }
+:global([data-schedule-ui]) :is(.icon, .filters button[aria-pressed=true], .result:enabled:hover) {
+  color: var(--sd-blue);
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .icon.product { color: var(--sd-purple); background: var(--sd-purple-soft); }
+:global([data-schedule-ui]) .meta { color: var(--sd-purple); }
+:global([data-schedule-ui]) .footer { border-color: var(--sd-line); }
+:global([data-schedule-ui]) .addButton {
+  background: var(--sd-primary);
+  border-color: transparent;
+}
+:global([data-schedule-ui]) :is(.error, .error button) {
+  color: color-mix(in srgb, var(--danger) 65%, var(--sd-ink));
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}

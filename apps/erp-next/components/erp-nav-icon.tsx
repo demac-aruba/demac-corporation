@@ -25,7 +25,7 @@ const icons: Record<string, LucideIcon> = {
   '/access-control': ShieldCheck, '/audit': History,
 };
 
-export function DocumentNavIcon({ href }: { href: string }) {
+export function ErpNavIcon({ href }: { href: string }) {
   const Glyph = icons[href] ?? FileText;
   return <Glyph size={17} strokeWidth={1.9} />;
 }

@@ -11,3 +11,30 @@
 .dialog footer>div{min-width:0;flex-wrap:wrap}
 @media(max-width:1000px){.body{grid-template-columns:1fr}.overlay{padding:12px}.dialog{max-height:calc(100dvh - 24px)}}
 @media(max-width:600px),(max-height:600px){.overlay{padding:0}.dialog{width:100%;height:100dvh;max-height:100dvh;border-radius:0}.dialog footer>div:last-child{width:100%}.dialog footer>div:last-child>button{flex:1}.dialog :where(input,select,textarea){font-size:16px!important}}
+
+:global([data-schedule-ui]) .dialog .body > section:has(input[type=checkbox]) > header {
+  background: var(--sd-amber-soft);
+  color: var(--sd-amber);
+}
+:global([data-schedule-ui]) .body input[type=checkbox] { accent-color: var(--sd-blue); }
+/* Preserve the modal's type sizes when the compact agenda stylesheet loads last. */
+:global([data-schedule-ui]) .dialog :where(span, small, label, p, strong, b, button) { font-size: 12px !important; }
+:global([data-schedule-ui]) .dialog header > button { font-size: 19px !important; }
+:global([data-schedule-ui]) .dialog :where(input, select, textarea) { font-size: 14px !important; }
+@media (max-width: 600px), (max-height: 600px) {
+  :global([data-schedule-ui]) .dialog :where(input, select, textarea) { font-size: 16px !important; }
+}
+:global([data-schedule-ui]) .body > section:has(select):not(:has(textarea)) > header {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+}
+:global([data-schedule-ui]) .body > section:has(textarea) > header {
+  background: linear-gradient(115deg, var(--sd-purple-soft), var(--sd-surface));
+}
+:global([data-schedule-ui]) .body > section > div > div > span:has(+ strong) {
+  color: var(--sd-dim);
+  font-weight: 670;
+  display: block;
+  margin-bottom: 2px;
+}
+/* Scroll the existing grid instead of letting shorter viewports overlap its rows. */
+:global([data-schedule-ui]) .body { grid-auto-rows: max-content; }

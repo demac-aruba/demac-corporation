@@ -1,5 +1,6 @@
 'use client';
 
+import { CalendarDays, CalendarCheck, Clock3, Truck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/auth-provider';
 import type { BrowserAppointmentRecord } from '../../lib/browser-operational';
@@ -914,6 +915,7 @@ function LiveSchedulingSession() {
     <section className={`${styles.page} ${laneStyles.mobileSchedule}`} data-live-schedule>
       <header className={styles.pageHeader}>
         <div>
+          <CalendarDays aria-hidden size={41} />
           <span className={styles.eyebrow}>Operations · Aruba · Live</span>
           <h1>Scheduling &amp; Dispatch</h1>
           <p>Live Booking Authority schedule. Confirmed appointments, temporary holds and canonical operating capacity are read from Firestore; browser-only demo scheduling is not mixed into this view.</p>
@@ -970,7 +972,7 @@ function LiveSchedulingSession() {
           const summary = weekSummaries[day.dateKey];
           const halfDayVans = halfDayVansForDay(day, allVans, capacityState);
           return (
-            <button key={day.dateKey} type="button" data-schedule-day className={`${styles.dayCard} ${day.dateKey === activeDate ? styles.dayActive : ''} ${day.isToday ? styles.today : ''}`} disabled={!day.isOpen || interactionActive} onClick={() => setActiveDate(day.dateKey)}>
+            <button key={day.dateKey} type="button" data-schedule-day aria-pressed={day.dateKey === activeDate} className={`${styles.dayCard} ${day.dateKey === activeDate ? styles.dayActive : ''} ${day.isToday ? styles.today : ''}`} disabled={!day.isOpen || interactionActive} onClick={() => setActiveDate(day.dateKey)}>
               <div><span>{day.weekday}</span><strong>{day.shortDate}</strong>{day.isToday ? <b>Today</b> : null}</div>
               <small>{day.shiftLabel}{halfDayVans.length ? ` · ${halfDayVans.join(', ')} PM off` : ''}</small>
               <i><em style={{ width: `${summary?.percent ?? 0}%` }} /></i>
@@ -981,16 +983,16 @@ function LiveSchedulingSession() {
       </div>
 
       <div className={styles.metrics} data-schedule-metrics>
-        <article><span>Confirmed</span><strong>{confirmed}</strong><small>{activeDay.shortDate}</small></article>
+        <article><CalendarCheck aria-hidden size={36} /><span>Confirmed</span><strong>{confirmed}</strong><small>{activeDay.shortDate}</small></article>
         <article><span>Data source</span><strong className={styles.metricGood}>LIVE</strong><small>Booking Authority + canonical capacity</small></article>
         <article><span>Temporary holds</span><strong style={{ color: 'var(--warning, #b45309)' }}>{temporaryHolds}</strong><small>Canonical capacity reserved · customer not confirmed</small></article>
-        <article><span>Open spots</span><strong className={styles.metricGood}>{capacityVerified ? activeOccupancy.open : '—'}</strong><small>{capacityVerified ? `${activeOccupancy.occupied}/${activeOccupancy.total} operating spots occupied` : 'Disponibilidad pendiente'}</small><i style={{ width: `${activeOccupancy.percent}%` }} />{activeJobs.some((job) => job.possibleOvertime) ? <small style={{ color: 'var(--warning)' }}>{activeJobs.filter((job) => job.possibleOvertime).length} trabajo(s) con overtime programado</small> : null}</article>
+        <article><Clock3 aria-hidden size={36} /><span>Open spots</span><strong className={styles.metricGood}>{capacityVerified ? activeOccupancy.open : '—'}</strong><small>{capacityVerified ? `${activeOccupancy.occupied}/${activeOccupancy.total} operating spots occupied` : 'Disponibilidad pendiente'}</small><i style={{ width: `${activeOccupancy.percent}%` }} />{activeJobs.some((job) => job.possibleOvertime) ? <small style={{ color: 'var(--warning)' }}>{activeJobs.filter((job) => job.possibleOvertime).length} trabajo(s) con overtime programado</small> : null}</article>
       </div>
 
       <div className={styles.board} data-schedule-board>
         <header className={styles.boardHeader} data-schedule-board-header>
           <div>
-            <strong>Live Van Schedule</strong>
+            <strong><Truck aria-hidden size={16} /> Live Van Schedule</strong>
             <span>{activeDay.weekday} {activeDay.shortDate} · Clic para ver detalles · Doble clic en una cita o reserva temporal para moverla o intercambiarla</span>
             {visibleMoveNotice ? <span style={{ marginTop: 3, fontWeight: 700 }}>{visibleMoveNotice}</span> : null}
           </div>
@@ -1045,7 +1047,7 @@ function LiveSchedulingSession() {
                         <small title={`Technician: ${crew.driverName || 'Unassigned'} · Helper: ${crew.helperName || 'Unassigned'}`}>{crew.label}</small>
                       </div>
                     </div>
-                    <b style={{ color: !operational ? 'var(--danger)' : halfDay ? 'var(--warning)' : undefined }}>{laneStatus}</b>
+                    <b data-van-status={!operational ? 'off' : halfDay ? 'partial' : 'active'} style={{ color: !operational ? 'var(--danger)' : halfDay ? 'var(--warning)' : undefined }}>{laneStatus}</b>
                   </header>
                   <div className={styles.anchorBar}>
                     <div><span>AM anchor</span><strong>{anchorFor(activeJobs, van.id, 'am')}</strong></div>
@@ -1294,15 +1296,15 @@ function VanScheduleSlots({
       >
         {createEnabled ? <button type="button" className={laneStyles.slotCardButton} aria-label={`Book ${vanId} at ${formatTime(slot.start)}`} onClick={() => runAvailableAction('card')}>{labels}</button> : labels}
         {dropEnabled ? <button type="button" className={styles.secondary} onClick={() => onDropMove(vanId, slot.start)}>{overtimeTarget ? 'REVISAR' : 'MOVE'}</button> : createEnabled || supportEnabled ? <div className={createEnabled ? laneStyles.slotActions : undefined} style={{ display: 'flex', gap: 5, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-          {createEnabled ? <button type="button" className={styles.secondary} style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('book'); }}>BOOK</button> : null}
-          {createEnabled && <button type="button" className={styles.secondary} onClick={() => {
+          {createEnabled ? <button type="button" className={styles.secondary} data-slot-action="book" style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('book'); }}>BOOK</button> : null}
+          {createEnabled && <button type="button" className={styles.secondary} data-slot-action="block" onClick={() => {
             const options = consecutiveSupportOptions(slots.map(item => ({
               ...item,
               occupied: blocks.some(b => b.slot === item.start) || activeJobsForSlot(jobs, item).length > 0,
             })), slot.start);
             if (options.length) onBlock(slot.start, options.length);
           }}>Bloquear</button>}
-          {supportEnabled ? <button type="button" className={styles.secondary} style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('support'); }}>SUPPORT</button> : null}
+          {supportEnabled ? <button type="button" className={styles.secondary} data-slot-action="support" style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('support'); }}>SUPPORT</button> : null}
         </div> : <b>LIVE</b>}
         <SlotHistoryNote items={slotHistory} disabled={historyDisabled} onOpen={onOpenHistory} />
       </div>);
@@ -1380,6 +1382,7 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
       <article
         className={styles.jobCard}
         data-schedule-job
+        data-hold={temporaryHold || undefined}
         data-swap-target={onSwap ? 'true' : undefined}
         role="button"
         tabIndex={0}

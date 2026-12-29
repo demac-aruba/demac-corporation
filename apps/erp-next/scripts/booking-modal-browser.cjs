@@ -119,7 +119,7 @@ const stubs = {
 const entry = `
 import React,{useEffect,useState} from 'react';import {createRoot} from 'react-dom/client';
 import {LiveAppointmentCreateDrawer} from './components/scheduling/live-appointment-create-drawer';
-import './app/globals.css';import shell from './components/scheduling/scheduling-page-shell.module.css';import readable from './components/scheduling/scheduling-readable-type.module.css';
+import './app/globals.css';import shell from './components/scheduling/scheduling-page-shell.module.css';import './components/scheduling/scheduling-theme.css';import readable from './components/scheduling/scheduling-readable-type.module.css';
 function Harness(){
  const target={dateKey:window.__backdate?'2020-09-18':'2099-09-18',vanId:'VAN-TEST',vanName:'Test Van',start:window.__mode==='after_hours'?'17:00':'08:30',end:'12:30'};
  const supportTarget={...target,durationOptions:[{slots:1,end:'09:30'},{slots:2,end:'10:30'},{slots:3,end:'11:30'}]};
@@ -127,7 +127,7 @@ function Harness(){
  // Mirrors the agenda listener's modal guard (also checked against owning source below).
  useEffect(()=>{const listener=event=>{if(event.key==='Escape'&&!event.defaultPrevented&&!document.querySelector('[data-booking-modal]')){window.__agendaEscapes++;setOpen(false);setSupport(false);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[]);
  const appointments=[{id:'EXISTING-TEST',dateKey:target.dateKey,status:'confirmed',customer:'Synthetic receiving customer',site:'Synthetic site',workLabel:'Existing service',assignments:[{isPrimaryAssignment:true,vanId:'VAN-OTHER',start:'08:30',end:'11:30'}]}];
- return <div className={shell.shell+' '+shell.scheduleCompact+' '+readable.readable}><button onClick={()=>setOpen(true)}>Synthetic agenda slot</button>{created?<h1>Synthetic booking result</h1>:open?<LiveAppointmentCreateDrawer availableSlotStarts={window.__availableSlotStarts || ['08:30','09:30','10:30','13:30','14:30','15:30']} target={target} mode={window.__mode||'standard'} onClose={()=>{window.__closes++;setOpen(false);}} onCreated={value=>{window.__created=value;setCreated(value);setOpen(false);}} onSendSupport={window.__mode?undefined:()=>setSupport(supportTarget)} support={support?{target:support,appointments,onCreated:()=>setCreated({support:true})}:undefined}/>:null}</div>;
+ return <div data-schedule-ui className={shell.shell+' '+shell.scheduleCompact+' '+readable.readable}><button onClick={()=>setOpen(true)}>Synthetic agenda slot</button>{created?<h1>Synthetic booking result</h1>:open?<LiveAppointmentCreateDrawer availableSlotStarts={window.__availableSlotStarts || ['08:30','09:30','10:30','13:30','14:30','15:30']} target={target} mode={window.__mode||'standard'} onClose={()=>{window.__closes++;setOpen(false);}} onCreated={value=>{window.__created=value;setCreated(value);setOpen(false);}} onSendSupport={window.__mode?undefined:()=>setSupport(supportTarget)} support={support?{target:support,appointments,onCreated:()=>setCreated({support:true})}:undefined}/>:null}</div>;
 }createRoot(document.getElementById('app')).render(<Harness/>);`;
 
 async function ready(page){await page.locator('[data-booking-modal]').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-booking-modal] button[aria-label="Close"]')?.disabled);}
@@ -149,9 +149,18 @@ async function assertSourceBlocked(page,name){
  assert.equal(await button.evaluate(node=>node.disabled||Boolean(node.closest('[inert]'))),true,'Pending work blocks '+name+' switching');
 }
 async function supportDraft(page){
- await source(page,'Send van support');await page.getByRole('dialog',{name:'Send van support',exact:true}).waitFor();
+ await source(page,'Send van support');
+ const dialog=page.getByRole('dialog',{name:'Send van support',exact:true});
+ await dialog.waitFor();
  await page.getByLabel('Support duration').selectOption('3');await page.getByRole('button',{name:/Synthetic receiving customer/}).click();
- await page.getByRole('dialog',{name:'Send van support',exact:true}).getByLabel('Reason').selectOption('Other');await page.getByLabel('Describe support *').fill('Synthetic support note');
+ await dialog.getByLabel('Reason').selectOption('Other');await page.getByLabel('Describe support *').fill('Synthetic support note');
+ if(page.viewportSize().width<=1000){
+  const rows=await dialog.evaluate(node=>Array.from(node.querySelectorAll(':scope > div > section > header'),header=>{
+   const {top,bottom}=header.parentElement.getBoundingClientRect();return {top,bottom};
+  }));
+  assert.ok(rows.length>=3&&rows.every((row,i)=>!i||rows[i-1].bottom<=row.top),
+   'Stacked support sections must not overlap: '+JSON.stringify(rows));
+ }
 }
 async function assertSingleActiveDialog(page){
  assert.equal(await page.locator('[data-booking-modal]:visible').count(),1,'Only the selected booking mode is visible');

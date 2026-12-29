@@ -70,3 +70,106 @@
 .financeContent{display:flex;flex-direction:column;flex:1;min-height:0}
 @media(max-width:1000px),(max-height:649px){.financeContent{display:block;min-height:auto}.financeModal .financeBody{display:block}}
 @media(max-width:600px){.modal.financeModal{height:100dvh;max-height:100dvh}.financeModal .header{padding:10px 12px}.financeModal .context{margin:0 12px 3px}.financeModal .context>div{gap:6px;padding:0 8px}.financeModal>nav{margin:3px 12px 0;gap:12px}.financeModal .financeBody{padding:8px 10px 0}}
+
+/* Appointment summary, contact actions and audit trail within Scheduling. */
+:global([data-schedule-ui]) .modal {
+  color: var(--sd-ink);
+  --line: var(--sd-line);
+}
+:global([data-schedule-ui]) .header {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 62%);
+}
+:global([data-schedule-ui]) .eyebrow { color: var(--sd-green); }
+:global([data-schedule-ui]) :is(.button, .close, .pill, .menu, .purpose, .footer) {
+  background: var(--sd-surface);
+  border-color: var(--sd-line);
+  color: var(--sd-ink);
+}
+:global([data-schedule-ui]) .primary {
+  background: var(--sd-confirm);
+  border-color: transparent;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .context {
+  background: var(--sd-navy);
+  border-color: transparent;
+  color: white;
+}
+:global([data-schedule-ui]) .context > div { border-color: rgb(255 255 255 / 22%); }
+:global([data-schedule-ui]) .context svg { color: #8eefe0; }
+:global([data-schedule-ui]) .body {
+  background: linear-gradient(125deg, var(--sd-field), var(--sd-blue-soft));
+}
+:global([data-schedule-ui]) :is(.card, .flow) {
+  background: var(--sd-surface);
+  border-color: var(--sd-line);
+  color: var(--sd-ink);
+  box-shadow: var(--sd-shadow);
+  border-radius: 16px;
+}
+:global([data-schedule-ui]) .cardHeader h3 { color: var(--sd-ink); }
+:global([data-schedule-ui]) :is(.cardHeader p, .field span, .muted, .shortcut small, .purpose p) {
+  color: var(--sd-dim);
+}
+:global([data-schedule-ui]) :is(.tile, .avatar) {
+  background: var(--sd-blue-soft);
+  color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .tile.violet {
+  background: var(--sd-purple-soft);
+  color: var(--sd-purple);
+}
+:global([data-schedule-ui]) .service {
+  border-color: var(--sd-line);
+  background: linear-gradient(110deg, var(--sd-blue-soft), var(--sd-surface));
+}
+:global([data-schedule-ui]) :is(.contactRows, .disclosure, .statusRow) { border-color: var(--sd-line); }
+:global([data-schedule-ui]) :is(.contactRow svg, .disclosure summary > svg, .pill svg, .statusLink) {
+  color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .shortcut {
+  background: linear-gradient(110deg, var(--sd-green-soft), var(--sd-surface));
+  border-color: color-mix(in srgb, var(--sd-green) 30%, var(--sd-line));
+  color: var(--sd-ink);
+}
+:global([data-schedule-ui]) .shortcut > svg { color: var(--sd-green); }
+:global([data-schedule-ui]) .shortcut .tile {
+  background: var(--sd-confirm);
+  color: white;
+}
+:global([data-schedule-ui]) .recipient {
+  border-color: var(--sd-line);
+  background: var(--sd-field);
+}
+:global([data-schedule-ui]) .status {
+  border-radius: 999px;
+  background: var(--sd-field);
+  color: var(--sd-dim);
+}
+:global([data-schedule-ui]) :is(.tile.green, .status.success) {
+  background: var(--sd-green-soft);
+  color: var(--sd-green);
+}
+:global([data-schedule-ui]) :is(.notice, .status.warning) {
+  border-color: color-mix(in srgb, var(--sd-amber) 34%, var(--sd-line));
+  background: var(--sd-amber-soft);
+  color: var(--sd-amber);
+}
+:global([data-schedule-ui]) :is(.notice[role="alert"], .status.error) {
+  border-color: color-mix(in srgb, var(--danger) 36%, var(--sd-line));
+  background: var(--danger-soft);
+  color: color-mix(in srgb, var(--danger) 65%, var(--sd-ink));
+}
+:global([data-schedule-ui]) .menu button {
+  background: var(--sd-surface);
+  color: var(--sd-ink);
+}
+:global([data-schedule-ui]) .menu .danger {
+  color: color-mix(in srgb, var(--danger) 65%, var(--sd-ink));
+}
+:global([data-schedule-ui]) :is(.button, .close, .menu button):not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .shortcut:enabled:hover { border-color: var(--sd-green); }
+:global([data-schedule-ui]) .primary:enabled:hover { filter: brightness(1.06); }

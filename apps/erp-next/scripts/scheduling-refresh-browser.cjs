@@ -52,7 +52,7 @@ import {LiveSchedulingOverview} from './components/scheduling/live-scheduling-ov
 import {projectLiveSchedulingAppointments} from './lib/live-scheduling';
 import {currentArubaDateKey} from './lib/scheduling-capacity';
 import readable from './components/scheduling/scheduling-readable-type.module.css';
-import shell from './components/scheduling/scheduling-page-shell.module.css';
+import shell from './components/scheduling/scheduling-page-shell.module.css';import './components/scheduling/scheduling-theme.css';
 const date=currentArubaDateKey();
 window.creatorName='Synthetic original booking operator with an intentionally long name for desktop and mobile accessibility';
 window.readDelay=50;window.attributionDelay=1800;window.reads=0;window.attributionReads=0;window.clockOffset=0;
@@ -66,7 +66,7 @@ window.records=projectLiveSchedulingAppointments(['VAN-1','VAN-2'].map((vanId,i)
 window.records.push(...projectLiveSchedulingAppointments([{id:'SYNTHETIC-SINGLE-WO',appointmentId:'SYNTHETIC-SINGLE-APT',date,time:'08:30',vanId:'VAN-3',status:'confirmed',appointmentPresetId:'standard_service',appointmentWorkLabel:'Standard service',appointmentDurationMode:'per_unit',appointmentDurationMinutes:60,scheduledSlots:1,quantity:1}],[],[]));
 window.originalRecords=structuredClone(window.records);
 window.overtimeRecords=projectLiveSchedulingAppointments([{id:'SYNTHETIC-OT-WO',appointmentId:'SYNTHETIC-OT-APT',date,time:'14:30',vanId:'VAN-2',status:'confirmed',appointmentPresetId:'standard_service',appointmentWorkLabel:'Standard service',appointmentDurationMode:'per_unit',appointmentDurationMinutes:180,appointmentEndTime:'17:30',appointmentCapacityEndTime:'17:30',scheduledSlots:3,quantity:3,operationalMoveOvertime:{accepted:true,capacityEnd:'17:30'}}],[],[]);
-const root=createRoot(document.getElementById('app'));window.unmount=()=>root.unmount();root.render(<React.StrictMode><div className={shell.shell+' '+shell.scheduleCompact+' '+readable.readable}><LiveSchedulingOverview/></div></React.StrictMode>);`;
+const root=createRoot(document.getElementById('app'));window.unmount=()=>root.unmount();root.render(<React.StrictMode><div data-schedule-ui className={shell.shell+' '+shell.scheduleCompact+' '+readable.readable}><LiveSchedulingOverview/></div></React.StrictMode>);`;
 
 async function runCase(browser, origin, label, viewport) {
   const context = await browser.newContext({ viewport });
@@ -105,6 +105,8 @@ async function runCase(browser, origin, label, viewport) {
   await page.goto(origin);
   const cards=page.locator('[data-schedule-job]');
   await cards.first().waitFor();
+  assert.equal(await page.locator('[data-schedule-day][aria-pressed="true"]').count(), 1);
+  assert.match(await page.locator('[data-schedule-board-header]').evaluate(n=>getComputedStyle(n).backgroundImage), /linear-gradient/);
   const initial=await cards.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height));
   await page.waitForFunction(()=>document.querySelector('[data-booking-attribution]')?.textContent.includes(window.creatorName));
   const stable=await cards.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height));

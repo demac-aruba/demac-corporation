@@ -81,3 +81,22 @@
   .dialog button { padding: 9px; }
   .dialog button.send { flex: 1; }
 }
+
+:global([data-schedule-ui]) .overlay { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .dialog > header {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 72%);
+}
+:global([data-schedule-ui]) .body { background: var(--sd-field); }
+:global([data-schedule-ui]) .body section {
+  background: var(--sd-surface);
+  box-shadow: var(--sd-shadow);
+  border-radius: 15px;
+}
+:global([data-schedule-ui]) .appointment { background: var(--sd-blue-soft); }
+:global([data-schedule-ui]) .dialog .name :is(.original, .hold) { border-radius: 999px; }
+:global([data-schedule-ui]) .contact:has(input:checked) { background: var(--sd-green-soft); }
+:global([data-schedule-ui]) .contact input { accent-color: var(--sd-green); }
+:global([data-schedule-ui]) .dialog button.send {
+  background: var(--sd-confirm);
+  box-shadow: var(--sd-shadow);
+}

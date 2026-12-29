@@ -2,3 +2,71 @@
 .bookingAttribution{height:2.8em;min-height:2.8em;max-height:2.8em;margin-top:4px;font-size:11px;line-height:1.35;color:var(--brand);font-weight:800;min-width:0}
 .bookingAttribution>span{display:block;box-sizing:border-box;height:100%;padding:1px 5px;border-radius:6px;background:var(--brand-soft);overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .bookingAttribution>span:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+
+/* Keep the appointment editor, partial work and van support on the same controls. */
+:global([data-schedule-ui]) .drawerOverlay { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .drawerBody {
+  background: linear-gradient(125deg, var(--sd-field), var(--sd-blue-soft));
+}
+:global([data-schedule-ui]) .drawerHeader,
+:global([data-schedule-ui]) .page [aria-labelledby="drag-confirm-title"] > header {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 72%);
+}
+:global([data-schedule-ui]) .drawerHeader > div > span { color: var(--sd-green); }
+:global([data-schedule-ui]) .drawerFooter {
+  background: var(--sd-surface);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .formSection {
+  background: var(--sd-surface);
+  border-radius: 15px;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .formSection > header {
+  background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface));
+  color: var(--sd-ink);
+}
+/* The compact schedule has smaller type than the forms opened on top of it. */
+:global([data-schedule-ui]) .formSection :where(label, button, span, strong, small),
+:global([data-schedule-ui]) .drawerFooter :where(span, strong, button) {
+  font-size: 12px !important;
+  overflow-wrap: anywhere;
+}
+:global([data-schedule-ui]) .formSection > header strong { font-size: 14px !important; }
+:global([data-schedule-ui]) .formSection :is(input, select, textarea):not([type="checkbox"], [type="radio"]) {
+  font-size: 13px !important;
+  background: var(--sd-field);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  border-radius: 9px;
+}
+:global([data-schedule-ui]) .formSection :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--sd-blue);
+  outline-offset: 2px;
+}
+:global([data-schedule-ui]) .descriptionPreview { border-radius: 10px; }
+:global([data-schedule-ui]) .primary {
+  background: var(--sd-primary);
+  border-color: transparent;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) :is(.drawer > .drawerFooter, .page [aria-labelledby="drag-confirm-title"] > footer) .primary {
+  background: var(--sd-confirm);
+}
+:global([data-schedule-ui]) .primary:enabled:hover { filter: brightness(1.06); }
+:global([data-schedule-ui]) :is(.secondary:where(:not([data-slot-action])), .drawerHeader > button, .slotOption) {
+  background: var(--sd-surface);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) :is(.secondary:where(:not([data-slot-action])), .drawerHeader > button, .slotOption):enabled:hover {
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .slotOption.slotOptionSelected {
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-blue);
+  box-shadow: inset 0 0 0 1px var(--sd-blue);
+}
+:global([data-schedule-ui]) .slotOption > b { border-radius: 999px; }

@@ -1,5 +1,6 @@
 'use client';
 
+import { MessageCircle, Send } from 'lucide-react';
 import { retryVanScheduleDelivery } from '../../lib/office-booking-authority';
 
 import { useEffect, useMemo, useState } from 'react';
@@ -74,17 +75,18 @@ export function VanScheduleManualSend() {
   };
 
   return (
-    <section style={{ padding: '4px 14px 0' }}>
-      <div style={{ minHeight: 36, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
-        <strong style={{ marginRight: 'auto', fontSize: 10.5 }}>WhatsApp Schedule</strong>
-        {enabledGroups.length ? <span style={{ color: 'var(--muted)', fontSize: 9 }}>{enabledGroups.length} groups ready</span> : null}
-        <input aria-label="Schedule date" type="date" value={dateKey} onChange={(event) => setDateKey(event.target.value)} disabled={busy} style={{ minHeight: 30, height: 30 }} />
-        <select aria-label="Target van" value={vanId} onChange={(event) => setVanId(event.target.value)} disabled={busy} style={{ minHeight: 30, height: 30 }}>
+    <section data-schedule-messages>
+      <div>
+        <strong><MessageCircle size={17} aria-hidden /> WhatsApp Schedule</strong>
+        {enabledGroups.length ? <span>{enabledGroups.length} groups ready</span> : null}
+        <input aria-label="Schedule date" type="date" value={dateKey} onChange={(event) => setDateKey(event.target.value)} disabled={busy} />
+        <select aria-label="Target van" value={vanId} onChange={(event) => setVanId(event.target.value)} disabled={busy}>
           <option value="">All vans</option>
           {[1, 2, 3, 4].map((number) => <option key={number} value={`VAN-${number}`}>Van {number}</option>)}
         </select>
-        <button type="button" onClick={() => void retryFailed()} disabled={busy} style={{ minHeight: 30, padding: '0 10px' }}>Retry pending messages</button>
-        <button type="button" onClick={() => void send()} disabled={busy} style={{ minHeight: 30, height: 30, padding: '0 10px' }}>
+        <button type="button" onClick={() => void retryFailed()} disabled={busy}>Retry pending messages</button>
+        <button type="button" onClick={() => void send()} disabled={busy} data-send-schedule>
+          <Send size={14} aria-hidden />
           {busy ? 'Sending…' : 'Send Now'}
         </button>
       </div>

@@ -23,3 +23,24 @@
 .event dd { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog footer { border-top: 1px solid var(--border); padding: 14px 20px; display: flex; justify-content: flex-end; }
 @media (max-width: 600px) { .dialog h2 { font-size: 17px; } .dialog header, .body { padding-left: 14px; padding-right: 14px; } .note { min-height: 44px; } }
+
+:global([data-schedule-ui]) .backdrop { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .note {
+  background: var(--sd-amber-soft);
+  border-radius: 9px;
+}
+:global([data-schedule-ui]) .dialog header {
+  background: linear-gradient(115deg, var(--sd-purple-soft), var(--sd-surface) 72%);
+}
+:global([data-schedule-ui]) .dialog header small { color: var(--sd-purple); }
+:global([data-schedule-ui]) .body { background: var(--sd-field); }
+:global([data-schedule-ui]) .event {
+  background: var(--sd-surface);
+  border-radius: 13px;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .dialog footer button {
+  background: var(--sd-primary);
+  color: white;
+  border-color: transparent;
+}
