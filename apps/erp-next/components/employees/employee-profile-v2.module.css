@@ -128,8 +128,8 @@
 }
 .meta { min-width: 0; padding: 0 14px; border-left: 1px solid var(--line, #e4eaf1); }
 .meta:first-child { padding-left: 0; border-left: 0; }
-.meta span { display: block; color: var(--muted, #7b899b); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
-.meta strong { display: block; margin-top: 4px; overflow: hidden; color: var(--ink, #193049); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.meta span { display: block; line-height: 12px; color: var(--muted, #7b899b); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.meta strong { display: block; margin-top: 2px; overflow: hidden; color: var(--ink, #193049); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
 .tabs {
   position: sticky;
@@ -276,7 +276,7 @@
   border: 1px solid var(--line, #dbe4ed);
   border-radius: 12px;
   background: var(--panel, #fff);
-  padding: 12px;
+  padding: 10px 12px;
   text-align: left;
 }
 .templateSelected { border-color: rgba(23, 102, 215, .52); background: rgba(23, 102, 215, .045); }
@@ -289,7 +289,7 @@
 .templateReadonly span { color: var(--ink, #1b314b); font-size: 11px; }
 .templateCard small,
 .templateSelected small,
-.templateReadonly small { color: var(--muted, #7c899a); font-size: 11px; }
+.templateReadonly small { line-height: 1.15; color: var(--muted, #7c899a); font-size: 11px; }
 
 .legend { gap: 13px; flex-wrap: wrap; color: var(--muted, #718197); font-size: 11px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
@@ -314,7 +314,7 @@
   min-width: 680px;
   padding: 8px 10px;
 }
-.scheduleHead { background: color-mix(in srgb, var(--panel, #fff) 76%, var(--surface, #edf3f8)); color: var(--muted, #6e7f93); font-size: 11px; font-weight: 850; text-transform: uppercase; }
+.scheduleHead { padding-block: 6px; background: color-mix(in srgb, var(--panel, #fff) 76%, var(--surface, #edf3f8)); color: var(--muted, #6e7f93); font-size: 11px; font-weight: 850; text-transform: uppercase; }
 .scheduleRow { border-top: 1px solid var(--line, #e5ebf1); color: var(--ink, #20364f); font-size: 11px; }
 .scheduleRow strong { font-size: 11px; }
 .workChip,
