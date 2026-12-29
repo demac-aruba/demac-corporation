@@ -295,7 +295,7 @@
 }
 .miniStat span { color: #77869a; font-size: 9px; font-weight: 700; }
 .miniStat strong { margin-top: 5px; color: var(--ink, #122843); font-size: 16px; line-height: 1; font-weight: 850; white-space: nowrap; }
-.miniStat small { margin-top: 5px; color: #91a0b2; font-size: 8px; }
+.miniStat small { margin-top: 3px; line-height: 12px; color: #91a0b2; font-size: 11px; }
 .danger { color: #e63f5d !important; }
 .positive { color: #21a862 !important; }
 .profileButton {
@@ -401,7 +401,7 @@
 .daySelected::after { content: ''; position: absolute; top: 8px; right: 8px; width: 6px; height: 6px; border-radius: 50%; background: #1769e8; box-shadow: 0 0 0 3px rgba(23,105,232,.1); }
 .dayNumber { display: block; font-size: 11px; font-weight: 850; }
 .dayState,
-.dayNoRecord { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; font-size: 8px; font-weight: 750; }
+.dayNoRecord { display: inline-flex; max-width: 100%; overflow-wrap: anywhere; align-items: center; gap: 4px; margin-top: 8px; font-size: 11px; font-weight: 750; }
 .dayNoRecord { color: #8391a4; font-weight: 600; }
 .dayState i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .dayState[data-tone='Present'] { color: #27a867; }
@@ -430,14 +430,15 @@
 
 .rightRail { display: grid; gap: 14px; }
 .dailyCard { padding: 16px; }
-.dailyHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.dailyHeader { --status-width: 80px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .dailyHeader > div { min-width: 0; }
-.dailyHeader span:not(.statusChip) { display: block; margin-top: 8px; color: #8290a2; font-size: 8px; font-weight: 700; }
+.dailyHeader span:not(.statusChip) { display: block; margin-top: 6px; line-height: 12px; color: #8290a2; font-size: 11px; font-weight: 700; }
 .dailyHeader strong { margin-top: 4px; display: flex; align-items: center; gap: 7px; color: #213750; font-size: 11px; }
 .dailyHeader strong svg { width: 15px; height: 15px; color: #43617f; }
-.dailyHeader small { display: block; margin-top: 3px; padding-left: 22px; color: #8492a4; font-size: 8px; }
+/* The shift note sits below the status pill and can use the space beneath it. */
+.dailyHeader small { display: block; margin: 1px calc(-1 * var(--status-width)) 0 0; line-height: 12px; padding-left: 22px; color: #8492a4; font-size: 11px; }
 .statusChip {
-  min-width: 80px;
+  min-width: var(--status-width);
   height: 27px;
   padding: 0 9px;
   display: inline-flex;
@@ -521,7 +522,7 @@
 .rangesIcon { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border: 1px solid #dce6f1; border-radius: 9px; color: #45617d; background: color-mix(in srgb, var(--panel, #fff) 90%, #eef4fa); }
 .rangesIcon svg { width: 17px; height: 17px; }
 .rangesCard h3 { margin: 1px 0 4px; color: var(--ink, #17304d); font-size: 10px; font-weight: 850; }
-.rangesCard p { margin: 2px 0 0; color: #7f8d9f; font-size: 8px; line-height: 1.35; }
+.rangesCard p { margin: 2px 0 0; color: #7f8d9f; font-size: 11px; line-height: 1.35; }
 .rangesCard p strong { color: #53667c; }
 
 .notice,
@@ -544,14 +545,14 @@
 .advanceFormCard > p { margin: 6px 0 16px; color: #7b899c; font-size: 10px; line-height: 1.45; }
 .sectionHeader { min-height: 74px; padding: 15px 17px; display: flex; align-items: center; justify-content: space-between; gap: 15px; border-bottom: 1px solid var(--line, #e3e9f0); }
 .sectionHeader p { margin: 5px 0 0; color: #7b899c; font-size: 9px; }
-.sectionEyebrow { display: block; margin-bottom: 4px; color: var(--att-blue); font-size: 8px; font-weight: 850; letter-spacing: .09em; text-transform: uppercase; }
+.sectionEyebrow { display: block; margin-bottom: 2px; line-height: 12px; color: var(--att-blue); font-size: 11px; font-weight: 850; letter-spacing: .09em; text-transform: uppercase; }
 .totalPill,
 .methodPill { display: inline-flex; align-items: center; justify-content: center; border: 1px solid #dce5ef; border-radius: 999px; background: color-mix(in srgb, var(--panel, #fff) 88%, #eef4fa); color: #53677d; font-size: 9px; font-weight: 800; }
 .totalPill { min-height: 28px; padding: 0 10px; }
 .methodPill { min-height: 22px; padding: 0 8px; }
 .tableWrap { overflow-x: auto; }
 .advanceTable { width: 100%; border-collapse: collapse; font-size: 10px; }
-.advanceTable th { padding: 10px 12px; background: color-mix(in srgb, var(--panel, #fff) 92%, #edf3f9); color: #66798f; font-size: 8px; font-weight: 850; letter-spacing: .05em; text-align: left; text-transform: uppercase; white-space: nowrap; }
+.advanceTable th { padding: 8px; background: color-mix(in srgb, var(--panel, #fff) 92%, #edf3f9); color: #66798f; font-size: 11px; font-weight: 850; letter-spacing: .025em; text-align: left; text-transform: uppercase; white-space: nowrap; }
 .advanceTable td { padding: 11px 12px; border-top: 1px solid var(--line, #e7ecf2); color: #40566e; white-space: nowrap; }
 .advanceTable td strong { color: var(--ink, #18314d); }
 

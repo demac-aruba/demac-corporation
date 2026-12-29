@@ -217,6 +217,15 @@
     background: linear-gradient(115deg, var(--workspace-tint), var(--sd-surface));
   }
   [data-erp-ui] .sg-setting-card header :is(b, span) { font-size: .64rem; }
+  [data-erp-ui="settings"] .sg-rule-table small { color: var(--sd-dim); }
+  [data-erp-ui="integrations"] .sg-integration-foot > a {
+    color: var(--sd-blue);
+    text-decoration: underline;
+    text-underline-offset: .18em;
+  }
+  [data-erp-ui="integrations"] .sg-integration-foot > a[href="/quickbooks/disconnect/"] {
+    color: color-mix(in srgb, var(--danger) 75%, var(--sd-ink));
+  }
   [data-erp-ui] .sg-form-grid :is(input, select, textarea) { font-size: .78rem; background: var(--sd-field); }
   [data-erp-ui] :is(.sg-provider-mark, .mo-report-icon, .module-code) { background: var(--sd-primary); color: white; }
   [data-erp-ui] :is(.ps-role-list .active, .website-manager-tabs .is-active, .website-manager-device .is-active) {

@@ -73,7 +73,7 @@
 .communication-v4 [class*="mediaTools"]{display:flex!important;gap:5px!important}
 .communication-v4 [class*="mediaButton"]{width:34px;height:34px;border-radius:10px!important;border:1px solid #dde6e2!important;background:#f8faf9!important;color:#71807c!important}
 .communication-v4 [class*="sendButton"]{min-width:84px!important;border-radius:11px!important;padding:11px 15px!important;background:linear-gradient(135deg,#10a37f,#0e936f)!important;box-shadow:0 5px 13px rgba(16,163,127,.22)!important;font-size:10.5px!important}
-.communication-v4 [class*="composerHint"]{color:#8a9692!important}
+.communication-v4 [class*="composerHint"]{color:var(--sd-dim)!important}
 .communication-v4 [class*="contextPanel"]{background:#fff!important}
 .communication-v4 [class*="customerCard"]{background:linear-gradient(180deg,#fff 0%,#fbfdfc 100%);padding:14px!important}
 .communication-v4 [class*="customerCard"] strong{font-size:13px!important;color:var(--cc-text)!important}
