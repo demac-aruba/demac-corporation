@@ -504,3 +504,38 @@
   .detailSummary { grid-template-columns: 1fr; }
   .detailMetric:first-child { grid-column: auto; }
 }
+
+:global([data-erp-ui]) .statCard {
+  --accent: var(--sd-blue);
+  background: linear-gradient(115deg, var(--sd-surface) 30%, color-mix(in srgb, var(--accent) 8%, var(--sd-surface)));
+  border-color: color-mix(in srgb, var(--accent) 13%, var(--sd-line));
+  box-shadow: var(--sd-shadow);
+}
+:global([data-erp-ui]) .statCard:nth-child(2) { --accent: color-mix(in srgb, var(--danger) 78%, var(--sd-ink)); }
+:global([data-erp-ui]) .statCard:nth-child(3) { --accent: var(--sd-amber); }
+:global([data-erp-ui]) .statCard:nth-child(4) { --accent: var(--sd-purple); }
+:global([data-erp-ui]) .statCard:nth-child(5) { --accent: var(--sd-green); }
+:global([data-erp-ui]) .statCard:nth-child(6) { --accent: var(--sd-dim); }
+:global([data-erp-ui]) .statCard :is(.statValue, .statLabel) { color: var(--accent); }
+:global([data-erp-ui]) :is(.panel, .mobileTaskCard, .boardCard, .search, .filterSelect) { box-shadow: var(--sd-shadow); }
+:global([data-erp-ui]) .tabs { background: var(--sd-surface); }
+:global([data-erp-ui]) :is(.tabActive, .avatar) { background: var(--sd-primary); color: white; }
+:global([data-erp-ui]) .buttonPrimary { background: var(--sd-confirm); color: white; border-color: transparent; }
+:global([data-erp-ui]) :is(.toolbar, .detailMetric, .drawerHeader),
+:global([data-erp-ui]) .drawer:has(:global(#task-create-v2)) > .drawerHeader {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 65%, var(--sd-blue-soft));
+}
+:global([data-erp-ui]) :is(.search, .filterSelect, .field input, .field textarea, .field select, .checklistDraftRow input) {
+  background: var(--sd-field);
+}
+:global([data-erp-ui]) .boardLane {
+  --lane-accent: var(--sd-dim);
+  background: color-mix(in srgb, var(--lane-accent) 7%, var(--sd-surface));
+}
+:global([data-erp-ui]) .boardLane:nth-child(2) { --lane-accent: var(--sd-blue); }
+:global([data-erp-ui]) .boardLane:nth-child(3) { --lane-accent: var(--sd-amber); }
+:global([data-erp-ui]) .boardLane:nth-child(4) { --lane-accent: var(--sd-green); }
+:global([data-erp-ui]) .boardLane:nth-child(5) { --lane-accent: color-mix(in srgb, var(--danger) 78%, var(--sd-ink)); }
+:global([data-erp-ui]) .laneHead :is(strong, span) { color: var(--lane-accent); }
+:global([data-erp-ui]) :is(.mobileTaskCard, .boardCard):hover { border-color: var(--sd-blue); }
+:global([data-erp-ui]) .drawerBackdrop { background: var(--sd-scrim); }

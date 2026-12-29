@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useEffect, useMemo, useState } from 'react';
 import { ChartNoAxesCombined } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
@@ -64,7 +65,7 @@ export function KpiCommandCenter() {
       <section className="page-head mi-head">
         <div>
           <div className="eyebrow">Management Intelligence</div>
-          <h1>KPI Command Center</h1>
+          <h1><ErpNavIcon href="/kpis" />KPI Command Center</h1>
           {showReport ? <p>Review recorded add-on decisions from estimates and direct invoices.</p> :
             <p>Targets are compared against elapsed time, not just historical totals. Every metric exposes forecast, source and freshness so management can distinguish real operating truth from stale reporting.</p>}
         </div>

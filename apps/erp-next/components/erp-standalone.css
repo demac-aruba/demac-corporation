@@ -1,0 +1,34 @@
+@import './erp-palette.css';
+
+/* Internal entry points mounted outside ErpShell. */
+@media screen {
+  main[data-erp-ui] {
+    --control-bg: var(--sd-field);
+    --control-text: var(--sd-ink);
+    --panel: var(--sd-surface);
+    background: linear-gradient(145deg, #def4f4, #f2f7fb 57%, #e9f3fa);
+  }
+  html[data-theme="dark"] main[data-erp-ui] { background: var(--bg); }
+  [data-erp-ui="login"] .auth-brand-panel {
+    background: radial-gradient(ellipse at 0% 0%, #1e4876, transparent 64%), var(--sd-navy);
+  }
+  [data-erp-ui="login"] .auth-brand-mark { background: linear-gradient(145deg, #1385ff 12%, #47c6ff); }
+  [data-erp-ui="login"] .auth-card {
+    border-color: var(--sd-line);
+    box-shadow: 0 14px 44px #123c6414;
+    background: linear-gradient(160deg, var(--sd-green-soft), var(--sd-surface) 26%);
+  }
+  [data-erp-ui="login"] .auth-card-head > span { color: var(--sd-green); font-size: .7rem; }
+  [data-erp-ui="login"] :is(.auth-card-head p, .auth-form label, .auth-config-status strong, .auth-error) { font-size: .79rem; }
+  [data-erp-ui="login"] :is(.auth-config-status span, .auth-footnote, .auth-brand-points span, .auth-security-note) { font-size: .71rem; }
+  [data-erp-ui="login"] .auth-form input { color: var(--sd-ink); background: var(--sd-field); font-size: .86rem; }
+  [data-erp-ui="login"] .auth-primary {
+    background: var(--sd-confirm);
+    font-size: .88rem;
+    font-weight: 680;
+    box-shadow: 0 4px 11px #00887922;
+  }
+  [data-erp-ui="login"] .auth-config-status.ready { background: var(--sd-green-soft); color: var(--sd-green); }
+  [data-erp-ui^="quickbooks/"] > article { box-shadow: var(--sd-shadow); }
+  [data-erp-ui^="quickbooks/"] h1 { letter-spacing: -.035em; }
+}

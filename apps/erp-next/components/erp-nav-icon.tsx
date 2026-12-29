@@ -27,5 +27,5 @@ const icons: Record<string, LucideIcon> = {
 
 export function ErpNavIcon({ href }: { href: string }) {
   const Glyph = icons[href] ?? FileText;
-  return <Glyph size={17} strokeWidth={1.9} />;
+  return <Glyph aria-hidden size={17} strokeWidth={1.9} />;
 }

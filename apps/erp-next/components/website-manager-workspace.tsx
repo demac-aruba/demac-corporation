@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { PublicHeroSlider } from '@/components/public/public-hero-slider';
@@ -188,7 +189,7 @@ export function WebsiteManagerWorkspace() {
   }
 
   if (!canManage) {
-    return <div className="ps-stack"><section className="page-head"><div><div className="eyebrow">Website · Content</div><h1>Website Manager</h1><p>This workspace is restricted to the Owner / Super Admin.</p></div></section></div>;
+    return <div className="ps-stack"><section className="page-head"><div><div className="eyebrow">Website · Content</div><h1><ErpNavIcon href="/website-manager" />Website Manager</h1><p>This workspace is restricted to the Owner / Super Admin.</p></div></section></div>;
   }
 
   return (
@@ -196,7 +197,7 @@ export function WebsiteManagerWorkspace() {
       <section className="page-head website-manager-head">
         <div>
           <div className="eyebrow">Customer Frontend · Content Studio</div>
-          <h1>Website Manager</h1>
+          <h1><ErpNavIcon href="/website-manager" />Website Manager</h1>
           <p>Edit customer-facing banners and global website information without changing source code. Draft first, review the preview, then publish.</p>
         </div>
         <div className="page-actions">

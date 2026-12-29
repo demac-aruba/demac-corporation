@@ -407,3 +407,20 @@
   .summaryGrid,
   .scheduleGrid { grid-template-columns: 1fr; }
 }
+
+@media screen {
+  :global([data-erp-ui]) .directory { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) :is(.header, .modalHeader) {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui]) .backdrop { background: var(--sd-scrim); }
+  :global([data-erp-ui]) .primaryButton { color: white; background: var(--sd-confirm); border-color: transparent; }
+  :global([data-erp-ui]) :is(.avatar, .segmentActive, .info) { background: var(--sd-blue-soft); color: var(--sd-blue); }
+  :global([data-erp-ui]) :is(.status, .success) { color: var(--sd-green); background: var(--sd-green-soft); }
+  :global([data-erp-ui]) .formerStatus { color: var(--sd-dim); background: var(--sd-field); }
+  :global([data-erp-ui]) .warning { color: var(--sd-amber); background: var(--sd-amber-soft); }
+  :global([data-erp-ui]) :is(.exception, .dangerButton, .error) {
+    color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
+    background: var(--danger-soft);
+  }
+}

@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useState } from 'react';
 import { automationRules } from '@/lib/system-governance';
 
@@ -9,7 +10,7 @@ export function AutomationCenter() {
   return (
     <div className="sg-stack">
       <section className="page-head">
-        <div><div className="eyebrow">Governed Automation</div><h1>Automation Center</h1><p>Automations are visible business rules with an owner, trigger, action, authority mode and failure path. Critical decisions never disappear inside hidden scripts.</p></div>
+        <div><div className="eyebrow">Governed Automation</div><h1><ErpNavIcon href="/automations" />Automation Center</h1><p>Automations are visible business rules with an owner, trigger, action, authority mode and failure path. Critical decisions never disappear inside hidden scripts.</p></div>
         <div className="page-actions"><button className="btn" type="button">Failure Queue</button><button className="btn primary" type="button">+ Automation</button></div>
       </section>
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import type { UserRole } from '@/lib/domain';
@@ -181,7 +182,7 @@ export function AccessControlWorkspace() {
       <section className="page-head">
         <div>
           <div className="eyebrow">Security · Least Privilege</div>
-          <h1>Access Control</h1>
+          <h1><ErpNavIcon href="/access-control" />Access Control</h1>
           <p>ERP access requires an authorized Firebase account and an active DEMAC user profile. There is no public preview or guest mode.</p>
         </div>
         <div className="page-actions">

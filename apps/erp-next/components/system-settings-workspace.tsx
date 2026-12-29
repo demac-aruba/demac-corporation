@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useEffect, useState } from 'react';
 import { TextSizeControl } from '@/components/accessibility/text-size-control';
 import { CanonicalOperatingCalendar } from '@/components/canonical-operating-calendar';
@@ -35,7 +36,7 @@ export function SystemSettingsWorkspace() {
   return (
     <div className="sg-stack">
       <section className="page-head">
-        <div><div className="eyebrow">Governed Configuration</div><h1>System Settings</h1><p>Scheduling Work Types define the fast appointment categories and time required to reserve capacity. Services & Products remains the detailed commercial catalog for prices, BTU-specific services and reporting. Scheduling separately owns van capacity, support resources, conflicts and calendar policy.</p></div>
+        <div><div className="eyebrow">Governed Configuration</div><h1><ErpNavIcon href="/settings" />System Settings</h1><p>Scheduling Work Types define the fast appointment categories and time required to reserve capacity. Services & Products remains the detailed commercial catalog for prices, BTU-specific services and reporting. Scheduling separately owns van capacity, support resources, conflicts and calendar policy.</p></div>
         <div className="page-actions"><button className="btn primary" type="button" onClick={saveDraft} disabled={!ready || !dirty}>Save Preview Preferences</button></div>
       </section>
 

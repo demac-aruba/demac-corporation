@@ -1,0 +1,228 @@
+@import './erp-palette.css';
+
+/* Only workspaces using the shared ERP shell opt in. Keep document, schedule,
+   public website and print layouts independent. */
+@media screen {
+  .erp-frame[data-erp-ui] {
+    --control-bg: var(--sd-field);
+    --control-text: var(--sd-ink);
+    --control-placeholder: var(--sd-dim);
+    --shadow-soft: var(--sd-shadow);
+    --radius-lg: 16px;
+    --radius-xl: 18px;
+    --workspace-accent: var(--sd-green);
+    --workspace-fill: var(--sd-confirm);
+    --workspace-tint: var(--sd-green-soft);
+    background: linear-gradient(145deg, #def4f4, #f2f7fb 57%, #e9f3fa);
+  }
+  .erp-frame:is([data-erp-ui="kpis"], [data-erp-ui="reports"], [data-erp-ui="audit"],
+    [data-erp-ui="access-control"], [data-erp-ui^="settings"], [data-erp-ui="projects"],
+    [data-erp-ui="tasks"], [data-erp-ui="tools"], [data-erp-ui="integrations"],
+    [data-erp-ui="leads"], [data-erp-ui^="marketing"], [data-erp-ui^="website-manager"]) {
+    --workspace-accent: var(--sd-blue);
+    --workspace-fill: var(--sd-primary);
+    --workspace-tint: var(--sd-blue-soft);
+    background: linear-gradient(142deg, #e8f0fe, #f3f7fc 50%, #edf3fb);
+  }
+  html[data-theme="dark"] .erp-frame[data-erp-ui] {
+    background: linear-gradient(145deg, #0c2237, var(--bg) 58%);
+  }
+  [data-erp-ui] .erp-content :where(h1, h2, h3) { letter-spacing: -.025em; }
+  [data-erp-ui] .page-head h1 { font-weight: 750; letter-spacing: -.04em; }
+  [data-erp-ui] .page-head h1 > svg.lucide {
+    width: 1.26em;
+    height: 1.26em;
+    padding: .255em;
+    border-radius: .35em;
+    margin-right: .36em;
+    vertical-align: -.24em;
+    color: white;
+    background: var(--workspace-fill);
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--workspace-accent) 19%, transparent);
+  }
+  [data-erp-ui] .page-head .eyebrow {
+    color: var(--workspace-accent);
+    font-weight: 760;
+    font-size: .65rem;
+    letter-spacing: .1em;
+  }
+  [data-erp-ui] .page-head p { font-size: .805rem; }
+  [data-erp-ui] .page-actions .btn,
+  [data-erp-ui] .panel .btn {
+    background: var(--sd-surface);
+    font-size: .75rem;
+    font-weight: 650;
+    color: var(--sd-ink);
+    border-color: var(--sd-line);
+    box-shadow: 0 2px 5px #173f700b;
+    border-radius: 10px;
+  }
+  [data-erp-ui] :is(.page-actions, .panel) .btn.primary {
+    color: white;
+    background: var(--workspace-fill);
+    border-color: transparent;
+    box-shadow: 0 3px 9px color-mix(in srgb, var(--workspace-accent) 20%, transparent);
+  }
+  [data-erp-ui] :is(.page-actions, .panel) .btn:enabled:hover {
+    border-color: var(--workspace-accent);
+    filter: brightness(.96);
+  }
+  [data-erp-ui] .erp-content :where(input:not([type="file"], [type="checkbox"], [type="radio"],
+    [type="color"], [type="range"], [type="image"], [type="button"], [type="submit"]), select, textarea) {
+    border-color: var(--sd-line);
+    border-radius: 9px;
+    accent-color: var(--sd-blue);
+  }
+  [data-erp-ui] .erp-content :where(input, select, textarea):focus-visible {
+    outline: 2px solid var(--sd-blue);
+    outline-offset: 1px;
+  }
+  [data-erp-ui] .erp-content :where(dialog) {
+    color: var(--sd-ink);
+    background-color: var(--sd-surface);
+    border-color: var(--sd-line);
+    border-radius: 18px;
+    box-shadow: var(--shadow);
+  }
+  [data-erp-ui] .erp-content dialog::backdrop { background: var(--sd-scrim); }
+  [data-erp-ui] .erp-content :where(thead) > tr > th {
+    background-color: #18375c;
+    border-color: #355575;
+    color: #fff;
+    font-weight: 650;
+  }
+  [data-erp-ui] .erp-content :where(thead th) > :is(button, a):not([class]) { color: inherit; }
+  [data-erp-ui] .erp-content > .commercial-live-note strong {
+    color: var(--sd-green);
+    background: var(--sd-green-soft);
+    border-radius: 999px;
+  }
+
+  /* Reuse the tinted summary surfaces from the schedule. An existing status
+     (warning, danger, success) retains its own icon, label and tone. */
+  [data-erp-ui] :is(.kpi-card, .mi-kpi-card, .rc-metrics > article, .fa-metrics > article,
+      .mo-metric-grid > article, .ps-security-metrics > article, .sg-automation-summary > article,
+      .sg-audit-summary > article, .sg-integration-summary > article) {
+    --tile-color: var(--sd-blue);
+    --tile-tint: var(--sd-blue-soft);
+    background: linear-gradient(112deg, var(--sd-surface) 32%, var(--tile-tint));
+    border-color: color-mix(in srgb, var(--tile-color) 15%, var(--sd-line));
+    border-radius: 16px;
+    box-shadow: var(--sd-shadow);
+  }
+  [data-erp-ui] :is(.kpi-grid, .mi-kpi-grid, .rc-metrics, .fa-metrics, .mo-metric-grid,
+      .ps-security-metrics, .sg-automation-summary, .sg-audit-summary, .sg-integration-summary) > :nth-child(4n+2) {
+    --tile-color: var(--sd-green);
+    --tile-tint: var(--sd-green-soft);
+  }
+  [data-erp-ui] :is(.kpi-grid, .mi-kpi-grid, .rc-metrics, .fa-metrics, .mo-metric-grid,
+      .ps-security-metrics, .sg-automation-summary, .sg-audit-summary, .sg-integration-summary) > :nth-child(4n+3) {
+    --tile-color: var(--sd-purple);
+    --tile-tint: var(--sd-purple-soft);
+  }
+  [data-erp-ui] :is(.kpi-grid, .mi-kpi-grid, .rc-metrics, .fa-metrics, .mo-metric-grid,
+      .ps-security-metrics, .sg-automation-summary, .sg-audit-summary, .sg-integration-summary) > :nth-child(4n) {
+    --tile-color: var(--sd-amber);
+    --tile-tint: var(--sd-amber-soft);
+  }
+  [data-erp-ui] :is(.kpi-label, .mi-kpi-category),
+  [data-erp-ui] :is(.rc-metrics, .fa-metrics, .mo-metric-grid, .ps-security-metrics,
+      .sg-automation-summary, .sg-audit-summary, .sg-integration-summary) > article > span:first-child {
+    color: var(--tile-color);
+    font-size: .64rem;
+    font-weight: 760;
+    letter-spacing: .055em;
+  }
+  [data-erp-ui] :is(.rc-metrics, .fa-metrics, .mo-metric-grid, .ps-security-metrics,
+      .sg-automation-summary, .sg-audit-summary, .sg-integration-summary) > article > small,
+  [data-erp-ui] :is(.kpi-sub, .kpi-delta, .mi-kpi-target, .mi-kpi-foot, .mi-source-row, .mi-month-chip span) {
+    font-size: .685rem;
+  }
+  [data-erp-ui] :is(.kpi-value, .mi-kpi-value) { font-weight: 760; }
+  [data-erp-ui] :is(.mi-month-chip, .mi-ai-status) {
+    background: var(--sd-surface);
+    border-color: var(--sd-line);
+    box-shadow: var(--sd-shadow);
+  }
+  [data-erp-ui] .mi-month-chip strong { color: var(--sd-blue); }
+  [data-erp-ui] .mi-filterbar button { font-weight: 640; font-size: .76rem; }
+  [data-erp-ui] .mi-filterbar button:not(.active):hover { color: var(--sd-blue); background: var(--sd-blue-soft); }
+  [data-erp-ui] .mi-filterbar button.active {
+    color: white;
+    background: var(--sd-primary);
+    box-shadow: 0 3px 9px #1769e032;
+  }
+  [data-erp-ui] .mi-card-top h3 { font-size: .825rem; }
+  [data-erp-ui] :is(.mi-tone, .mi-alert-severity, .badge, .status-dot) { font-size: .62rem; }
+  [data-erp-ui] :is(.mi-forecast-note, .mi-alert-copy p, .mi-alert-row time, .mi-authority-box p) { font-size: .7rem; }
+
+  /* Panel headers and registers have the same hierarchy as Invoice Register. */
+  [data-erp-ui] .panel {
+    border-color: var(--sd-line);
+    box-shadow: var(--sd-shadow);
+  }
+  [data-erp-ui] .panel > .panel-head {
+    background: linear-gradient(110deg, var(--workspace-tint), var(--sd-surface) 78%);
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+  [data-erp-ui] .panel-head h2 { font-size: .95rem; }
+  [data-erp-ui] .panel-head span { font-size: .675rem; }
+  [data-erp-ui="dashboard"] .panel > .panel-head {
+    --text: white;
+    --muted: #d8e9fa;
+    background: var(--sd-navy);
+    color: white;
+  }
+  [data-erp-ui] .van-card {
+    background: linear-gradient(155deg, var(--sd-blue-soft), var(--sd-surface));
+    border-color: color-mix(in srgb, var(--sd-blue) 16%, var(--sd-line));
+  }
+  [data-erp-ui] .van-card strong { color: var(--sd-blue); }
+  [data-erp-ui] :is(.van-title, .timeline-main strong, .alert-copy strong, .mi-alert-copy strong) { font-size: .765rem; }
+  [data-erp-ui] :is(.van-card p, .timeline-main span, .alert-copy p, .timeline-time, .alert-card time) { font-size: .69rem; }
+  [data-erp-ui] .alert-card { background: var(--sd-field); }
+  [data-erp-ui] .timeline-time { color: var(--sd-blue); font-weight: 680; }
+  [data-erp-ui] :is(.rc-row, .mo-tr, .sg-audit-row, .fa-row),
+  [data-erp-ui] :is(.rc-row, .mo-tr, .sg-audit-row, .fa-row) strong { font-size: .725rem; }
+  [data-erp-ui] :is(.rc-row, .mo-tr, .sg-audit-row, .fa-row) :is(small, b) { font-size: .655rem; }
+  [data-erp-ui] :is(.rc-head, .mo-th, .sg-audit-head, .fa-head) {
+    background: var(--sd-navy);
+    color: white;
+    font-size: .66rem;
+    font-weight: 700;
+    letter-spacing: .025em;
+  }
+  [data-erp-ui] :is(.fa-row:not(.fa-head), .rc-row:not(.rc-head), .mo-tr:not(.mo-th), .sg-audit-row:not(.sg-audit-head)):hover {
+    background-color: var(--sd-blue-soft);
+  }
+  [data-erp-ui] :is(.mo-rule-list, .rc-rule-list, .fa-rules, .ps-rule-list, .sg-rule-table, .sg-protected-list,
+      .sg-form-grid, .ps-guardrails, .mo-report-card, .sg-integration-card, .rc-op-card, .rc-source-list,
+      .sg-automation-card, .ps-capability-groups, .ps-role-list) :is(p, label, span, small, b, button) {
+    font-size: .705rem;
+  }
+  [data-erp-ui] :is(.mo-rule-list, .rc-rule-list, .fa-rules, .sg-rule-table,
+      .sg-protected-list, .ps-rule-list, .ps-role-list, .rc-source-list) strong { font-size: .785rem; }
+  [data-erp-ui] :is(.sg-setting-card, .mo-report-card, .sg-automation-card, .sg-integration-card, .rc-op-card) {
+    border-radius: 16px;
+    background: var(--sd-surface);
+    box-shadow: var(--sd-shadow);
+  }
+  [data-erp-ui] .sg-setting-card > header {
+    border-radius: 16px 16px 0 0;
+    background: linear-gradient(115deg, var(--workspace-tint), var(--sd-surface));
+  }
+  [data-erp-ui] .sg-setting-card header :is(b, span) { font-size: .64rem; }
+  [data-erp-ui] .sg-form-grid :is(input, select, textarea) { font-size: .78rem; background: var(--sd-field); }
+  [data-erp-ui] :is(.sg-provider-mark, .mo-report-icon, .module-code) { background: var(--sd-primary); color: white; }
+  [data-erp-ui] :is(.ps-role-list .active, .website-manager-tabs .is-active, .website-manager-device .is-active) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+    border-color: color-mix(in srgb, var(--sd-blue) 28%, var(--sd-line));
+  }
+  [data-erp-ui] :is(.website-manager-editor, .website-manager-preview-panel, .website-manager-global) {
+    border-color: var(--sd-line);
+    box-shadow: var(--sd-shadow);
+  }
+  [data-erp-ui] .website-manager-editor :is(input, textarea, select) { background-color: var(--sd-field); }
+}

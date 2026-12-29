@@ -38,3 +38,31 @@
 @media (max-width: 560px) { .panel { padding: 14px; } .serviceBody { grid-template-columns: minmax(0, 1fr) 22px; gap: 8px; } .serviceIcon { grid-column: 1 / -1; } .serviceBody .selectionMark { align-self: start; margin-top: 2px; } }
 @media (max-width: 370px) { .serviceGrid { grid-template-columns: minmax(0, 1fr); } .serviceBody { grid-template-columns: 32px minmax(0, 1fr) 22px; min-height: 84px; } .serviceIcon { grid-column: auto; } }
 @media (prefers-reduced-motion: reduce) { .choiceBody { transition: none; } }
+
+@media screen {
+  :global([data-erp-ui="field"]) :is(.panel, .choiceBody, .noteField textarea, .secondary) {
+    color: var(--sd-ink);
+    border-color: var(--sd-line);
+    background: var(--sd-surface);
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="field"]) .heading { color: var(--sd-ink); }
+  :global([data-erp-ui="field"]) :is(.help, .choiceBody small, .airContext small, .airContext span) { color: var(--sd-dim); }
+  :global([data-erp-ui="field"]) :is(.airContext, .review) {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface));
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui="field"]) :is(.serviceIcon, .selectionMark, .secondary) { color: var(--sd-blue); }
+  :global([data-erp-ui="field"]) :is(.review strong, .airContext svg) { color: var(--sd-green); }
+  :global([data-erp-ui="field"]) .choice input:checked + .choiceBody {
+    border-color: var(--sd-blue);
+    color: var(--sd-blue);
+    box-shadow: inset 0 0 0 1px var(--sd-blue);
+    background: var(--sd-blue-soft);
+  }
+  :global([data-erp-ui="field"]) .choice input:checked + .choiceBody .selectionMark { background: var(--sd-primary); }
+  :global([data-erp-ui="field"]) .choice input:focus-visible + .choiceBody { outline-color: var(--sd-blue); }
+  :global([data-erp-ui="field"]) .notice { color: var(--sd-blue); background: var(--sd-blue-soft); }
+  :global([data-erp-ui="field"]) .error { background: var(--danger-soft); color: color-mix(in srgb, var(--danger) 68%, var(--sd-ink)); border-color: currentColor; }
+  :global([data-erp-ui="field"]) .primary { color: white; background: var(--sd-confirm); border-color: transparent; }
+}

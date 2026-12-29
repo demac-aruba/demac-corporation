@@ -1,3 +1,4 @@
+import { ErpNavIcon } from '../../../components/erp-nav-icon';
 import Link from 'next/link';
 import { FirebaseAdapterStatus } from '@/components/firebase/firebase-adapter-status';
 import { QuickBooksSandboxStatusCard } from '@/components/firebase/quickbooks-sandbox-status';
@@ -8,7 +9,7 @@ export default function IntegrationsPage() {
 
   return (
     <div className="sg-stack">
-      <section className="page-head"><div><div className="eyebrow">Adapter & Provider Layer</div><h1>Integrations</h1><p>External providers connect through governed adapters so Firebase, QuickBooks, Meta, OpenAI, banking and telephony do not leak provider-specific behavior into core ERP logic.</p></div><div className="page-actions"><button className="btn" type="button">Integration Logs</button><button className="btn primary" type="button">+ Connection</button></div></section>
+      <section className="page-head"><div><div className="eyebrow">Adapter & Provider Layer</div><h1><ErpNavIcon href="/integrations" />Integrations</h1><p>External providers connect through governed adapters so Firebase, QuickBooks, Meta, OpenAI, banking and telephony do not leak provider-specific behavior into core ERP logic.</p></div><div className="page-actions"><button className="btn" type="button">Integration Logs</button><button className="btn primary" type="button">+ Connection</button></div></section>
       <section className="sg-integration-summary"><article><span>Registered</span><strong>{integrationHealth.length}</strong><small>Provider domains</small></article><article><span>Production Writes</span><strong>0</strong><small className="sg-good">Protected during rebuild</small></article><article><span>Firebase Adapter</span><strong>Ready</strong><small>REST/Auth contracts compiled</small></article><article><span>Console Changes</span><strong>0</strong><small>Rules/index changes deferred</small></article></section>
       <section className="sg-integration-grid">
         <FirebaseAdapterStatus />

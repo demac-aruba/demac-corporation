@@ -1,60 +1,6 @@
-/* Portalled customer alerts also need this palette while the schedule is open. */
-body:has([data-schedule-ui]), [data-schedule-ui] {
-  --sd-ink: #102440;
-  --sd-dim: #526984;
-  --sd-line: #d8e4ef;
-  --sd-blue: #105fd9;
-  --sd-blue-soft: #e9f2ff;
-  --sd-green: #007568;
-  --sd-green-soft: #def8f2;
-  --sd-purple: #6540bf;
-  --sd-purple-soft: #f0ebff;
-  --sd-amber: #935303;
-  --sd-amber-soft: #fff3d9;
-  --sd-shadow: 0 4px 14px #173f7010;
-  --sd-primary: linear-gradient(115deg, #0879ee, #1257d5);
-  --sd-confirm: linear-gradient(115deg, #009684, #00766d);
-  --sd-navy: linear-gradient(110deg, #132e52, #1b416a);
-  --sd-field: #f9fbfe;
-  --sd-surface: var(--surface);
-  --sd-scrim: #07193780;
-}
-html[data-theme="dark"] :is(body:has([data-schedule-ui]), [data-schedule-ui]) {
-  --sd-ink: #f4f8fd;
-  --sd-dim: #b2c6df;
-  --sd-line: #2c425c;
-  --sd-blue: #89c1ff;
-  --sd-blue-soft: #163358;
-  --sd-green: #68e4d3;
-  --sd-green-soft: #103b3f;
-  --sd-purple: #ceb7ff;
-  --sd-purple-soft: #342957;
-  --sd-amber: #ffce7c;
-  --sd-amber-soft: #46331f;
-  --sd-shadow: 0 4px 14px #0002;
-  --sd-field: #13253b;
-  --sd-scrim: #040c1bb5;
-}
+@import '../erp-palette.css';
 
-[data-schedule-ui][class] {
-  --border: var(--sd-line);
-  --text: var(--sd-ink);
-  --muted: var(--sd-dim);
-  --brand: var(--sd-blue);
-  --brand-soft: var(--sd-blue-soft);
-  --success: var(--sd-green);
-  --success-soft: var(--sd-green-soft);
-  --warning: var(--sd-amber);
-  --warning-soft: var(--sd-amber-soft);
-  --purple: var(--sd-purple);
-  background: transparent;
-  color: var(--text);
-  font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -.012em;
-  font-variant-numeric: tabular-nums;
-}
-[data-schedule-ui] :is(button, input, select, textarea) { font-family: inherit; }
-[data-schedule-ui] .lucide { flex-shrink: 0; vertical-align: middle; }
+[data-schedule-ui][class] { background: transparent; }
 
 /* The compact schedule continues to own the layout and breakpoints. */
 [data-schedule-ui] [data-schedule-messages] {

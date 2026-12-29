@@ -170,6 +170,29 @@ async function verifyRole(browser, role) {
     }));
   }
 
+  async function checkDashboardStyle() {
+    const dashboard = page.locator('.erp-frame[data-erp-ui="dashboard"]');
+    await dashboard.locator('.kpi-card').first().waitFor();
+    const snapshot = () => dashboard.evaluate(node => {
+      const style = selector => getComputedStyle(node.querySelector(selector));
+      return {
+        accent: style('.kpi-card').backgroundImage,
+        heading: style('.dashboard-grid .panel-head').backgroundImage,
+        labels: [...node.querySelectorAll('.page-actions button')].map(item => item.textContent.trim()),
+        ink: style('.page-head h1').color,
+      };
+    });
+    const light = await snapshot();
+    assert.match(light.accent, /linear-gradient/);
+    assert.match(light.heading, /linear-gradient/);
+    assert.deepEqual(light.labels, ['View Alerts', '+ New Action']);
+    await dashboard.locator('.theme-control').getByRole('button', { name: 'Dark' }).click();
+    const dark = await snapshot();
+    assert.notEqual(dark.ink, light.ink);
+    assert.deepEqual(dark.labels, light.labels);
+    await dashboard.locator('.theme-control').getByRole('button', { name: 'Light' }).click();
+  }
+
   async function openMenu(route, label, title = label) {
     await menuItem(label).click();
     await checkPage(route, title);
@@ -180,6 +203,7 @@ async function verifyRole(browser, role) {
     await checkPage('/invoices/', 'Invoices');
     await page.getByText('No documents have been issued yet.').waitFor();
     assert.ok(actions.includes('list_accounts') && actions.includes('list_documents:invoice'));
+    assert.equal(await page.locator('.erp-frame[data-erp-ui]').count(), 0, 'Keep the document theme independent');
     const sidebar = await sidebarAppearance();
     assert.ok(sidebar.icons.length && sidebar.icons.every(([, icon]) => icon), 'Use an icon for every ERP destination');
     if (role === 'auditor') {
@@ -192,6 +216,7 @@ async function verifyRole(browser, role) {
       await heading('Command Center').waitFor();
       assert.deepEqual(await sidebarAppearance(), sidebar, 'Navigation must match Invoices outside commercial pages');
       assert.equal(await page.locator('[data-workspace-style], [data-schedule-ui]').count(), 0);
+      await checkDashboardStyle();
       assert.equal(await heading('Payments').count(), 0);
       await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
       assert.equal(await button('Load financial summary').count(), 0);
@@ -309,6 +334,7 @@ async function verifyRole(browser, role) {
       await heading('Command Center').waitFor();
       assert.deepEqual(await sidebarAppearance(), sidebar, 'Navigation must match Invoices outside commercial pages');
       assert.equal(await page.locator('[data-workspace-style], [data-schedule-ui]').count(), 0);
+      await checkDashboardStyle();
       await page.getByRole('heading', { name: 'ERP Next Workflow Command Center' }).waitFor();
       await page.getByText('BROWSER TEST DATA', { exact: true }).waitFor();
       assert.deepEqual(await page.locator('.kpi-grid .kpi-label').allTextContents(),

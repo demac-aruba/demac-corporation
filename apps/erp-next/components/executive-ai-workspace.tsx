@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useMemo, useState } from 'react';
 import { executiveScenarios } from '@/lib/management-intelligence';
 
@@ -22,7 +23,7 @@ export function ExecutiveAiWorkspace() {
       <section className="page-head mi-head">
         <div>
           <div className="eyebrow">Owner Intelligence · Controlled Preview</div>
-          <h1>DEMAC Executive AI</h1>
+          <h1><ErpNavIcon href="/executive-ai" />DEMAC Executive AI</h1>
           <p>ERP calculations remain the source of financial and operational truth. The AI explains, compares, forecasts and recommends — with visible evidence, freshness and authority boundaries.</p>
         </div>
         <div className="mi-ai-status"><span className="mi-live-dot" /><div><strong>Read & Analyze</strong><small>Write actions require approval</small></div></div>

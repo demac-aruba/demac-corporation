@@ -1,0 +1,61 @@
+/* Operational panels keep their own column widths, toolbar order and breakpoints. */
+@media screen {
+  [data-erp-ui^="work-orders"] .erp-content {
+    --shadow-soft: var(--sd-shadow);
+    --canvas: transparent;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header:has(h2) {
+    color: #fff;
+    background: var(--sd-navy);
+    border-color: var(--sd-line);
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header h2 {
+    color: #fff;
+    font-size: 16px;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header:has(h2) :is(p, label) {
+    color: #d4e5f6;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header:has(h2) > div:first-child > span {
+    color: #84f3db;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section:has(> a[href="/scheduling/"]) {
+    background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 65%);
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > a[href="/scheduling/"] {
+    background: var(--sd-confirm);
+    color: #fff;
+    font-weight: 650;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section:has(> header, > a) > :is(header, div:first-child) :is(span, label, b) {
+    font-size: 10px;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section:has(> header, > a) > :is(header, div:first-child) :is(p, strong, button, select),
+  [data-erp-ui^="work-orders"] .erp-content > section > a {
+    font-size: 11px;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header select {
+    min-width: 0;
+    max-width: 100%;
+    color: var(--sd-ink);
+    background: var(--sd-field);
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > header :is(label, div) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section :is(input, textarea, select):focus-visible {
+    outline: 2px solid var(--sd-blue);
+    outline-offset: 2px;
+  }
+  [data-erp-ui^="work-orders"] .erp-content > section > footer button,
+  [data-erp-ui^="work-orders"] .erp-content > section > div > main > footer button {
+    color: #fff;
+    background: var(--sd-confirm);
+  }
+
+  [data-erp-ui="field"] .technician-content :is(button, a, input, select, textarea, summary):focus-visible {
+    outline: 3px solid var(--sd-blue);
+    outline-offset: 2px;
+  }
+}

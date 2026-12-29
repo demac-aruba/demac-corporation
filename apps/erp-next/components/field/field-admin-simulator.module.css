@@ -592,3 +592,18 @@
     display: none;
   }
 }
+
+@media screen {
+  :global([data-erp-ui="field"]) .simulationSelector select { background: var(--sd-field); }
+  :global([data-erp-ui="field"]) .simulationNotice {
+    background: linear-gradient(110deg, var(--sd-blue-soft), var(--sd-surface));
+  }
+  :global([data-erp-ui="field"]) :is(.jobOverview, .simulationProgress, .stepPanel) { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui="field"]) .simulationStep[data-state='complete'] b {
+    background: var(--sd-green-soft);
+    border-color: var(--sd-green);
+    color: var(--sd-green);
+  }
+  :global([data-erp-ui="field"]) .simulationStepActive b { background: var(--sd-primary); color: white; }
+  :global([data-erp-ui="field"]) .stickyAction button { background: var(--sd-confirm); color: white; }
+}

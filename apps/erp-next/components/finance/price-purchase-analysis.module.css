@@ -126,3 +126,18 @@
 .scenario > div { display:flex; flex-wrap:wrap; gap:6px; }
 .scenario button[aria-pressed="true"] { color:white; background:var(--brand); border-color:var(--brand); }
 .discounted { color:var(--brand); font-weight:700; }
+
+@media screen {
+  :global([data-erp-ui="purchasing/calculations"]) .analysis :is(.kpi, .panel, .decision) {
+    border-radius: 16px;
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui="purchasing/calculations"]) .kpi {
+    background: linear-gradient(115deg, var(--sd-surface) 30%, color-mix(in srgb, var(--accent) 9%, var(--sd-surface)));
+  }
+  :global([data-erp-ui="purchasing/calculations"]) .scenario button[aria-pressed="true"] {
+    background: var(--sd-primary);
+    border-color: transparent;
+    color: white;
+  }
+}

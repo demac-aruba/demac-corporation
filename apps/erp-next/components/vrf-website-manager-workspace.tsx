@@ -1,5 +1,6 @@
 'use client';
 
+import { ErpNavIcon } from './erp-nav-icon';
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { VrfIndoorPhoto } from '@/components/public/vrf-indoor-photo';
@@ -122,7 +123,7 @@ export function VrfWebsiteManagerWorkspace() {
   return (
     <div className={`ps-stack ${styles.workspace}`}>
       <section className="page-head">
-        <div><div className="eyebrow">Website Manager · VRF Systems</div><h1>VRF Page Manager</h1><p>Manage the approved VRF service-page copy and hero without changing source code. Draft, review, then publish.</p></div>
+        <div><div className="eyebrow">Website Manager · VRF Systems</div><h1><ErpNavIcon href="/website-manager/vrf" />VRF Page Manager</h1><p>Manage the approved VRF service-page copy and hero without changing source code. Draft, review, then publish.</p></div>
         <div className="page-actions"><a className="btn" href="/website-manager">← Website Manager</a><a className="btn" href="/services/vrf-systems" target="_blank" rel="noreferrer">Open VRF Page ↗</a><button className="btn" type="button" disabled={saving || loading} onClick={() => void saveDraft()}>{saving ? 'Saving…' : 'Save Draft'}</button><button className="btn primary" type="button" disabled={saving || loading} onClick={() => void publish()}>Publish VRF Page</button></div>
       </section>
 

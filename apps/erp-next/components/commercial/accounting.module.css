@@ -273,3 +273,37 @@
 .distributionInvoice[open] summary {
   margin-bottom: 0.8rem;
 }
+
+/* The accountant's print sheet keeps its own colors. */
+@media screen {
+  :global([data-erp-ui]) .tabs {
+    border-color: var(--sd-line);
+    background: linear-gradient(90deg, var(--sd-surface), var(--sd-field));
+    box-shadow: var(--sd-shadow);
+    border-radius: 12px;
+  }
+  :global([data-erp-ui]) .tabs a:is(:hover, [aria-current='page']) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+    border-radius: 8px;
+    box-shadow: 0 0 0 4px var(--sd-blue-soft);
+  }
+  :global([data-erp-ui]) .panel {
+    border-radius: 16px;
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .page :is(button, input, select, textarea) { border-radius: 10px; }
+  :global([data-erp-ui]) .page .primary {
+    background: var(--sd-confirm);
+    border-color: transparent;
+    color: white;
+    box-shadow: var(--sd-shadow);
+  }
+  :global([data-erp-ui]) .totals div {
+    background: linear-gradient(110deg, var(--sd-blue-soft), var(--sd-field));
+    border-radius: 10px;
+  }
+  :global([data-erp-ui]) .groupAccount { background: var(--sd-blue-soft); }
+  :global([data-erp-ui]) .periodComparison [data-total] > * { background: var(--sd-green-soft); }
+  :global([data-erp-ui]) .notice { background: var(--sd-blue-soft); }
+}

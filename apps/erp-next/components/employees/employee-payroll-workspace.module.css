@@ -487,3 +487,23 @@
   .periodIdentity { align-items: flex-start; }
   .heroActions > * { flex: 1 1 auto; }
 }
+
+@media screen {
+  :global([data-erp-ui]) :is(.heroCard, .summaryCard, .detailCard) { box-shadow: var(--sd-shadow); }
+  :global([data-erp-ui]) .heroTop { background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface), var(--sd-blue-soft)); }
+  :global([data-erp-ui]) .periodIcon { background: var(--sd-confirm); color: white; }
+  :global([data-erp-ui]) .primaryButton { background: var(--sd-primary); color: white; border-color: transparent; }
+  :global([data-erp-ui]) .kpiCard { background: linear-gradient(115deg, var(--sd-surface), var(--sd-field)); }
+  :global([data-erp-ui]) .kpiIcon[data-tone="blue"] { color: var(--sd-blue); }
+  :global([data-erp-ui]) .kpiIcon[data-tone="purple"] { color: var(--sd-purple); }
+  :global([data-erp-ui]) .kpiIcon:is([data-tone="green"], [data-tone="cyan"]) { color: var(--sd-green); }
+  :global([data-erp-ui]) .kpiIcon[data-tone="orange"] { color: var(--sd-amber); }
+  :global([data-erp-ui]) .rowSelected { background: var(--sd-blue-soft); box-shadow: inset 3px 0 var(--sd-blue); }
+  :global([data-erp-ui]) :is(.dayStatus, .employeeAvatar, .summaryMeta, .segmentActive, .notice) { color: var(--sd-blue); background: var(--sd-blue-soft); }
+  :global([data-erp-ui]) .metricGood { color: var(--sd-blue); }
+  :global([data-erp-ui]) .metricZero { color: var(--sd-dim); }
+  :global([data-erp-ui]) :is(.metricWarn, .dayStatus[data-risk='true'], .exceptionPill, .error) {
+    color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
+  }
+  :global([data-erp-ui]) :is(.dayStatus[data-risk='true'], .exceptionPill, .error) { background: var(--danger-soft); }
+}

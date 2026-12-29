@@ -36,7 +36,7 @@ export default function LoginPage() {
   const visibleError = error ?? (status === 'error' ? sessionError : null);
 
   return (
-    <main className="auth-page">
+    <main className="auth-page" data-erp-ui="login">
       <section className="auth-brand-panel">
         <div className="auth-brand"><div className="auth-brand-mark">D</div><div><strong>DEMAC</strong><span>ERP NEXT</span></div></div>
         <div className="auth-brand-copy">
