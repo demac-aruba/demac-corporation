@@ -8,3 +8,10 @@
 @media(max-width:600px){.page{padding:20px 12px}.card{padding:22px 18px}.card h1{font-size:25px}.status dl{grid-template-columns:1fr;gap:5px}.status dd{margin-bottom:10px}.actions{align-items:flex-start;flex-direction:column}.card footer{flex-direction:column}}
 
 .catalogLink{margin-top:26px;padding-top:24px;border-top:1px solid var(--border,#dce4ee)}.catalogLink a{display:inline-flex;margin-top:8px}
+
+@media screen {
+  :global([data-theme="dark"]) .card :is(.eyebrow, a:not(:global(.btn))) { color: var(--sd-blue); }
+  :global([data-theme="dark"]) .card .success { color: var(--sd-green); }
+  :global([data-theme="dark"]) .card .error { color: var(--danger); }
+  :global([data-theme="dark"]) .card .confirmation { border-color: var(--danger); }
+}

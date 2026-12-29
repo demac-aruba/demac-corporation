@@ -1,3 +1,4 @@
+const answerDecision = require('./erp-decision.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -154,12 +155,13 @@ async function main() {
       await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await page.waitForTimeout(1000);
       phase = 'collection kill switch';
-      page.on('dialog', (dialog) => dialog.accept());
       await page.getByRole('button', { name: 'Pause collection', exact: true }).click();
+      await answerDecision(page, 'accept');
       await page.waitForTimeout(1000);
       assert.ok(controls > 0);
       assert.match(await page.getByTestId('health-status').textContent(), /paused/i);
       await page.getByRole('button', { name: 'Resume collection', exact: true }).click();
+      await answerDecision(page, 'accept');
       await page.waitForTimeout(1000);
       assert.equal(errors.length, 0, JSON.stringify(errors));
       console.log(`${name}: browser -> authenticated handler -> Firestore -> dashboard, six tabs, mobile cold navigation, outage/session safety and shutoff passed.`);

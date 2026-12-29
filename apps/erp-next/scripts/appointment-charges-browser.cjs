@@ -1,6 +1,7 @@
 'use strict';
 // Real charge components, client transport and Office Booking facade over loopback.
 // Authentication and database are synthetic. Every external request is blocked.
+const answerDecision = require('./erp-decision.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -99,8 +100,8 @@ assert.equal(await page.getByLabel('Concepto 2',{exact:true}).textContent(),'18K
 
 await page.getByLabel('Monto recibido (Afl.)',{exact:true}).fill('20');
 await page.getByText('Ver detalle del pago',{exact:true}).last().click();
-page.once('dialog',dialog=>dialog.accept('Synthetic correction'));
 await page.getByRole('button',{name:'Anular registro',exact:true}).last().click();
+await answerDecision(page, 'accept', 'Synthetic correction');
 await page.getByText('Anulado · Synthetic correction',{exact:true}).waitFor();
 assert.equal(await page.getByLabel('Monto recibido (Afl.)',{exact:true}).inputValue(),'20');
 await page.getByRole('button',{name:'Registrar pago',exact:true}).click();

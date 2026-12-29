@@ -51,4 +51,11 @@
   :global([data-erp-ui="catalog"]) .drawerHeader { background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface)); }
   :global([data-erp-ui="catalog"]) .formSection > header strong { color: var(--sd-blue); }
   :global([data-erp-ui="catalog"]) :is(.ruleGrid div, .drawerFooter, .policyPreview) { background: var(--sd-field); }
+  :global([data-erp-ui="catalog"]) :is(.field, .input, .select, .textarea) { min-width: 0; }
+  :global([data-erp-ui="catalog"]) :is(.field > span, .filter, .checkbox, .formSection > header strong) {
+    font-size: .75rem;
+  }
+  :global([data-erp-ui="catalog"]) :is(.input, .select, .textarea, .button) { font-size: .8125rem; }
+  :global([data-erp-ui="catalog"]) :is(.field small, .drawerHeader p, .formSection > header span,
+    .ruleGrid span, .policyAmounts dt, .rowMeta) { font-size: .6875rem; }
 }

@@ -1,4 +1,5 @@
 'use client';
+import { useErpDecision } from '../use-erp-decision';
 import { DocumentRequirementsEditor } from './document-requirements';
 import { categoryLabel } from '../../../../functions/careers/document-contract.js';
 import { CandidateMail, CandidateMailSamples } from './candidate-mail';
@@ -19,6 +20,7 @@ function Back({ onClick }: { onClick: () => void }) { return <button type="butto
 const err = (e: unknown) => e instanceof Error ? e.message : 'This action could not be completed.';
 const stamp = (value: string) => new Date(value).toLocaleString('en-GB', { timeZone: 'America/Aruba', dateStyle: 'medium', timeStyle: 'short' });
 function Workspace() {
+  const ask = useErpDecision();
   const { principal } = useAuth();
   const router = useRouter(), params = useSearchParams();
   const rawTab = params.get('tab'), tab = rawTab === 'applicants' || rawTab === 'settings' ? rawTab : 'vacancies', edit = params.get('edit'), candidate = params.get('candidate');
@@ -39,8 +41,8 @@ function Workspace() {
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
   const mutation = useRef<{ body: string; id: string } | null>(null);
-  const to = (next: string, values: Record<string, string> = {}, committed = false) => {
-    if (!committed && dirty && !window.confirm('Leave this editor and discard unsaved changes? Cancel to save a draft first.')) return;
+  const to = async (next: string, values: Record<string, string> = {}, committed = false) => {
+    if (!committed && dirty && !await ask('Leave this editor and discard unsaved changes? Cancel to save a draft first.')) return;
     router.push(`/recruitment/?${new URLSearchParams({ tab: next, ...values })}`);
   };
   function requestId(payload: unknown) { const body = JSON.stringify(payload); if (mutation.current?.body !== body) mutation.current = { body, id: newRequestId() }; return mutation.current.id; }
@@ -99,7 +101,7 @@ function Workspace() {
   return <section className={s.root} aria-label="Recruitment administration">
     <header className={s.head}><div><div className={s.muted}>MANAGEMENT / PEOPLE</div><h1>Recruitment</h1><p>Manage opportunities, application forms and candidates.</p></div>{tab === 'vacancies' && !edit && <button className={s.primary} onClick={() => to('vacancies', { edit: 'new' })}>＋ New vacancy</button>}</header>
     <nav className={s.tabs} aria-label="Recruitment navigation">{[['vacancies', 'Vacancies'], ['applicants', 'Applicants'], ['settings', 'Settings']].map(([value, label]) => <button key={value} aria-pressed={tab === value} onClick={() => { setFilter(''); setSearch(''); to(value); }}>{label}</button>)}</nav>
-    {error && <div className={s.error} role="alert">{error}<div className={s.actions}><button onClick={() => { if (!dirty || window.confirm('Reload and discard unsaved changes? Cancel to keep editing.')) void load(); }}>Reload</button></div></div>}
+    {error && <div className={s.error} role="alert">{error}<div className={s.actions}><button onClick={async () => { if (!dirty || await ask('Reload and discard unsaved changes? Cancel to keep editing.')) void load(); }}>Reload</button></div></div>}
     {notice && <div className={s.notice} role="status">{notice}</div>}
     {loading && <p role="status" className={s.muted}>Loading from DEMAC…</p>}
     {((tab === 'vacancies' && !edit) || (tab === 'applicants' && !candidate)) && <>

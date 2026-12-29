@@ -86,3 +86,28 @@
   [data-workspace-style] .commercial-live-note strong { font-size: .68rem; padding: .18rem .4rem; }
   .erp-frame .global-search input { width: 0; }
 }
+
+@media screen {
+  .erp-frame .global-search { position: relative; }
+  .erp-frame .global-search small { display: none; }
+  .erp-frame .global-search input { text-overflow: ellipsis; }
+  .erp-frame .command-input-row > span { display: flex; align-items: center; }
+  .erp-frame .command-glyph { background: var(--brand-soft); color: var(--brand); }
+  .erp-frame .command-result strong, .erp-frame .session-popover header strong,
+  .erp-frame .notification-popover header strong { font-size: .84rem; }
+  .erp-frame :is(.command-section-label, .command-input-row kbd, .command-result small, .command-result em,
+    .command-empty span, .command-footer, .session-popover span, .session-popover strong,
+    .notification-popover header span, .notification-row small, .notification-footer) { font-size: .7rem; }
+  .erp-frame :is(.notification-row strong, .command-empty strong, .session-popover > button) { font-size: .76rem; }
+  .erp-frame :is(.command-footer, .notification-popover header) { flex-wrap: wrap; }
+  .erp-frame :is(.session-popover, .notification-popover) { max-height: calc(100dvh - 80px); overflow-y: auto; }
+  .erp-frame .session-popover { overflow-wrap: anywhere; }
+  .erp-frame .icon-action b { color: white; background: #bd2947; }
+}
+@media screen and (max-width: 920px) {
+  .erp-frame .global-search input::placeholder { color: transparent; }
+  .erp-frame .global-search input:placeholder-shown + small {
+    position: absolute; inset-inline-start: 40px; display: block; font-size: .8rem;
+    color: var(--muted); pointer-events: none; white-space: nowrap;
+  }
+}

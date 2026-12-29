@@ -1,0 +1,38 @@
+dialog.erp-decision {
+  color: var(--text, #102440);
+  background: var(--surface, #fff);
+  font: 400 1rem/1.5 'Inter Variable', system-ui, sans-serif;
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border, #d8e4ef);
+  border-radius: 17px;
+  box-shadow: 0 18px 60px #0719373b;
+}
+.erp-decision::backdrop { background: #04142b88; }
+.erp-decision h2 {
+  margin: 0;
+  background: linear-gradient(110deg, #132e52, #1b416a);
+  color: white;
+  padding: 1rem 1.25rem;
+  font-size: 1.05rem;
+  letter-spacing: -.02em;
+}
+.erp-decision p { margin: 1.25rem; font-size: .92rem; white-space: pre-line; overflow-wrap: anywhere; }
+.erp-decision form { padding: 0 1.25rem 1.25rem; }
+.erp-decision input, .erp-decision button {
+  font: inherit;
+  background: var(--surface, white);
+  color: inherit;
+  border: 1px solid var(--border-strong, #b4c6d8);
+  min-height: 42px;
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.erp-decision input { width: 100%; margin-bottom: 1.25rem; }
+.erp-decision form div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .65rem; }
+.erp-decision button { min-width: 5rem; cursor: pointer; font-size: .875rem; font-weight: 650; }
+.erp-decision button[type=submit] { background: linear-gradient(115deg,#008574,#006858); color: white; border-color: transparent; }
+.erp-decision :is(input, button):focus-visible { outline: 2px solid var(--brand, #105fd9); outline-offset: 2px; }

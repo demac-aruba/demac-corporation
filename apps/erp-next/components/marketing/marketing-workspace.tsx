@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Images, Megaphone, Palette, BadgeCheck, type LucideIcon } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
 import {
   createMarketingSessionWithFiles,
@@ -27,12 +28,12 @@ type MarketingData = {
   brandIsLive: boolean;
 };
 
-const tabs: { key: Tab; label: string; short: string }[] = [
-  { key: 'agent', label: 'Marketing Agent', short: 'AI' },
-  { key: 'media', label: 'Media Library', short: 'ML' },
-  { key: 'campaigns', label: 'Campaigns', short: 'CP' },
-  { key: 'brand', label: 'Brand Center', short: 'BC' },
-  { key: 'approved', label: 'Approved Creatives', short: 'AC' },
+const tabs: { key: Tab; label: string; icon: LucideIcon }[] = [
+  { key: 'agent', label: 'Marketing Agent', icon: Bot },
+  { key: 'media', label: 'Media Library', icon: Images },
+  { key: 'campaigns', label: 'Campaigns', icon: Megaphone },
+  { key: 'brand', label: 'Brand Center', icon: Palette },
+  { key: 'approved', label: 'Approved Creatives', icon: BadgeCheck },
 ];
 
 const campaignLabels: Record<MarketingCampaignType, string> = {
@@ -127,7 +128,7 @@ export function MarketingWorkspace() {
       </section>
 
       <nav className={styles.tabs} aria-label="Marketing workspace sections">
-        {tabs.map((tab) => <button type="button" key={tab.key} onClick={() => setActiveTab(tab.key)} className={activeTab === tab.key ? styles.tabActive : ''}><b>{tab.short}</b><span>{tab.label}</span></button>)}
+        {tabs.map((tab) => <button type="button" key={tab.key} onClick={() => setActiveTab(tab.key)} className={activeTab === tab.key ? styles.tabActive : ''}><b aria-hidden="true"><tab.icon size={17} /></b><span>{tab.label}</span></button>)}
       </nav>
 
       {error ? <div className={styles.error}>{error}<button type="button" onClick={() => setError(null)}>×</button></div> : null}

@@ -28,3 +28,79 @@
     color: var(--sd-ink);
   }
 }
+
+/* The standalone WhatsApp layout supplies its own light palette and important
+   surface rules. Keep the same layout and inherit the ERP's active dark colors. */
+@media screen {
+  :global([data-theme="dark"] [data-erp-ui="communication-center"]) .page {
+    --cc-surface: var(--sd-surface);
+    --cc-surface-soft: var(--sd-field);
+    --cc-border: var(--sd-line);
+    --cc-text: var(--sd-ink);
+    --cc-muted: var(--sd-dim);
+    --cc-green-deep: var(--sd-green);
+    --cc-green-soft: var(--sd-green-soft);
+    --cc-chat: var(--bg);
+    --cc-shadow-soft: var(--sd-shadow);
+  }
+  :global([data-theme="dark"]) .page :is(.inboxPanel, .contextPanel, .chat,
+    .chatIdentity, .chatHeaderActions, .inboxTools, .conversationList, .customerCard,
+    .conversationRow, .composer, .composerMode, .composerHint, .takeover, .detailsButton) {
+    background: var(--sd-surface) !important;
+  }
+  :global([data-theme="dark"]) .page :is(article[data-tone], .chatHeader, .inboxHeader, .contextHeader) {
+    background: linear-gradient(120deg, var(--sd-blue-soft), var(--sd-surface)) !important;
+  }
+  :global([data-theme="dark"]) .page :is(.avatar, .chatAvatar, .largeAvatar) {
+    background: var(--sd-blue-soft) !important;
+    color: var(--sd-blue) !important;
+  }
+  :global([data-theme="dark"]) .page :is(.inboxSearch, .queueSelect, .conversationRow:hover,
+    .composerBox, .context nav, .context section button:has(> small), .rowMeta em:not([data-state])) {
+    background: var(--sd-field) !important;
+    color: var(--sd-ink) !important;
+  }
+  :global([data-theme="dark"]) .page :is(.composerBox:not(:focus-within), .contextPanel section, .conversationRow) {
+    border-bottom-color: var(--sd-line) !important;
+  }
+  :global([data-theme="dark"]) .page :is(.inboxSearch, .composerBox):focus-within {
+    border-color: var(--sd-green) !important;
+  }
+  :global([data-theme="dark"]) .page :is(.chatIdentity p, .rowTop time, .rowPreview,
+    .context section > span, .contextPanel dt, .customerCard p, .ownerLabel, .emptyLarge,
+    .composerMode button, .composerHint, .context nav button, .context section button small) {
+    color: var(--sd-dim) !important;
+  }
+  :global([data-theme="dark"]) .page .contextPanel dd { color: var(--sd-ink) !important; }
+  :global([data-theme="dark"]) .page :is(.composerMode button.active, .context nav button:hover,
+    .context nav button.contextTabActive, .resolveButton, .contextChannel, .conversationRow.selectedRow) {
+    background: var(--sd-green-soft) !important;
+    color: var(--sd-green) !important;
+    border-color: var(--sd-green) !important;
+  }
+  :global([data-theme="dark"]) .page .chat > .messages {
+    background-color: var(--bg) !important;
+    background-image: radial-gradient(circle, #b2c6df20 1px, transparent 1.2px) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message {
+    background: var(--sd-field) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message:is(.operator, .ai) {
+    background: var(--sd-green-soft) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message:is(.internal_note, .system) {
+    background: var(--sd-amber-soft) !important;
+    border-color: var(--sd-amber) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message :is(p, figcaption, [data-document]) {
+    color: var(--sd-ink) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message :is(.messageAuthor, .messageFooter,
+    [data-document] small, [data-media-pending] small, [data-reaction] span) {
+    color: var(--sd-dim) !important;
+  }
+  :global([data-theme="dark"]) .page .messages article.message :is([data-document], [data-media-pending]) {
+    background: var(--sd-surface);
+  }
+  :global([data-theme="dark"]) .page .message .messageFooter span { color: var(--sd-blue) !important; }
+}

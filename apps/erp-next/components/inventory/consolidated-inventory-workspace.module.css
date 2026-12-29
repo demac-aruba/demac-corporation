@@ -237,4 +237,10 @@
   :global([data-erp-ui="inventory"]) .mobilePageHeader > button { background: var(--sd-confirm); color: white; }
   :global([data-erp-ui="inventory"]) :is(.alertChip, .attention, .pending, .warnValue) { color: var(--sd-amber); }
   :global([data-erp-ui="inventory"]) :is(.modalBackdrop, .toolDrawerBackdrop) { background: var(--sd-scrim); }
+  :global([data-erp-ui="inventory"]) :is(.tableWrap th, .tableWrap td small, .modal > header span,
+    .snapshotHead, .snapshotRow, .snapshotRow strong) { font-size: .6875rem; }
+  :global([data-erp-ui="inventory"]) :is(.tableWrap td, .form label, .modal footer button,
+    .form button, .actionMenu > summary) { font-size: .75rem; }
+  :global([data-erp-ui="inventory"]) .form :is(input, select, textarea) { font-size: .8125rem; }
+  :global([data-erp-ui="inventory"]) .modal footer { flex-wrap: wrap; }
 }

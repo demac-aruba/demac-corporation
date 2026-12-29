@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../../../../../components/use-erp-decision';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getPerformanceDashboard, setPerformanceCollection, type PerformanceDashboard, type PerformanceDashboardMetric } from '@/lib/performance-telemetry';
 import { alertsFor, displayHealth, latencyLabel, metric } from '@/lib/performance-view-model';
@@ -34,6 +35,7 @@ function MetricTable({items}:{items:PerformanceDashboardMetric[]}) {
   return <div className={styles.statusTable}><table className={styles.nativeTable}><thead><tr><th>Module / workflow</th><th>p50 ≤</th><th>p95 ≤</th><th>p99 ≤</th><th>Samples</th><th>Failures</th></tr></thead><tbody>{items.map((item) => <tr key={`${item.module}-${item.name}-${item.release}`}><td><strong>{label(item.module)}</strong><br/>{label(item.name)}</td><td>{latencyLabel(item.p50)}</td><td>{latencyLabel(item.p95)}</td><td>{latencyLabel(item.p99)}{item.count < 100 ? ' *' : ''}</td><td>{item.count}{item.lowSample ? ' *' : ''}</td><td>{item.errors} / {item.count}</td></tr>)}</tbody></table>{!items.length ? <div className={styles.emptyState}>No measured workflows. Unknown is not the same as healthy.</div> : null}<p className={styles.note}>* Small sample. Percentiles are upper-bound estimates from fixed latency buckets. Never pooled across different workflows.</p></div>;
 }
 export default function PerformanceHealthCenterPage() {
+  const ask = useErpDecision();
   const [tab,setTab] = useState<Tab>('overview');
   const [range,setRange] = useState(60); const [release,setRelease] = useState('all');
   const [trend,setTrend] = useState('schedule_data_ready');
@@ -67,7 +69,7 @@ export default function PerformanceHealthCenterPage() {
   const onToggle = async () => {
     if (!data) return;
     const next = !data.policy.enabled;
-    if (!window.confirm(next ? 'Resume performance measurement only? No business records will be modified.' : 'Pause all performance collection? ERP appointments and authentication remain unchanged.')) return;
+    if (!await ask(next ? 'Resume performance measurement only? No business records will be modified.' : 'Pause all performance collection? ERP appointments and authentication remain unchanged.')) return;
     setControlBusy(true);
     try { await setPerformanceCollection(next,data.policy.version); await load(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'The collection setting could not be verified.'); }

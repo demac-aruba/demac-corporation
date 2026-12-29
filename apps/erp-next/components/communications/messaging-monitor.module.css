@@ -17,3 +17,57 @@
     box-shadow: var(--sd-shadow);
   }
 }
+
+@media screen {
+  :global([data-erp-ui]) .workspace :is(.subtitle, .tab, .metric-label, .metric small, .metric-icon,
+    .panel-sub, .incidence p, .incident-bottom, .health-row .label, .health-row .label svg, .flow-name,
+    .flow-table td, .table-note, .checktime strong, .checktime small, .footer, .footer .safe) {
+    color: var(--sd-dim);
+  }
+  :global([data-erp-ui]) .workspace :is(.tab.selected, .panel-head .link) {
+    color: var(--sd-blue);
+    border-color: currentColor;
+  }
+  :global([data-erp-ui]) .workspace :is(.incident-bottom strong, .time, .flow-table td strong, .number) {
+    color: var(--sd-ink);
+  }
+  :global([data-theme="dark"]) .workspace :is(.tabbar, .panel, .incidence, .health-row, .checktime,
+    .flow-table td, .table-note, .modal, .notice, .btn:not(.primary)) {
+    border-color: var(--sd-line);
+  }
+  :global([data-theme="dark"]) .workspace :is(.btn.quiet, .neutral) {
+    background: var(--sd-field);
+    color: var(--sd-ink);
+  }
+  :global([data-theme="dark"]) .workspace .btn.quiet:hover {
+    color: var(--sd-blue);
+    border-color: currentColor;
+  }
+  :global([data-theme="dark"]) .workspace :is(.red, .mini-count, .status-banner, .error) {
+    background: color-mix(in srgb, var(--danger) 12%, var(--sd-surface));
+    color: var(--danger);
+    border-color: currentColor;
+  }
+  :global([data-theme="dark"]) .workspace .metric-value.text { color: var(--danger); }
+  :global([data-theme="dark"]) .workspace .status-banner.unknown {
+    background: var(--sd-surface);
+    color: var(--sd-ink);
+    border-color: var(--sd-line);
+  }
+  :global([data-theme="dark"]) .workspace :is(.green, .status-banner.healthy, .health-foot) {
+    background: var(--sd-green-soft);
+    color: var(--sd-green);
+    border-color: currentColor;
+  }
+  :global([data-theme="dark"]) .workspace :is(.amber, .status-banner.warning) {
+    background: var(--sd-amber-soft);
+    color: var(--sd-amber);
+    border-color: currentColor;
+  }
+  :global([data-theme="dark"]) .workspace :is(.health-foot strong, .status-banner p) { color: inherit; }
+  :global([data-theme="dark"]) .workspace :is(.status-banner .alert-icon, .status-banner .btn) {
+    background: var(--sd-surface);
+    color: inherit;
+    border-color: currentColor;
+  }
+}

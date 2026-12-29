@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, CalendarDays, Check, CircleDashed, CornerDownRight, FileText, ReceiptText, Save, UserRound } from 'lucide-react';
 import { commercialRequest } from '@/lib/commercial-workspace';
@@ -69,6 +70,7 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
   type: DocumentType; initial: CommercialDocument | null; uid: string; authorized: boolean;
   canDiscount: boolean; appointmentId: string; locked: boolean; onSubmit: SubmitCommand; onCancel: () => void;
 }) {
+  const ask = useErpDecision(`${uid}:${initial?.id}:${authorized}`);
   const invoice = type === 'invoice';
   const label = documentLabel[type];
   const title = appointmentId ? 'Invoice Appointment' : initial ? 'Edit ' + initial.number : 'New ' + label;
@@ -149,9 +151,9 @@ export function DocumentEditor({ type, initial, uid, authorized, canDiscount, ap
     setSelector({ row, copy, family: row.guided && !row.guided.coating ? 'install' : 'sale' });
     requestAnimationFrame(() => quick.current?.scrollIntoView({ block: 'start' }));
   }
-  function removeRow(row: Row) {
+  async function removeRow(row: Row) {
     const group = row.guided?.group;
-    if (group && !window.confirm('Remove the equipment or installation and all of its linked items?')) return;
+    if (group && !await ask('Remove the equipment or installation and all of its linked items?')) return;
     const rest = rows.filter(r => group ? r.guided?.group !== group : r.key !== row.key);
     change({ rows: rest.length ? rest : [blankRow()] });
   }

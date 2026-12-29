@@ -1,4 +1,5 @@
 'use client';
+import { useErpDecision } from './use-erp-decision';
 import { useEffect, useRef, useState } from 'react';
 import { CATALOG, FIELDS, LIMITS, defaultsFor, previewMessage, validateFields, type CopyFields, type MessageTemplateApi, type MessageTemplateRecord, type MessageTemplateHistory, type MessageTemplateSave } from '../lib/message-templates';
 import styles from './message-templates-editor.module.css';
@@ -13,6 +14,7 @@ function FormattedText({ text }: { text: string }) {
 }
 
 export function MessageTemplatesEditor({ api, initialRecords }: { api: MessageTemplateApi; initialRecords?: MessageTemplateRecord[] }) {
+  const ask = useErpDecision();
   const [records, setRecords] = useState<Record<string, MessageTemplateRecord>>(() => Object.fromEntries((initialRecords || []).map(row => [keyOf(row.id, row.language), row])));
   const [drafts, setDrafts] = useState<Record<string, CopyFields>>({});
   const [selection, setSelection] = useState({ id: CATALOG[0].id, language: 'en' });
@@ -104,7 +106,7 @@ export function MessageTemplatesEditor({ api, initialRecords }: { api: MessageTe
     } finally { flight.current = false; if (mounted.current) setSaving(false); }
   }
   async function reload() {
-    if (pending || saving || recoveryBlocked || (dirtyCount && !window.confirm('Reload saved messages and discard your unsaved drafts?'))) return;
+    if (pending || saving || recoveryBlocked || (dirtyCount && !await ask('Reload saved messages and discard your unsaved drafts?'))) return;
     setLoading(true); setError(''); setNotice('');
     try { const rows = await api.list(); if (!mounted.current) return; setRecords(Object.fromEntries(rows.map(row => [keyOf(row.id, row.language), row]))); setDrafts({}); }
     catch (cause) { if (mounted.current) setError(readableError(cause)); }

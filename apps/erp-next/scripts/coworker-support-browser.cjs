@@ -1,6 +1,7 @@
 // Real React agenda, browser transport, Office facade and Firestore emulator.
 // Only authentication and transport host are synthetic. Never contacts production.
 const assert = require('node:assert/strict');
+const answerDecision = require('./erp-decision.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -72,7 +73,6 @@ async function runCase(browser, origin, label, viewport, historical = false, req
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));
-  page.on('dialog', dialog => dialog.accept());
   try {
     await page.goto(origin);
     if (!await page.locator('[data-schedule-day]').filter({ hasText: dateLabel }).count()) {
@@ -98,6 +98,7 @@ async function runCase(browser, origin, label, viewport, historical = false, req
       await page.getByRole('button', { name: 'Show Van 3', exact: true }).click();
       await firstSlot.getByRole('button', { name: 'BOOK', exact: true }).click();
     } else await firstSlot.getByRole('button', { name: 'Book VAN-3 at 8:30 AM', exact: true }).click({ position: { x: 10, y: 10 } });
+    if (historical) assert.match(await answerDecision(page, 'accept'), /Backdated appointment/);
     await page.getByRole('button', { name: /Send van support Use this open slot/ }).click();
     await support.waitFor();
     assert.equal(await page.getByRole('dialog').count(), 1);

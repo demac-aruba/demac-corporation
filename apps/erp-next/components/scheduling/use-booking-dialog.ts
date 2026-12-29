@@ -28,6 +28,7 @@ export function useBookingDialog(onClose: () => void, blocked: boolean, active =
       (dialog.querySelector<HTMLElement>('input:not(:disabled)') ?? dialog).focus();
     }, 0);
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('dialog.erp-decision[open]')) return;
       const dialog = dialogRef.current;
       if (!dialog) return;
       if (event.key === 'Escape') {

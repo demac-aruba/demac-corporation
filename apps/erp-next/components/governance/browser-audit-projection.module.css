@@ -4,3 +4,17 @@
   :global([data-erp-ui]) .audit :is(.tableWrap, .filters, .metrics article) { border-color: var(--sd-line); box-shadow: var(--sd-shadow); }
   :global([data-erp-ui]) .audit .head { background: var(--sd-navy); color: white; }
 }
+
+@media screen {
+  .audit > header { background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-surface)); }
+  .audit header h2 { font-size: 1.125rem; }
+  .audit > header button { flex: none; }
+  .metrics strong { font-size: 1rem; }
+  .audit header p, .audit > header button, .filters input, .filters select, .row strong,
+  .empty strong, .audit footer a { font-size: .8125rem; }
+  .audit header span, .metrics span, .audit footer span, .metrics small, .filters > b,
+  .row.head, .row small, .row > b, .audit footer strong { font-size: .6875rem; }
+  .filters label, .row, .row time, .row > span, .row p, .empty p { font-size: .75rem; }
+  .row > *, .filters label { min-width: 0; overflow-wrap: anywhere; }
+  .row.head > span { color: inherit; }
+}

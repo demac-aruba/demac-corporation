@@ -1,5 +1,6 @@
 // Real React Scheduling + booking transports + office facade + loopback Firestore.
 // Only authentication/session and transport host selection are synthetic.
+const answerDecision = require('./erp-decision.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -99,7 +100,6 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   let acceptDialog = true;
   const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await (acceptDialog ? dialog.accept() : dialog.dismiss()); });
   try {
     await page.clock.install({ time: clock() });
     await page.goto(origin);
@@ -108,11 +108,15 @@ async function main() {
     await open.waitFor();
     acceptDialog = false;
     await open.click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
+    assert.match(dialogs.at(-1), /Backdated appointment/);
     await page.getByRole('dialog').waitFor({ state: 'detached' });
     assert.equal((await db.collection('bookingOffers').get()).size, 0);
     assert.equal((await db.collection('appointments').get()).size, 1);
     acceptDialog = true;
     await open.click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
+    assert.match(dialogs.at(-1), /Backdated appointment/);
     const drawer = page.getByRole('dialog');
     await drawer.getByText('BACKDATED APPOINTMENT', { exact: true }).waitFor();
     await drawer.getByRole('button', { name: /^Project Find/ }).click();
@@ -174,6 +178,8 @@ async function main() {
     // Existing regular service backdating still works through the same drawer.
     const van3 = page.getByRole('region', { name: 'Van 3 schedule', exact: true });
     await van3.getByRole('button', { name: 'Book VAN-3 at 8:30 AM', exact: true }).click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
+    assert.match(dialogs.at(-1), /Backdated appointment/);
     await drawer.getByPlaceholder(/Name, company, phone/).fill('Cliente sintético');
     await drawer.getByRole('button').filter({ hasText: 'Cliente sintético' }).first().click();
     await drawer.getByRole('button', { name: /Standard Service/ }).first().click();
@@ -190,6 +196,8 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: 'Next van', exact: true }).click();
     await van2.getByRole('button', { name: 'BOOK', exact: true }).first().click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
+    assert.match(dialogs.at(-1), /Backdated appointment/);
     await drawer.getByRole('button', { name: /^Project Find/ }).click();
     await drawer.getByRole('button', { name: /PRJ-HIST-001 · Synthetic historical project/ }).click();
     await drawer.getByLabel('Planned Project slots *').fill('1');

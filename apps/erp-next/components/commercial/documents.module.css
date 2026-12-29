@@ -166,4 +166,17 @@
   :global([data-erp-ui="payments"]) .entry { background: var(--sd-field); border-radius: 12px; }
   :global([data-erp-ui="payments"]) .notice { background: var(--sd-blue-soft); }
   :global([data-erp-ui="payments"]) .link { color: var(--sd-green); }
+  :global([data-erp-ui="payments"]) :is(.head, .panelHead, .actions[role="search"]) :global(.btn) {
+    min-height: 40px;
+    padding: 7px 16px;
+    border-radius: 10px;
+    font-size: .875rem;
+    font-weight: 620;
+    letter-spacing: -.012em;
+  }
+  :global([data-erp-ui="payments"]) .actions[role="search"] button {
+    color: var(--sd-green);
+    background: var(--sd-green-soft);
+    border-color: color-mix(in srgb, var(--sd-green) 46%, var(--sd-green-soft));
+  }
 }

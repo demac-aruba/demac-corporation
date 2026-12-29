@@ -1,5 +1,6 @@
 // Real booking, property, contact, reference and support components with synthetic
 // authority adapters. Tests presentation/state/command parity, not production APIs.
+const answerDecision = require('./erp-decision.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -535,7 +536,12 @@ async function main(){
    assert.equal(await panel.getAttribute('data-tone'),'warning','Text must preserve the overtime decision');
    await page.clock.fastForward(1500);
    assert.deepEqual(await counts(),before,'Typing must not request another offer or overtime preview');
-   await panel.getByRole('button',{name:'Continuar sin apoyo · posible overtime',exact:true}).click();await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
+   await panel.getByRole('button',{name:'Continuar sin apoyo · posible overtime',exact:true}).click();
+   await answerDecision(page,'escape');
+   assert.equal(await page.evaluate(()=>window.__specialWrites.length),0);
+   await panel.getByRole('button',{name:'Continuar sin apoyo · posible overtime',exact:true}).click();
+   await answerDecision(page,'accept');
+   await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const writes=await page.evaluate(()=>window.__specialWrites);assert.equal(writes.length,1);assert.equal(writes[0].kind,'capacity');assert.deepEqual(writes[0].input.overtimeConsent,{accepted:true,confirmationToken:'SYNTHETIC-CONSENT'});assert.equal(await page.evaluate(()=>window.__commits.length+window.__holds.length+window.__supportWrites.length),0);
    assert.equal(writes[0].input.customerFacingDescription,'Updated synthetic service');
    assert.equal(writes[0].input.technicianInstructions,'Updated synthetic overtime instructions');
@@ -545,11 +551,17 @@ async function main(){
    await page.getByLabel('Search customer').fill('Synthetic');await page.getByRole('button',{name:/Synthetic customer.*SELECT/i}).click();await page.getByRole('button',{name:/^Standard service/}).click();
    assert.equal(await page.getByRole('button',{name:'Temporary hold',exact:true}).count(),0);const panel=page.locator('[data-booking-capacity]');assert.equal(await panel.getAttribute('data-tone'),'pending','Special mode waits for authoritative commit validation');await panel.locator(':scope > summary').click();
    assert.match(await panel.innerText(),mode==='rest_day_overtime'?/Overtime durante descanso semanal/:/After-hours operational validation/);
-   await page.getByRole('button',{name:mode==='rest_day_overtime'?'Review and confirm overtime':'Create for Test Van',exact:true}).click();await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
+   await page.getByRole('button',{name:mode==='rest_day_overtime'?'Review and confirm overtime':'Create for Test Van',exact:true}).click();
+   if(mode==='rest_day_overtime')await answerDecision(page,'accept');
+   await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const writes=await page.evaluate(()=>window.__specialWrites);assert.equal(writes.length,1);assert.equal(writes[0].kind,mode==='rest_day_overtime'?'rest':'after-hours');assert.equal(await page.evaluate(()=>window.__commits.length+window.__holds.length+window.__supportWrites.length),0);
   },{__mode:mode});
   await run('historical-support-roundtrip',{width:1366,height:768},async page=>{
-   await ready(page);await supportDraft(page);const acknowledgement=page.getByLabel('I confirm this Van actually provided support on the selected date and time.');await acknowledgement.check();await source(page,'Regular Booking');await source(page,'Send van support');assert.equal(await acknowledgement.isChecked(),true);
+   await ready(page);
+   assert.match(await answerDecision(page,'accept'), /Backdated appointment/);
+   await supportDraft(page);const acknowledgement=page.getByLabel('I confirm this Van actually provided support on the selected date and time.');await acknowledgement.check();await source(page,'Regular Booking');
+   assert.equal(await page.getByRole('alertdialog').count(),0,'Do not repeat an acknowledged historical warning');
+   await source(page,'Send van support');assert.equal(await acknowledgement.isChecked(),true);
    await page.getByRole('button',{name:'Save historical support',exact:true}).click();await page.getByRole('heading',{name:'Synthetic booking result'}).waitFor();
    const writes=await page.evaluate(()=>window.__supportWrites);assert.equal(writes.length,1);assert.equal(writes[0].bookingMode,'backdated');assert.equal(writes[0].backdatingAcknowledged,true);assert.equal(writes[0].requestedSlots,3);
   },{__backdate:true});

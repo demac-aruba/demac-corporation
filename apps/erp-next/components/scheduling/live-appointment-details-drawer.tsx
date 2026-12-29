@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { CustomerAlertManager } from '../crm/customer-alert-manager';
 
 import { SavedVisitReferences } from './booking-visit-references';
@@ -122,12 +123,13 @@ function Field({ label, value, wide = false }: { label: string; value: React.Rea
 }
 
 export function LiveAppointmentDetailsDrawer({ appointment, project, canManage, currentUserId, onClose, onChanged }: Props) {
+  const ask = useErpDecision(`${currentUserId}:${appointment.id}`);
   const [mode, setMode] = useState<Mode>('details');
   const [tab, setTab] = useState<'details' | 'charges' | 'history'>('details');
   const [chargeBusy, setChargeBusy] = useState(false);
   const [chargeDraft, setChargeDraft] = useState({ dirty: false, recoverable: false });
-  const close = () => {
-    if (chargeDraft.dirty && !chargeDraft.recoverable && !window.confirm('Hay cambios sin guardar que no se podrán recuperar. ¿Cerrar de todos modos?')) return;
+  const close = async () => {
+    if (chargeDraft.dirty && !chargeDraft.recoverable && !await ask('Hay cambios sin guardar que no se podrán recuperar. ¿Cerrar de todos modos?')) return;
     onClose();
   };
   const [referenceBusy, setReferenceBusy] = useState(false);

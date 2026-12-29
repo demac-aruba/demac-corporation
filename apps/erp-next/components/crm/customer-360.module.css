@@ -245,4 +245,11 @@
     .infoRows strong, .assetRows strong, .activityRow strong, .jobRow strong) {
     font-size: 11px;
   }
+  :global([data-erp-ui]) :is(.cardHead, .intelligenceCard, .errorState, .centerState) button {
+    font-size: .75rem;
+    font-weight: 700;
+    min-height: 28px;
+  }
+  :global([data-erp-ui]) .cardHead > div { min-width: 0; overflow-wrap: anywhere; }
+  :global([data-erp-ui]) .cardHead button { max-width: 48%; flex-shrink: 0; }
 }

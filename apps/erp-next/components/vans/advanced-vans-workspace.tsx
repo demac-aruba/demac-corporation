@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { arubaDateKey } from '@/lib/aruba-date';
@@ -114,6 +115,7 @@ export function AdvancedVansWorkspace() {
   const [state, setState] = useState<CanonicalOperationsState | null>(null);
   const [groups, setGroups] = useState<VanScheduleGroupSetting[]>([]);
   const [selectedVanId, setSelectedVanId] = useState('');
+  const ask = useErpDecision(`${principal.userId}:${canManage}:${selectedVanId}`);
   const [draft, setDraft] = useState<CanonicalVan | null>(null);
   const [tab, setTab] = useState<VanTab>('crew');
   const [halfDayDraft, setHalfDayDraft] = useState<CanonicalVanHalfDaySchedule | null>(null);
@@ -316,7 +318,7 @@ export function AdvancedVansWorkspace() {
   }
 
   async function removeOverride(id: string) {
-    if (!canManage || !window.confirm('Remove this date-specific crew override? The regular Van crew will be used again for that date.')) return;
+    if (!canManage || !await ask('Remove this date-specific crew override? The regular Van crew will be used again for that date.')) return;
     setBusy(true); setError(''); setMessage('');
     try {
       await deleteCanonicalDailyVanAssignment(id);

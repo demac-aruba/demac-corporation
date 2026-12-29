@@ -2,6 +2,7 @@
 // End-to-end tests use local demo emulators; no production records or messages.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),crypto=require('node:crypto');
 const {chromium,webkit}=require('playwright');
+const answerDecision=require('../../apps/erp-next/scripts/erp-decision.cjs');
 const flow=require('../../apps/erp-next/scripts/careers-question-driver.cjs');
 const project='demo-demac-careers';
 for(const key of ['FIRESTORE_EMULATOR_HOST','FIREBASE_STORAGE_EMULATOR_HOST','FIREBASE_AUTH_EMULATOR_HOST'])if(!/^127\.0\.0\.1:\d+$/.test(process.env[key]||''))throw Error('Local demo emulators required.');
@@ -62,8 +63,7 @@ async function context(browser,admin,viewport){
   for(const [name,type]of [['chromium',chromium],['webkit',webkit]]){
     const browser=await type.launch({headless:true}),admin=await context(browser,true,{width:1440,height:1000}),candidate=await context(browser,false,{width:390,height:844});
     const office=await admin.newPage(),person=await candidate.newPage(),errors=[];
-    let dismissDialog=false;
-    for(const page of [office,person]){page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>dismissDialog?d.dismiss():d.accept());}
+    for(const page of [office,person]){page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());}
     async function shot(page,label){
       await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
       const notice=page.locator('[data-candidate-email-notice]');
@@ -148,9 +148,10 @@ async function context(browser,admin,viewport){
       await office.getByLabel('Publication status',{exact:true}).selectOption('Open');
       assert(!(await reviewed.isChecked()),'English editing invalidates the previous Spanish review');
       assert(await office.getByRole('button',{name:'Save & open vacancy',exact:true}).isDisabled(),'stale review is explained before publication');
-      dismissDialog=true;const editUrl=office.url();
+      const editUrl=office.url();
       await office.getByRole('button',{name:'Open Careers Settings',exact:true}).click();
-      dismissDialog=false;assert.equal(office.url(),editUrl,'cancelling the warning preserves the editor');
+      assert.match(await answerDecision(office,'cancel'),/Leave this editor and discard unsaved changes/);
+      assert.equal(office.url(),editUrl,'cancelling the warning preserves the editor');
       assert.equal(await office.getByLabel('Título del puesto · Español',{exact:true}).inputValue(),spanishTitle);
       await reviewed.check();await shot(office,'01b-spanish-reviewed');
       await office.setViewportSize({width:390,height:844});await shot(office,'01c-spanish-mobile');await office.setViewportSize({width:1440,height:1000});
@@ -161,7 +162,8 @@ async function context(browser,admin,viewport){
       await office.getByRole('button',{name:'Save & open vacancy',exact:true}).click();
       await office.getByRole('alert').filter({hasText:'Complete Careers setup'}).waitFor();
       assert.equal(await office.getByLabel('Título del puesto · Español',{exact:true}).inputValue(),spanishTitle);
-      dismissDialog=true;await office.getByRole('button',{name:'Reload',exact:true}).click();dismissDialog=false;
+      await office.getByRole('button',{name:'Reload',exact:true}).click();
+      assert.match(await answerDecision(office,'cancel'),/Reload and discard unsaved changes/);
       assert.equal(await office.getByLabel('Título del puesto · Español',{exact:true}).inputValue(),spanishTitle,'cancelled Reload retains every edited field');
       await saveFromEditor('Save draft','Draft',title,spanishTitle,2);
       cfg=(await service.getSettings('qa-admin')).settings;

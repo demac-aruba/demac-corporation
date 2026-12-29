@@ -1,5 +1,6 @@
 // Real React Scheduling + booking transports + office facade + loopback Firestore.
 // Only authentication/session and transport host selection are synthetic.
+const answerDecision = require('./erp-decision.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -89,7 +90,6 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   let acceptDialog = true;
   const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await (acceptDialog ? dialog.accept() : dialog.dismiss()); });
   try {
     await page.goto(origin);
     await page.locator('[data-schedule-day]').filter({ hasText: dateLabel }).click();
@@ -102,9 +102,11 @@ async function main() {
     // First warning cancelled: no drawer and no write.
     acceptDialog = false;
     await van2.getByRole('button', { name: 'BOOK OVERTIME', exact: true }).first().click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     assert.equal(await page.getByRole('dialog').count(), 0);
     acceptDialog = true;
     await van2.getByRole('button', { name: 'BOOK OVERTIME', exact: true }).first().click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await page.getByRole('heading', { name: 'New overtime appointment' }).waitFor();
     const drawer = page.getByRole('dialog');
     await drawer.getByPlaceholder(/Name, company, phone/).fill('Synthetic overtime');
@@ -114,6 +116,7 @@ async function main() {
     await drawer.getByRole('button', { name: 'Review and confirm overtime' }).waitFor();
     acceptDialog = false;
     await drawer.getByRole('button', { name: 'Review and confirm overtime' }).click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await page.waitForFunction(() => !document.querySelector('[role="dialog"] button')?.disabled);
     assert.equal(actions.filter(item => item.action === 'create_rest_day_overtime').length, 0);
     assert.equal((await db.collection('appointments').where('primaryVanId', '==', 'VAN-2').get()).size, 0);
@@ -122,6 +125,7 @@ async function main() {
     // A committed response is lost. Recovery must use the original id and consent.
     acceptDialog = true; loseCreateResponse = true;
     await drawer.getByRole('button', { name: 'Review and confirm overtime' }).click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).waitFor();
     await page.keyboard.press('Escape');
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).click();
@@ -173,7 +177,8 @@ async function main() {
     await drawer.getByRole('button', { name: '＋', exact: true }).click();
     await capacityConfirm.waitFor();
     acceptDialog = false;
-    await Promise.all([page.waitForEvent('dialog'), capacityConfirm.click()]);
+    await capacityConfirm.click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent === 'Confirmar con posible overtime' && !button.disabled));
     assert.equal(actions.filter(item => item.action === 'create_capacity_overtime').length, 0);
     assert.equal((await db.collection('appointments').where('primaryVanId', '==', 'VAN-4').get()).size, 0);
@@ -181,6 +186,7 @@ async function main() {
     await page.screenshot({ path: path.join(output, 'capacity-overtime-warning.png'), fullPage: true });
     acceptDialog = true; loseCreateResponse = true;
     await capacityConfirm.click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).waitFor();
     await page.keyboard.press('Escape');
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).click();
@@ -206,6 +212,7 @@ async function main() {
     await page.reload();
     await page.locator('[data-schedule-day]').filter({ hasText: dateLabel }).click();
     await van4.getByRole('button', { name: 'BOOK OVERTIME', exact: true }).first().click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await drawer.getByRole('button', { name: /^Project Find/ }).click();
     await drawer.getByPlaceholder('Project name, number, customer or location…').fill('PRJ-OT-001');
     await drawer.getByRole('button', { name: /PRJ-OT-001 · Synthetic overtime project/ }).click();
@@ -224,12 +231,14 @@ async function main() {
     await drawer.getByRole('button', { name: 'Review and confirm overtime', exact: true }).click();
     acceptDialog = false;
     await budget.getByRole('button', { name: 'Sí, estoy consciente; continuar', exact: true }).click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent === 'Review and confirm overtime' && !button.disabled));
     assert.equal((await db.doc('projectRecords/DEMO-PROJECT').get()).data().assignments.length, 0);
     // A lost create response recovers the exact original Project payload once.
     acceptDialog = true; loseCreateResponse = true;
     await drawer.getByRole('button', { name: 'Review and confirm overtime', exact: true }).click();
     await budget.getByRole('button', { name: 'Sí, estoy consciente; continuar', exact: true }).click();
+    dialogs.push(await answerDecision(page, acceptDialog ? 'accept' : 'cancel'));
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).waitFor();
     await drawer.getByRole('button', { name: 'Recuperar reserva original' }).click();
     await drawer.waitFor({ state: 'detached' });

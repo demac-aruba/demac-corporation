@@ -9,3 +9,11 @@
 :global(.communication-v4) article:has(.audioMedia)>div:first-child{display:none!important}
 :global(.communication-v4) article:has(.audioMedia)>div:last-child{margin-top:2px!important;padding-right:2px!important}
 @media(max-width:760px){.messageImage{max-width:min(290px,100%);max-height:390px}.audioMedia{width:min(252px,76vw)}.voicePlayButton{width:30px;height:30px}.voiceWaveform{gap:1px}:global(.communication-v4) article:has(.imageMedia){max-width:86%!important}:global(.communication-v4) article:has(.audioMedia){max-width:84%!important}}
+
+@media screen {
+  :global([data-theme="dark"]) .mediaTools .mediaButton:not(.recordingButton) {
+    background: var(--sd-field) !important;
+    color: var(--sd-dim) !important;
+    border-color: var(--sd-line) !important;
+  }
+}

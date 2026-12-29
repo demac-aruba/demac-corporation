@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useState } from 'react';
 import {
   createOfficeLifecycleRequestId,
@@ -159,6 +160,7 @@ function PurposeCard({
 }
 
 export function AppointmentCommunicationPanel({ appointmentId, compact = false, onBusyChange }: { appointmentId: string; compact?: boolean; onBusyChange?: (busy: boolean) => void }) {
+  const ask = useErpDecision(appointmentId);
   const [communication, setCommunication] = useState<OfficeAppointmentCommunication | null>(null);
   const [busyKey, setBusyKey] = useState('');
   const [error, setError] = useState('');
@@ -178,7 +180,7 @@ export function AppointmentCommunicationPanel({ appointmentId, compact = false, 
     const key = `${recipientId}:${purpose}:send`;
     if (busyKey) return;
     const title = purposeTitle(purpose).toLowerCase();
-    if (!window.confirm(`Send this appointment ${title} now through the DEMAC WhatsApp queue?`)) return;
+    if (!await ask(`Send this appointment ${title} now through the DEMAC WhatsApp queue?`)) return;
     setBusyKey(key);
     setError('');
     try {

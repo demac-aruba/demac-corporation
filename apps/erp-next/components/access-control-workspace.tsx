@@ -262,7 +262,7 @@ export function AccessControlWorkspace() {
       </section>
 
       {inviteOpen ? (
-        <div role="dialog" aria-modal="true" aria-label="Create ERP user" style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(0,0,0,.58)' }}>
+        <div className="ps-create-user" role="dialog" aria-modal="true" aria-label="Create ERP user" style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(0,0,0,.58)' }}>
           <div className="panel" style={{ width: 'min(680px, 100%)', maxHeight: '90vh', overflow: 'auto', padding: 20 }}>
             <header className="panel-head"><div><h2>Create ERP User</h2><span>This person will have no access until Firebase creates the account and DEMAC provisions the active user profile.</span></div></header>
             <div style={{ display: 'grid', gap: 14, marginTop: 16 }}>

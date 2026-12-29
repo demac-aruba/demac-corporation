@@ -1,4 +1,5 @@
 'use client';
+import { useErpDecision } from '../use-erp-decision';
 import { useId, useState } from 'react';
 import { TEXT_FIELDS, LIST_FIELDS, emptyTranslation, alignTranslation, nextEditorialVersion, translationIssues, type EditorialTranslation } from '../../../../functions/careers/editorial-contract';
 import s from './recruitment.module.css';
@@ -8,6 +9,7 @@ import type { Vacancy } from '../../lib/careers-preview';
 type Props<T extends Vacancy & { desired?: string[] }> = { vacancy: T; original?: T | null; onChange: (value: T) => void };
 /** Shared by authenticated Recruitment and its explicitly isolated review fixture. */
 export function EditorialPanel<T extends Vacancy & { desired?: string[] }>({ vacancy, original, onChange }: Props<T>) {
+  const ask = useErpDecision();
   const id = useId();
   const [language, setLanguage] = useState<'en' | 'es'>('en');
   const version = nextEditorialVersion(vacancy, original);
@@ -58,7 +60,7 @@ export function EditorialPanel<T extends Vacancy & { desired?: string[] }>({ vac
             </section>;
           })}
         </div>
-        <div className={s.actions}><button type="button" onClick={() => { if (window.confirm('Align Spanish with the current questions? Removed questions/options will be removed from this translation. Matching text is retained.')) onChange({ ...vacancy, translations: { es: alignTranslation(current, spanish) } }); }}>Align to current English questions</button></div>
+        <div className={s.actions}><button type="button" onClick={async () => { if (await ask('Align Spanish with the current questions? Removed questions/options will be removed from this translation. Matching text is retained.')) onChange({ ...vacancy, translations: { es: alignTranslation(current, spanish) } }); }}>Align to current English questions</button></div>
         <label className={s.check}><input type="checkbox" checked={!issues.length} disabled={!!readyIssues.length} onChange={event => onChange({ ...vacancy, translations: { es: { ...spanish, status: event.target.checked ? 'Approved' : 'Draft', sourceVersion: version } } })}/>I reviewed this Spanish translation against the current English version.</label>
         <p className={s.muted}>Review does not publish or open the vacancy. Saving a draft is always separate from publishing.</p>
       </>}
