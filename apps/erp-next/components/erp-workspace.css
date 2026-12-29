@@ -250,7 +250,7 @@
   }
 
   [data-erp-ui] :is(.rc-flow, .rc-op-meta, .rc-next-action, .rc-pipeline, .fa-flow, .fa-callout,
-      .mi-forecast-grid, .mi-ai-answer-head, .mi-evidence-card, .mi-authority-box, .mi-section-title,
+      .mi-forecast-grid, .mi-ai-answer-head, .mi-recommendation, .mi-evidence-card, .mi-authority-box, .mi-section-title,
       .mi-risk-section, .mi-context-stat, .mi-data-quality, .mi-preset-list, .mo-exception-list,
       .mo-report-meta, .sg-auto-meta, .sg-auto-flow, .sg-guardrail, .sg-change-banner, .sg-integration-head,
       .ps-capability-groups, .ps-guardrails) :is(strong, span, p, small, b, time, button) {
@@ -258,6 +258,9 @@
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
+  [data-erp-ui] .mo-report-card > div:nth-child(2) > span,
+  [data-erp-ui] .mi-ai-status small { font-size: .72rem; }
+  [data-erp-ui] .mi-ai-composer :is(input, button) { min-width: 0; font-size: .78rem; }
   [data-erp-ui] :is(.mo-report-card h2, .mi-evidence-card strong, .fa-callout strong,
       .ps-capability-panel .panel-head b, .sg-provider-mark, .mo-report-icon) { font-size: .8rem; }
   [data-erp-ui] :is(.mi-evidence-card time, .mi-alert-row time, .alert-card time, .mi-section-title span) {
