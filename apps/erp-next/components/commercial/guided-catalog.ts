@@ -10,7 +10,8 @@ type GuidedQuery = { kind: GuidedKind; btu?: number; location?: GuidedLocation; 
 // Search hints only. Keep the original article intact, including its ID, description,
 // price mode and booking code. Neither a display name nor a SKU supplies a tariff.
 function words(value?: string) {
-  return (typeof value === 'string' ? value : '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  // Pasted, styled text such as 𝗗𝗲𝗲𝗽 is searchable without rewriting the catalog.
+  return (typeof value === 'string' ? value : '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
@@ -29,8 +30,10 @@ function capacityHints(item: CatalogItem) {
 
 function fieldCapacities(fields: (string | undefined)[]) {
   return fields.flatMap(field => {
-    if (typeof field !== 'string' || !/\d/.test(field)) return [];
-    const text = field.toLowerCase().replace(/_/g, ' ')
+    if (typeof field !== 'string') return [];
+    const normalized = field.normalize('NFKC');
+    if (!/\d/.test(normalized)) return [];
+    const text = normalized.toLowerCase().replace(/_/g, ' ')
       .replace(/(\d)[., ](?=000(?:btus?)?\b)/g, '$1')
       .replace(/\b(\d{1,3})\s*k(?:\s*btus?)?\b/g, (_, size) => size + '000')
       .replace(/\b(\d{1,2}(?:[.,]\d+)?)[ -]*(?:tons?|toneladas?)\b/g, (_, tons) =>
@@ -53,9 +56,12 @@ export function nameShowsSize(name: string, btu: number) {
   return hint?.sizes.length === 1 && hint.sizes[0] === btu;
 }
 
+// DEMAC calls the first storey Ground Floor. A renamed item can still have
+// "first_floor" in its original booking code. Both refer to a single level.
+const groundFloor = /\b(ground(?: floor)?|planta baja|(first|1st|1) floor|(primer|1er|1) piso|piso 1)\b/;
+export const nameShowsGroundFloor = (name: string) => groundFloor.test(words(name));
 const locations: [GuidedLocation, RegExp][] = [
-  ['ground', /\b(ground(?: floor)?|planta baja)\b/],
-  ['first', /\b((first|1st|1) floor|(primer|1er|1) piso|piso 1)\b/],
+  ['ground', groundFloor],
   ['second', /\b((second|2nd|2) floor|(segundo|2do|2) piso|piso 2)\b/],
   ['third', /\b((third|3rd|3) floor|(tercer|3er|3) piso|piso 3)\b/],
   ['roof', /\b(roof ?top|roof|azotea)\b/],
@@ -185,7 +191,7 @@ function compatibleRule(item: Parameters<typeof requiresCompanyPrice>[0], { kind
 function matchesSize(item: CatalogItem, kind: GuidedKind, btu: number): Match {
   const hints = capacityHints(item);
   // A category can rule out a split size, but is never enough to confirm one.
-  const constraints = (kind === 'standard' || kind === 'deep') && /\d/.test(item.category)
+  const constraints = kind === 'standard' || kind === 'deep'
     ? hints.concat(fieldCapacities([item.category])) : hints;
   if (!constraints.every(({ sizes, range }) =>
     sizes.includes(btu) || (range && sizes[0] < btu && btu < sizes[1]))) return false;
@@ -201,6 +207,7 @@ function matchesSize(item: CatalogItem, kind: GuidedKind, btu: number): Match {
 // Incomplete labels may need manual review. Explicit conflicts disqualify an
 // item in both lists. Never use the absence of a floor as proof of Ground Floor.
 function findItems(catalog: CatalogItem[], query: GuidedQuery) {
+  if (query.location === 'first') query = { ...query, location: 'ground' };
   const { kind, btu, location } = query;
   const matches: CatalogItem[] = [], alternatives: CatalogItem[] = [];
   if (btu !== undefined && (!Number.isSafeInteger(btu) || btu <= 0)) return { matches, alternatives };

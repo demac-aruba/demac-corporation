@@ -14,7 +14,7 @@ const service = (id, name, extra) => ({ id, name, itemType: 'Servicio', active: 
 const product = (id, name, extra) => service(id, name, { itemType: 'Producto', ...extra });
 const ids = (items, kind, filters) => guidedMatches(items, { kind, ...filters }).map(item => item.id);
 
-test('five split capacities and five distinct locations retain the original records and prices', () => {
+test('five split capacities and four floors retain all records and prices including legacy first-floor IDs', () => {
   const floors = { first: 'First Floor', ground: 'Ground Floor', second: '2nd floor', third: 'Tercer piso', roof: 'Rooftop' };
   const sizes = [9, 12, 18, 24, 36];
   const catalog = Object.freeze(['standard', 'deep'].flatMap(kind => sizes.flatMap(size =>
@@ -26,8 +26,13 @@ test('five split capacities and five distinct locations retain the original reco
   for (const item of catalog) {
     const [kind, size, location] = item.id.split('-');
     const result = guidedMatches(catalog, { kind, btu: Number(size) * 1000, location });
-    assert.equal(result.length, 1);
-    assert.equal(result[0], item);
+    if (location === 'first' || location === 'ground') {
+      assert.deepEqual(result.map(i => i.id), [kind + '-' + size + '-first', kind + '-' + size + '-ground']);
+      assert.ok(result.includes(item));
+    } else {
+      assert.equal(result.length, 1);
+      assert.equal(result[0], item);
+    }
   }
 });
 
@@ -37,18 +42,34 @@ test('no substitution for missing or conflicting floors, capacities, types or bo
     service('one', name, { serviceDefinition: { bookingCode: '12k_standard_service_first_floor' } }),
     service('two', name + ' · First floor', { sku: '12KFSSF' }),
     service('unspecified', name, { description: 'First floor' }),
-    service('wrong', name + ' · Ground Floor'),
+    service('other', name + ' · Third Floor'),
     service('conflict', name + ' · First floor', { bookingCode: '18k_standard' }),
     service('conflict2', name + ' · First floor', { bookingCode: '12k_deep_cleaning' }),
-    service('both', name + ' · First Floor / Ground Floor'),
+    service('both', name + ' · First Floor / Second Floor'),
     service('inactive', name + ' · First floor', { active: false }),
     service('', name + ' · First floor'), product('part', name + ' · First floor'),
   ];
   assert.deepEqual(ids(items, 'standard', { btu: 12000, location: 'first' }), ['one', 'two']);
-  assert.deepEqual(ids(items, 'standard', { btu: 12000, location: 'ground' }), ['wrong']);
+  assert.deepEqual(ids(items, 'standard', { btu: 12000, location: 'ground' }), ['one', 'two']);
+  assert.deepEqual(ids(items, 'standard', { btu: 12000, location: 'third' }), ['other']);
   assert.deepEqual(ids(items, 'standard', { btu: 12000, location: 'second' }), []);
   assert.deepEqual(ids(items, 'standard', { btu: 0 }), []);
   assert.equal(itemCapacity(items[4]), undefined);
+});
+
+test('renamed items keep their original first-floor or ground-floor booking code without admitting other floors', () => {
+  for (const [kind, name] of [['standard', 'Split Standard Service'], ['deep', 'Split Deep Cleaning'], ['install', 'Standard Installation']]) {
+    for (const [floor, code] of [['Ground Floor', 'first_floor'], ['First Floor', 'ground_floor'], ['1st Floor', 'planta_baja']]) {
+      const item = service('old', '12K ' + name + ' - ' + floor, { serviceDefinition: { bookingCode: '12k_' + code } });
+      const conflict = { ...item, id: 'conflict', serviceDefinition: { bookingCode: '12k_second_floor' } };
+      for (const location of ['ground', 'first', 'second', 'third', 'roof']) {
+        const expected = ['first', 'ground'].includes(location) ? [item] : [];
+        assert.deepEqual(guidedOptions([item, conflict], { kind, btu: 12000, location }), {
+          matches: expected, options: expected,
+        });
+      }
+    }
+  }
 });
 
 test('differentiate explicit ranges, grouped sizes, company rules and ambiguous tier coverage', () => {
@@ -112,6 +133,41 @@ test('workshop treatment and add-ons exclude lookalikes and incompatible sizes',
 
 const alternatives = (items, kind, filters) => guidedAlternatives(items, { kind, ...filters }).map(item => item.id);
 
+test('formatted cleaning labels retain BTU and floor restrictions and cannot be sold as Standard', () => {
+  const deep = 'Air Conditioning Split Unit - 𝗣𝗿𝗲𝗺𝗶𝘂𝗺 𝗗𝗲𝗲𝗽 𝗖𝗹𝗲𝗮𝗻𝗶𝗻𝗴 𝗦𝗲𝗿𝘃𝗶𝗰𝗲𝘀.';
+  const shared = service('pair', '12K \\ 24K BTU ' + deep, { sku: '12-24kPDC' });
+  const roof = service('roof', '𝟯𝟲𝗞 BTU ' + deep + ' Rooftop');
+  const items = [shared, roof];
+  assert.deepEqual(alternatives(items, 'deep', { btu: 12000, location: 'ground' }), ['pair']);
+  assert.deepEqual(alternatives(items, 'deep', { btu: 18000, location: 'ground' }), []);
+  assert.deepEqual(ids(items, 'deep', { btu: 36000, location: 'roof' }), ['roof']);
+  assert.deepEqual(ids([{ ...roof, category: '𝟮𝟰𝗞' }], 'deep', { btu: 36000, location: 'roof' }), []);
+  assert.deepEqual(guidedOptions(items, { kind: 'deep', btu: 12000, location: 'roof' }).options, [shared]);
+  assert.deepEqual(guidedOptions(items, { kind: 'standard', btu: 12000, location: 'ground' }).options, []);
+});
+
+test('each of the 40 split variations resolves to its independent catalog record and current price', () => {
+  const levels = { ground: 'Ground Floor', second: 'Second Floor', third: 'Third Floor', roof: 'Rooftop' };
+  const rows = ['standard', 'deep'].flatMap(kind => [9, 12, 18, 24, 36].flatMap(size =>
+    Object.entries(levels).map(([location, floor]) => {
+      const label = kind === 'standard' ? 'Standard Service' : 'Premium Deep Cleaning Services';
+      const name = size + 'K BTU Split Unit ' + label + ' - ' + floor;
+      const code = (location === 'ground' && kind === 'standard' && size !== 9
+        ? name.replace('Ground Floor', 'First Floor') : name).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      const id = [kind, size, location].join('-');
+      return { query: { kind, btu: size * 1000, location },
+        item: service(id, name, { serviceDefinition: { bookingCode: code }, sku: size + 'K' +
+          (kind === 'standard' ? 'SSF' : 'PDC') + '-' + location, category: 'Service' }) };
+    })));
+  const catalog = rows.map(({ item }, i) => Object.freeze({ ...item, basePrice: 111 + i }));
+  assert.equal(catalog.length, 40);
+  rows.forEach(({ query }, i) => {
+    const found = guidedOptions(catalog, query);
+    assert.deepEqual(found, { matches: [catalog[i]], options: [catalog[i]] });
+    assert.equal(found.matches[0], catalog[i]);
+  });
+});
+
 test('split choices keep exact IDs first and short labels require operator confirmation for each floor', () => {
   const generic = service('generic', '12K Split Unit Service');
   const regular = service('regular', '12K BTU Split Units Regular Service - Ground Floor');
@@ -137,8 +193,8 @@ test('split choices keep exact IDs first and short labels require operator confi
 test('neither short labels nor company rules override conflicting floors, scope, job or capacity', () => {
   const name = '12K BTU Split Unit Service';
   const items = [
-    service('wrong-floor', name + ' - First Floor'),
-    service('floor-in-booking', name, { bookingCode: '12k_standard_service_first_floor' }),
+    service('wrong-floor', name + ' - Second Floor'),
+    service('floor-in-booking', name, { bookingCode: '12k_standard_service_third_floor' }),
     service('floor-in-category', name, { category: 'Deep Cleaning Second Floor' }),
     service('floor-in-sku', name, { sku: '12K-ROOFTOP' }),
     service('wrong-size', name, { sku: '18K' }),
@@ -161,7 +217,7 @@ test('neither short labels nor company rules override conflicting floors, scope,
 test('manual fallback can fill omitted details but never override an explicit location, type or capacity', () => {
   const items = [
     service('exact', 'Standard Installation 18K - Ground floor'),
-    service('first', 'Installation 18K - First floor'),
+    service('second', 'Installation 18K - Second floor'),
     service('extended', 'Extended installation 18K'),
     service('smaller', 'Installation 12K'),
     service('both', 'Extended / standard installation 18K'),
@@ -170,7 +226,7 @@ test('manual fallback can fill omitted details but never override an explicit lo
     service('method', 'Installation 18K - Ground floor'),
     service('generic', 'Installation', { itemType: undefined }),
     service('std', 'Standard Service 18K'),
-    service('stdother', 'Standard Service 18K - First floor'),
+    service('stdother', 'Standard Service 18K - Third floor'),
     service('deep', 'Deep Cleaning'),
     service('bad', 'Deep Cleaning 18K', { active: false }),
   ];
