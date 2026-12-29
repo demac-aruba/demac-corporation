@@ -14,3 +14,16 @@
   :global([data-erp-ui]) .pipelineHeader { background: linear-gradient(120deg,var(--sd-purple-soft),var(--sd-surface)); }
   :global([data-erp-ui]) .pipelineRowActive { background-color: var(--sd-blue-soft); }
 }
+
+@media screen {
+  :global([data-theme="dark"]) .pipelineStatus[data-tone="warning"],
+  :global([data-theme="dark"]) .assignmentHint[data-state="blocked"] {
+    background: var(--sd-amber-soft);
+    color: var(--sd-amber);
+  }
+  :global([data-theme="dark"]) .pipelineStatus[data-tone="info"] {
+    background: var(--sd-purple-soft);
+    color: var(--sd-purple);
+  }
+  :global([data-theme="dark"]) .drawerFooter .primary { background: var(--sd-confirm); }
+}

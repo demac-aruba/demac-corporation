@@ -28,3 +28,37 @@
   }
   :global([data-erp-ui]) .workspace .primary { background: var(--sd-confirm); color: white; }
 }
+
+@media screen {
+  :global([data-erp-ui]) .workspace :is(.catalogHead span, .exampleBadge) {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+  }
+  :global([data-erp-ui]) .workspace :is(.languageBar, .protected, .placeholders) {
+    background: var(--sd-field);
+    border-color: var(--sd-line);
+  }
+  :global([data-erp-ui]) .workspace :is(.eyebrow, .ownerBadge, .protected p, .protected > span,
+    .placeholders p, .textButton, .editorFooter p, .editorFooter > small, .info p, .history small, .empty) {
+    color: var(--sd-dim);
+  }
+  :global([data-erp-ui]) .workspace :is(.protected strong, .placeholders strong, .info strong) {
+    color: var(--sd-ink);
+  }
+  :global([data-theme="dark"]) .workspace :is(.savedBadge, .notice) {
+    background: var(--sd-green-soft);
+    color: var(--sd-green);
+  }
+  :global([data-theme="dark"]) .workspace .draftBadge {
+    background: var(--sd-amber-soft);
+    color: var(--sd-amber);
+  }
+  :global([data-theme="dark"]) .workspace .error {
+    background: color-mix(in srgb, var(--danger) 12%, var(--sd-surface));
+    color: var(--danger);
+  }
+  :global([data-theme="dark"]) .workspace .previewNotice {
+    background: var(--sd-blue-soft);
+    color: var(--sd-blue);
+  }
+}

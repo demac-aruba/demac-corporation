@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChargeIcon } from '../scheduling/appointment-charge-icons';
 import { amount, blankBill, blankLine, changeRate, discountForecast, evaluateLine, MAX_LINES, openDraft, percentOf, sellable, summarizeBill } from '../../lib/supplier-bill-draft';
@@ -44,6 +45,7 @@ function SupplierCostInput({ label, value, edit }: { label: string; value: strin
 }
 
 export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) {
+  const ask = useErpDecision();
   const [bill, setBill] = useState<BillDraft>(() => exampleDraft ?? blankBill());
   const [view, setView] = useState<'items' | 'analysis'>('items');
   const [selected, select] = useState(0);
@@ -96,8 +98,8 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
     setBill(current => ({ ...current, lines: [...current.lines, blankLine()] }));
     setMessage('');
   }
-  function removeSelected() {
-    if (!window.confirm('Remove this item from the calculation?')) return;
+  async function removeSelected() {
+    if (!await ask('Remove this item from the calculation?')) return;
     const remaining = bill.lines.filter((_, index) => index !== selected);
     select(Math.max(0, selected - 1));
     setBill({ ...bill, lines: remaining.length ? remaining : [blankLine()] });
@@ -117,7 +119,7 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
     try {
       if (f.size > 2000000) throw new Error('The file exceeds 2 MB.');
       const restored = openDraft(await f.text());
-      if (hasChanges && !window.confirm('Replace the calculation you are editing? Download a copy first to keep it.')) return;
+      if (hasChanges && !await ask('Replace the calculation you are editing? Download a copy first to keep it.')) return;
       select(0);
       setBill(restored);
       setView('items');
@@ -127,8 +129,8 @@ export function PriceCalculator({ exampleDraft }: { exampleDraft?: BillDraft }) 
     }
   }
 
-  function reset(next: BillDraft) {
-    if (hasChanges && !window.confirm('Replace the current calculation? Download a copy first to keep it.')) return;
+  async function reset(next: BillDraft) {
+    if (hasChanges && !await ask('Replace the current calculation? Download a copy first to keep it.')) return;
     setBill(next); select(0); setView('items'); setMessage('');
   }
   function example() {

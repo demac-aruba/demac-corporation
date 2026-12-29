@@ -234,3 +234,39 @@
 @media print {
   [data-erp-ui] .page-head h1 > svg.lucide { display: none; }
 }
+
+@media screen {
+  /* Keep the role selector's intrinsic width inside the account form. */
+  [data-erp-ui] .ps-create-user { grid-template-columns: minmax(0, 1fr); }
+  [data-erp-ui] .ps-create-user :is(.panel, .panel > div, label) { min-width: 0; }
+  [data-erp-ui] .ps-create-user .panel > div,
+  [data-erp-ui] .ps-create-user label { grid-template-columns: minmax(0, 1fr); }
+  [data-erp-ui] .ps-create-user .panel > div > div { flex-wrap: wrap; }
+  [data-erp-ui] .ps-create-user label { font-size: .84rem; }
+  [data-erp-ui] .ps-create-user :is(input, select) {
+    box-sizing: border-box; width: 100%; min-width: 0; padding: 9px 11px;
+    background: var(--sd-field); color: var(--sd-ink); border: 1px solid var(--sd-line);
+    font: inherit; text-overflow: ellipsis;
+  }
+
+  [data-erp-ui] :is(.rc-flow, .rc-op-meta, .rc-next-action, .rc-pipeline, .fa-flow, .fa-callout,
+      .mi-forecast-grid, .mi-ai-answer-head, .mi-evidence-card, .mi-authority-box, .mi-section-title,
+      .mi-risk-section, .mi-context-stat, .mi-data-quality, .mi-preset-list, .mo-exception-list,
+      .mo-report-meta, .sg-auto-meta, .sg-auto-flow, .sg-guardrail, .sg-change-banner, .sg-integration-head,
+      .ps-capability-groups, .ps-guardrails) :is(strong, span, p, small, b, time, button) {
+    font-size: .72rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  [data-erp-ui] :is(.mo-report-card h2, .mi-evidence-card strong, .fa-callout strong,
+      .ps-capability-panel .panel-head b, .sg-provider-mark, .mo-report-icon) { font-size: .8rem; }
+  [data-erp-ui] :is(.mi-evidence-card time, .mi-alert-row time, .alert-card time, .mi-section-title span) {
+    color: var(--sd-dim);
+  }
+  [data-erp-ui] :is(.sg-guardrail, .sg-change-banner, .sg-auto-flow, .rc-pipeline) > * { min-width: 0; }
+  [data-erp-ui] :is(.mi-preset-list, .mi-forecast-grid, .mi-ai-answer-head, .mi-alert-row, .sg-automation-card,
+      .ps-capability-groups, .mo-report-card, .mo-exception-list, .rc-pipeline, .sg-change-banner, .sg-guardrail) {
+    overflow-wrap: anywhere;
+  }
+  [data-erp-ui] :is(.mi-alert-row, .mi-forecast-grid, .mi-preset-list, .mi-evidence-grid) :is(small, span) { font-size: .71rem; }
+}

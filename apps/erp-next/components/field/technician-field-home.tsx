@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { SavedVisitReferences } from '../scheduling/booking-visit-references';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1317,6 +1318,7 @@ export function TechnicianFieldHome({ enableAdminSimulation = false }: { enableA
   const today = arubaDateKey(clockNow);
   const nowTime = arubaTimeKey(clockNow);
   const principalFieldIdentityKey = `${principal.userId}|${principal.role}|${principal.staffId ?? ''}|${principal.vanId ?? ''}|${adminSimulation ? simulationTargetValue : 'canonical'}`;
+  const ask = useErpDecision(`${principalFieldIdentityKey}:${principal.active}`);
 
   const closeJob = useCallback(() => {
     detailRequestRef.current += 1;
@@ -2584,7 +2586,7 @@ export function TechnicianFieldHome({ enableAdminSimulation = false }: { enableA
         <FieldDayOverview tab={portalTab} identity={principal} date={today} jobs={todayJobs} nextJob={nextJob}
           loading={loading} error={scheduleError} stale={Boolean(scheduleOfflineCapturedAt)}
           synchronization={<OfflineStatus capturedAt={scheduleOfflineCapturedAt} summary={outboxSummary} syncing={syncingOutbox} onSync={() => void syncOutbox()} onDiscard={(id) => void discardOutboxConflict(id)} />}
-          onRetry={() => void loadSchedule()} onOpen={openJob} onNavigate={navigate} onSignOut={() => { if(!requestProcedureExit())return; if (outboxSummary.total === 0 || window.confirm('Hay capturas pendientes de sincronizar en este dispositivo. Se conservarán para tu cuenta. ¿Cerrar sesión?')) signOut(); }} />
+          onRetry={() => void loadSchedule()} onOpen={openJob} onNavigate={navigate} onSignOut={async () => { if(!requestProcedureExit())return; if (outboxSummary.total === 0 || await ask('Hay capturas pendientes de sincronizar en este dispositivo. Se conservarán para tu cuenta. ¿Cerrar sesión?')) signOut(); }} />
       </div>
       {hasSelectedJob ? <div hidden={!showDetail}>
       <DetailView

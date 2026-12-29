@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
 import type { BookingDocument } from '../../lib/document-booking';
@@ -17,7 +18,7 @@ import { calculateProjectLaborBudget, projectAllocationHours } from '@/lib/proje
 import { projectSlotLabel } from '@/lib/project-slot-label';
 import { commitSharedProjects, loadSchedulingProjects, loadSharedProjects, PROJECTS_CHANGED_EVENT } from '@/lib/shared-projects';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { PropertyLocations } from '../crm/property-locations';
 import { PropertyEditor } from '../crm/property-editor';
 import type { PropertyEditorValue } from '../../lib/property-editor-draft';
@@ -363,6 +364,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   const { principal } = useAuth();
   const canScheduleProjects = principal.active && principal.capabilities.has('projects.schedule');
   const canManageProjects = principal.active && principal.capabilities.has('projects.view') && principal.capabilities.has('projects.manage');
+  const ask = useErpDecision(`${principal.userId}:${principal.active}:${principal.capabilities.has('scheduling.manage')}:${canScheduleProjects}:${canManageProjects}:${target.dateKey}:${target.start}:${target.vanId}`);
   const projectAccessRef = useRef({ uid: principal.userId, canSchedule: canScheduleProjects, canManage: canManageProjects });
   projectAccessRef.current = { uid: principal.userId, canSchedule: canScheduleProjects, canManage: canManageProjects };
   const isAfterHours = mode === 'after_hours';
@@ -409,7 +411,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   const validationChangeKindRef = useRef<'capacity' | 'metadata'>('capacity');
   const validationAbortRef = useRef<AbortController | null>(null);
   const referenceLoadEpochRef = useRef(0);
-  const backdatingPromptedRef = useRef(false);
+  const cancelBackdating = useEffectEvent(() => onClose());
   const [backdatingAcknowledged, setBackdatingAcknowledged] = useState(false);
   const [visitReferences, setVisitReferences] = useState<VisitReferences>(emptyVisitReferences);
   const [referencesUploading, setReferencesUploading] = useState(false);
@@ -429,6 +431,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   const [bookingRecovery, setBookingRecovery] = useState<{ retry: () => Promise<void> } | null>(null);
   useEffect(() => {
     const protectPendingBooking = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('dialog.erp-decision')) return;
       if (event.key === 'Escape' && (bookingInFlight.current || bookingRecovery)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -463,23 +466,21 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   useEffect(() => {
     if (supportActive) return;
     if (!backdatedTarget) {
-      backdatingPromptedRef.current = false;
       setBackdatingAcknowledged(false);
       return;
     }
-    if (backdatingPromptedRef.current) return;
-    backdatingPromptedRef.current = true;
-    const approved = window.confirm([
+    let current = true;
+    void ask([
       'Backdated appointment',
       'This appointment date or start time is in the past. You are recording work after it happened.',
       'Automatic confirmation and reminder messages will not be sent. Are you sure you want to continue?',
-    ].join('\n\n'));
-    if (!approved) {
-      onClose();
-      return;
-    }
-    setBackdatingAcknowledged(true);
-  }, [backdatedTarget, onClose, supportActive]);
+    ].join('\n\n')).then(approved => {
+      if (!current) return;
+      if (!approved) cancelBackdating();
+      else setBackdatingAcknowledged(true);
+    });
+    return () => { current = false; };
+  }, [ask, backdatedTarget, supportActive]);
 
   const refreshReferences = useCallback(async () => {
     const referenceLoadEpoch = referenceLoadEpochRef.current + 1;
@@ -1484,7 +1485,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           const warning = useCapacityOvertime
             ? `Este trabajo requiere ${proposal.requiredSlots} cupos y ${proposal.vanName} tiene ${proposal.ordinarySlots} cupos normales disponibles desde ${formatTime(proposal.start)}. Posiblemente el equipo tendrá que trabajar overtime. Toda la carga quedará en ${proposal.vanName}.`
             : `${proposal.vanName} tiene libre en este horario. Este trabajo se agendará como overtime.`;
-          const approved = window.confirm(`${warning}\n\n${proposal.requiredSlots} cupos · ${formatTime(proposal.start)}–${formatTime(proposal.estimatedEnd)}\n\nEl pago se calculará con las horas realmente trabajadas. ¿Confirmar reserva?`);
+          const approved = await ask(`${warning}\n\n${proposal.requiredSlots} cupos · ${formatTime(proposal.start)}–${formatTime(proposal.estimatedEnd)}\n\nEl pago se calculará con las horas realmente trabajadas. ¿Confirmar reserva?`);
           if (approved) await commit(proposal);
         } catch (error) {
           setAuthorityError(error instanceof Error ? error.message : 'Overtime could not be validated.');

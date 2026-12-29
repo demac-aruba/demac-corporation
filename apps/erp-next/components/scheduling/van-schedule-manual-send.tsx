@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { MessageCircle, Send } from 'lucide-react';
 import { retryVanScheduleDelivery } from '../../lib/office-booking-authority';
 
@@ -22,6 +23,7 @@ export function VanScheduleManualSend() {
   const [groups, setGroups] = useState<VanScheduleGroupSetting[]>([]);
   const [dateKey, setDateKey] = useState(() => currentArubaDateKey());
   const [vanId, setVanId] = useState('');
+  const ask = useErpDecision(`${principal.userId}:${canManage}:${dateKey}:${vanId}`);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -44,7 +46,7 @@ export function VanScheduleManualSend() {
 
   const send = async () => {
     const targetLabel = vanId ? vanId.replace('VAN-', 'Van ') : 'all vans';
-    if (!window.confirm(`Send the ${dateKey} work schedule now to ${targetLabel}? Each Work Order will be sent as a separate WhatsApp group message.`)) return;
+    if (!await ask(`Send the ${dateKey} work schedule now to ${targetLabel}? Each Work Order will be sent as a separate WhatsApp group message.`)) return;
 
     setBusy(true);
     setMessage('');
@@ -67,7 +69,7 @@ export function VanScheduleManualSend() {
   };
 
   const retryFailed = async () => {
-    if (!window.confirm('¿Reintentar únicamente los mensajes y archivos pendientes del schedule seleccionado? Los mensajes ya confirmados no se repiten.')) return;
+    if (!await ask('¿Reintentar únicamente los mensajes y archivos pendientes del schedule seleccionado? Los mensajes ya confirmados no se repiten.')) return;
     setBusy(true); setMessage(''); setError('');
     try { const result = await retryVanScheduleDelivery({ dateKey, ...(vanId ? { vanId } : {}) }); setMessage(`${result.resumed} envíos pendientes reactivados.`); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'No se pudo reintentar el envío.'); }

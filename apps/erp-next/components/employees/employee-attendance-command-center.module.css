@@ -624,6 +624,18 @@
     --att-line: var(--sd-line);
     --att-soft: var(--sd-field);
   }
+  :global([data-erp-ui]) .metricIcon[data-tone='blue'] { color: var(--sd-blue); }
+  :global([data-erp-ui]) .metricIcon[data-tone='purple'] { color: var(--sd-purple); }
+  :global([data-erp-ui]) .metricIcon[data-tone='pink'] { color: var(--danger); }
+  :global([data-erp-ui]) .metricIcon[data-tone='orange'] { color: var(--sd-amber); }
+  :global([data-erp-ui]) .metricIcon[data-tone='green'] { color: var(--sd-green); }
+  :global([data-erp-ui]) .metricIcon[data-tone] {
+    background: color-mix(in srgb, currentColor 10%, var(--sd-surface));
+    border-color: color-mix(in srgb, currentColor 24%, var(--sd-surface));
+  }
+  :global([data-erp-ui]) .sectionHeader p { margin-bottom: 10px; font-size: 12px; }
+  :global([data-erp-ui]) .sectionHeader > div { min-width: 0; }
+  :global([data-erp-ui]) .sectionHeader .totalPill { flex: none; }
   :global([data-erp-ui]) .breadcrumb span { color: var(--sd-dim); }
   :global([data-erp-ui]) .tabs button { color: var(--sd-dim); }
   :global([data-erp-ui]) .tabs :is(.activeTab, button:hover) {

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { Bell, ChevronDown, Moon, Search, Sun } from 'lucide-react';
 import { ErpNavIcon } from './erp-nav-icon';
 import './erp-shell.css';
+import './erp-decision.css';
 import './erp-workspace.css';
 import './erp-field.css';
 import { usePathname, useRouter } from 'next/navigation';
@@ -39,16 +40,16 @@ function ThemeControl() {
 }
 
 const quickActions = [
-  { label: 'Create customer', detail: 'CRM master data', href: '/crm', short: 'CU' },
-  { label: 'Book appointment', detail: 'Scheduling & Dispatch', href: '/scheduling', short: 'AP' },
-  { label: 'Open work orders', detail: 'Field operations', href: '/work-orders', short: 'WO' },
-  { label: 'Capture expense', detail: 'Finance & evidence', href: '/expenses', short: 'EX' },
+  { label: 'Create customer', detail: 'CRM master data', href: '/crm' },
+  { label: 'Book appointment', detail: 'Scheduling & Dispatch', href: '/scheduling' },
+  { label: 'Open work orders', detail: 'Field operations', href: '/work-orders' },
+  { label: 'Capture expense', detail: 'Finance & evidence', href: '/expenses' },
   ...(commercialWorkspaceEnabled ? [
-    { label: 'Estimates', detail: 'Prepare a customer estimate', href: '/estimates', short: 'ES' },
-    { label: 'Invoices', detail: 'Issue or review an invoice', href: '/invoices', short: 'IN' },
-    { label: 'Payments & Deposits', detail: 'Invoices and estimates', href: '/payments', short: 'PA' },
-  ] : [{ label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments', short: 'PA' }]),
-  { label: 'Ask Executive AI', detail: 'Management intelligence', href: '/executive-ai', short: 'AI' },
+    { label: 'Estimates', detail: 'Prepare a customer estimate', href: '/estimates' },
+    { label: 'Invoices', detail: 'Issue or review an invoice', href: '/invoices' },
+    { label: 'Payments & Deposits', detail: 'Invoices and estimates', href: '/payments' },
+  ] : [{ label: 'Reconcile payments', detail: 'Banking / allocation', href: '/payments' }]),
+  { label: 'Ask Executive AI', detail: 'Management intelligence', href: '/executive-ai' },
 ];
 
 const notifications = commercialWorkspaceEnabled ? [] : [
@@ -193,6 +194,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
           <label className="global-search" onClick={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }}>
             <span><Search size={19} aria-hidden /></span>
             <input aria-label="Global search" value={query} onFocus={() => { setCommandOpen(true); setNotificationsOpen(false); setSessionOpen(false); }} onChange={(event) => setQuery(event.target.value)} placeholder="Search modules, customers, work orders, invoices..." />
+            <small aria-hidden="true">Search ERP</small>
             <kbd>⌘ K</kbd>
           </label>
           <div className="topbar-actions">
@@ -202,7 +204,7 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <MessagingMonitorChip /><ThemeControl />
             <div className="notification-anchor">
               <button className="icon-action" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((current) => !current); setCommandOpen(false); setSessionOpen(false); }}>
-                <Bell size={21} aria-hidden />{(!workspaceStyle || alertCount > 0) && <b>{alertCount}</b>}
+                <Bell size={21} aria-hidden />{alertCount > 0 && <b>{alertCount}</b>}
               </button>
               {notificationsOpen ? (
                 <div className="notification-popover">
@@ -241,10 +243,10 @@ export function ErpShell({ children }: Readonly<{ children: React.ReactNode }>) 
 
       {commandOpen ? <div className="command-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCommandOpen(false); }}>
         <section className="command-palette" role="dialog" aria-modal="true" aria-label="DEMAC command palette">
-          <header className="command-input-row"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ERP Next or type an action..." /><kbd>ESC</kbd></header>
+          <header className="command-input-row"><span><Search size={19} aria-hidden /></span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ERP Next or type an action..." /><kbd>ESC</kbd></header>
           <div className="command-results">
-            {actionResults.length > 0 ? <section><div className="command-section-label">Quick Actions</div>{actionResults.map((item) => <button type="button" className="command-result" key={`action-${item.label}`} onClick={() => navigate(item.href)}><span className="command-glyph">{item.short}</span><div><strong>{item.label}</strong><small>{item.detail}</small></div><em>Open</em></button>)}</section> : null}
-            {moduleResults.length > 0 ? <section><div className="command-section-label">Modules</div>{moduleResults.map((item) => <button type="button" className="command-result" key={item.href} onClick={() => navigate(item.href)}><span className="command-glyph">{item.short}</span><div><strong>{item.label}</strong><small>{item.group}</small></div><em>Go</em></button>)}</section> : null}
+            {actionResults.length > 0 ? <section><div className="command-section-label">Quick Actions</div>{actionResults.map((item) => <button type="button" className="command-result" key={`action-${item.label}`} onClick={() => navigate(item.href)}><span className="command-glyph"><ErpNavIcon href={item.href} /></span><div><strong>{item.label}</strong><small>{item.detail}</small></div><em>Open</em></button>)}</section> : null}
+            {moduleResults.length > 0 ? <section><div className="command-section-label">Modules</div>{moduleResults.map((item) => <button type="button" className="command-result" key={item.href} onClick={() => navigate(item.href)}><span className="command-glyph"><ErpNavIcon href={item.href} /></span><div><strong>{item.label}</strong><small>{item.group}</small></div><em>Go</em></button>)}</section> : null}
             {actionResults.length === 0 && moduleResults.length === 0 ? <div className="command-empty"><strong>No matching ERP destination</strong><span>Customer/work-order/entity search will use the live repository after Firebase data mode is enabled.</span></div> : null}
           </div>
           <footer className="command-footer"><span>↑↓ Navigate</span><span>Enter Open</span><span>⌘K Toggle</span></footer>

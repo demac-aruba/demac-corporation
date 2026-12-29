@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { arubaDateKey } from '@/lib/aruba-date';
 import { useAuth } from '@/components/auth/auth-provider';
@@ -109,6 +110,7 @@ export function EmployeeProfileEditor({
   const { principal } = useAuth();
   const canManageEmployees = principal.capabilities.has('employees.manage');
   const canManageAccess = principal.role === 'super_admin';
+  const ask = useErpDecision(`${principal.userId}:${principal.active}:${canManageEmployees}:${canManageAccess}:${open}:${employee?.id}`);
   const canManageIndividualSchedule = principal.role === 'super_admin' || principal.capabilities.has('payroll_sensitive.view');
   const today = todayKey();
   const isNew = employee === null;
@@ -314,7 +316,7 @@ export function EmployeeProfileEditor({
 
   async function confirmReactivate() {
     if (!profile || !canManageAccess) return;
-    if (!window.confirm(`Reactivate ${staffDisplayName(profile)}? ERP access and van assignments will not be restored automatically.`)) return;
+    if (!await ask(`Reactivate ${staffDisplayName(profile)}? ERP access and van assignments will not be restored automatically.`)) return;
     setBusy(true); setError('');
     try { await reactivateEmployee(profile.id); await onChanged(profile.id); onClose(); }
     catch (cause) { setError(errorText(cause)); }

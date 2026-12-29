@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { CalendarDays, CalendarCheck, Clock3, Truck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/auth-provider';
@@ -252,6 +253,7 @@ function LiveSchedulingSession() {
     return closureReason ? { ...day, isOpen: false, shiftLabel: closureReason } : day;
   }), [baseWeek, capacityState]);
   const canManage = principal.active && principal.capabilities.has('scheduling.manage');
+  const ask = useErpDecision(`${principal.userId}:${canManage}:${activeDate}`);
   const { request: documentRequest, clear: clearDocument } = useDocumentBooking(principal.userId, principal.role, canManage);
   const canView = principal.active && principal.capabilities.has('scheduling.view');
   const canScheduleProjects = principal.active && principal.capabilities.has('projects.schedule');
@@ -575,7 +577,7 @@ function LiveSchedulingSession() {
     }, 220);
   };
 
-  const openCreateAppointment = (vanId: string, start: string, end: string, restDayOvertime = false) => {
+  const openCreateAppointment = async (vanId: string, start: string, end: string, restDayOvertime = false) => {
     if (moveArmedJobId || pendingDragMove || moveBusy || supportTarget) return;
     if (!canManage) {
       setMoveNotice('Your account does not have permission to create appointments.');
@@ -589,7 +591,7 @@ function LiveSchedulingSession() {
     if (!van) return;
     setSelectedAppointmentId('');
     setMoveNotice('');
-    if (restDayOvertime && !window.confirm(`${van.name} tiene libre en este horario. Cualquier trabajo agendado en este bloque será considerado overtime.\n\n¿Deseas continuar?`)) return;
+    if (restDayOvertime && !await ask(`${van.name} tiene libre en este horario. Cualquier trabajo agendado en este bloque será considerado overtime.\n\n¿Deseas continuar?`)) return;
     if (documentRequest && documentRequest.status !== 'ready') return;
     setBookingDrawer({
       target: { dateKey: activeDay.dateKey, vanId, vanName: van.name, start, end, restDayOvertime },

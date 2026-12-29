@@ -1,4 +1,5 @@
 'use client';
+import { useErpDecision } from '../use-erp-decision';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { ChargeIcon } from './appointment-charge-icons';
@@ -86,6 +87,7 @@ export function VisitReferenceEditor({ value, onChange, disabled, onBusyChange, 
 }
 
 export function SavedVisitReferences({ appointmentId, workOrderId, canEdit = false, compact = false, onBusyChange }: ReferenceContext & { canEdit?: boolean; compact?: boolean; onBusyChange?: (busy: boolean) => void }) {
+  const ask = useErpDecision(`${appointmentId}:${workOrderId}:${canEdit}`);
   const [value, setValue] = useState<VisitReferences>(emptyVisitReferences);
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -116,7 +118,7 @@ export function SavedVisitReferences({ appointmentId, workOrderId, canEdit = fal
   }
   if (loading) return <div className={compact ? ui.card : undefined}><p className={styles.hint} role="status">Cargando información para la visita…</p></div>;
   if (!loaded) return <section className={styles.panel}><h3>Información para la visita</h3><p className={styles.error} role="alert">{error}</p><button className={styles.button} type="button" onClick={() => void reload()}>Reintentar carga</button></section>;
-  const actions = <div className={styles.actions}><button className={`${styles.button} ${compact ? '' : styles.primary}`} type="button" disabled={!dirty || saving || uploading} onClick={() => void save()}>{saving ? 'Guardando…' : 'Guardar referencias'}</button><button type="button" className={styles.button} aria-label={compact ? "Recargar referencias" : undefined} title="Recargar referencias" disabled={saving || uploading} onClick={() => { if (!dirty || window.confirm('¿Descartar cambios sin guardar y recargar referencias?')) void reload(); }}>{compact ? <ChargeIcon name="history"/> : 'Recargar'}</button></div>;
+  const actions = <div className={styles.actions}><button className={`${styles.button} ${compact ? '' : styles.primary}`} type="button" disabled={!dirty || saving || uploading} onClick={() => void save()}>{saving ? 'Guardando…' : 'Guardar referencias'}</button><button type="button" className={styles.button} aria-label={compact ? "Recargar referencias" : undefined} title="Recargar referencias" disabled={saving || uploading} onClick={async () => { if (!dirty || await ask('¿Descartar cambios sin guardar y recargar referencias?')) void reload(); }}>{compact ? <ChargeIcon name="history"/> : 'Recargar'}</button></div>;
   return <div className={compact ? (canEdit ? styles.compactWrapper : ui.card) : styles.panel}>
     {canEdit ? <><VisitReferenceEditor value={value} onChange={next => { setValue(next); setDirty(true); setMessage(''); }} disabled={saving} onBusyChange={setUploading} appointmentId={appointmentId} compact={compact} footer={compact ? actions : undefined} />
       {!compact ? actions : null}</>

@@ -1,4 +1,5 @@
 'use client';
+import { useErpDecision } from '../use-erp-decision';
 import { useEffect, useRef, useState } from 'react';
 import { officeBookingOutcomeUnknown } from '@/lib/office-booking-authority';
 import { loadVanRoster, rosterCrewChanged, saveVanRoster, type VanRoster, type VanRosterRequest, type VanRosterRow } from '@/lib/van-roster';
@@ -9,6 +10,7 @@ export function FleetCrewEditor({ userId, onSaved, scheduleUpdates, disabled, on
   userId: string; onSaved: () => Promise<void>; scheduleUpdates: number;
   disabled: boolean; onSavingChange: (saving: boolean) => void;
 }) {
+  const ask = useErpDecision(userId);
   const [roster, setRoster] = useState<VanRoster | null>(null);
   const [rows, setRows] = useState<VanRosterRow[]>([]);
   const [pending, setPending] = useState<VanRosterRequest | null>(null);
@@ -51,7 +53,7 @@ export function FleetCrewEditor({ userId, onSaved, scheduleUpdates, disabled, on
 
   async function reload() {
     if (busy || pending) return;
-    if (dirty && !window.confirm('¿Descartar el borrador de equipos y cargar la distribución guardada?')) return;
+    if (dirty && !await ask('¿Descartar el borrador de equipos y cargar la distribución guardada?')) return;
     refreshed.current = scheduleUpdates;
     setBusy(true); setError('');
     const version = generation.current;

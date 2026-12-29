@@ -112,4 +112,12 @@
     color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
     background: var(--danger-soft);
   }
+  :global([data-erp-ui]) :is(.field, .crewField, .control, .textarea, .readonlyControl) { min-width: 0; }
+  :global([data-erp-ui]) :is(.field > span, .crewField > span, .checkbox, .tab, .tabActive,
+    .primaryButton, .ghostButton, .statusLine strong, .profileHero span) { font-size: .75rem; }
+  :global([data-erp-ui]) :is(.control, .textarea, .readonlyControl) { font-size: .8125rem; }
+  :global([data-erp-ui]) :is(.statusRisk, .statusAvailable, .statusLine span, .card > header p,
+    .vanHeader > div > span, .vanFacts span, .vanFacts b, .profileHero small, .vanCardMiddle p,
+    .newVanHint, .info, .warning, .success, .error) { font-size: .6875rem; }
+  :global([data-erp-ui]) .headerTitle { flex-wrap: wrap; }
 }

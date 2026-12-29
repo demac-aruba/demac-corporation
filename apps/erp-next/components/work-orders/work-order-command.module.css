@@ -35,18 +35,26 @@
   :global([data-erp-ui]) .intelligence :is(strong, small, p, section > span) { font-size: 10px; }
   :global([data-erp-ui]) :is(.card, .cardPanel) :is(small, span, b, time, em, p, button, input, textarea),
   :global([data-erp-ui]) :is(.gateList, .empty, .reportText, .helper, .deliveryCard p, .history p) {
-    font-size: .6rem;
+    font-size: .6875rem;
     overflow-wrap: anywhere;
   }
-  :global([data-erp-ui]) :is(.card, .cardPanel, .deliveryCard, .history) strong { font-size: .65rem; }
+  :global([data-erp-ui]) :is(.card, .cardPanel, .deliveryCard, .history) strong { font-size: .75rem; }
   :global([data-erp-ui]) :is(.card, .cardPanel) > header {
     background: linear-gradient(115deg, var(--sd-blue-soft), var(--sd-field));
   }
-  :global([data-erp-ui]) :is(.card, .cardPanel) > header :is(strong, button, b, span) { font-size: 10px; }
+  :global([data-erp-ui]) :is(.card, .cardPanel) > header :is(strong, button, b, span) { font-size: .6875rem; }
   :global([data-erp-ui]) .page :is(.primary, .primarySmall, .primaryWide, .stepDone span, .vanBadge, .audioPreview > span) {
     color: white;
     background: var(--sd-primary);
     border-color: transparent;
   }
   :global([data-erp-ui]) .deliveryCard button { color: white; background: var(--sd-confirm); }
+  :global([data-erp-ui]) :is(.pageActions button, .reviewCheck strong, .deliveryCard strong, .deliveryCard button) {
+    font-size: .75rem;
+  }
+  :global([data-erp-ui]) :is(.reviewCheck span, .deliveryCard p) { font-size: .6875rem; }
+  :global([data-erp-ui]) .deliveryCard button { flex-shrink: 0; }
+  :global([data-erp-ui]) .languageList div { flex-wrap: wrap; }
+  :global([data-erp-ui]) .languageList :is(span, b) { overflow-wrap: normal; }
+  :global([data-erp-ui]) .lifecycle span { font-size: 10px; }
 }

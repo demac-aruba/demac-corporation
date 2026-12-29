@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import { useRef, useState, type FormEvent } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { commercialRequest } from '@/lib/commercial-workspace';
@@ -238,6 +239,7 @@ function Results({ report, restart }: { report: Statement; restart: () => void }
 }
 
 function Workspace({uid}: {uid: string}) {
+  const ask = useErpDecision(uid);
   const [report,setReport] = useState<Statement | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -259,7 +261,7 @@ function Workspace({uid}: {uid: string}) {
       const opening = {bankOpening:signedCents(field('bankOpening')), booksOpening:signedCents(field('booksOpening')),
         bankClosing:signedCents(field('bankClosing'))};
       const bank = importStatement(await file.text(), period);
-      if (!bank.length && !window.confirm('The file contains only column headers. Confirm that the account had no transactions during this period.')) return;
+      if (!bank.length && !await ask('The file contains only column headers. Confirm that the account had no transactions during this period.')) return;
       if (!form.current) return;
       const snapshot = await readEntries(period, uid, () => !!form.current);
       const result = { ...period, ...opening, ...snapshot, bank, operator:uid, source };
@@ -294,8 +296,8 @@ function Workspace({uid}: {uid: string}) {
         {error && <p className={styles.error} role="alert">{error}</p>}
       </form>
     </div>
-    {report && <Results report={report} restart={() => {
-      if (window.confirm('Return to Opening Balances and clear all matches in this worksheet?')) setReport(null);
+    {report && <Results report={report} restart={async () => {
+      if (await ask('Return to Opening Balances and clear all matches in this worksheet?')) setReport(null);
     }}/>}
   </AccountingShell>;
 }

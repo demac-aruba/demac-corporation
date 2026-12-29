@@ -1,5 +1,6 @@
 'use client';
 
+import { useErpDecision } from '../use-erp-decision';
 import {
   useCallback,
   useEffect,
@@ -610,6 +611,7 @@ export function ProjectsPhaseWorkspaceV2() {
   const { principal } = useAuth();
   const canView = principal.active && principal.capabilities.has('projects.view');
   const canManage = canView && principal.capabilities.has('projects.manage');
+  const ask = useErpDecision(`${principal.userId}:${canManage}`);
   const canManageRef = useRef(canManage);
   canManageRef.current = canManage;
   const principalRef = useRef(principal.userId);
@@ -793,7 +795,7 @@ export function ProjectsPhaseWorkspaceV2() {
   };
 
   const removePhase = async (phase: PlannedProjectPhase) => {
-    if (!window.confirm(`Delete ${phase.name}? Only phases without scheduled or actual activity may be removed.`)) return;
+    if (!await ask(`Delete ${phase.name}? Only phases without scheduled or actual activity may be removed.`)) return;
     try {
       await commitProject((latest) => deleteProjectPhase(latest, phase.id));
       showNotice(`${phase.name} was removed.`);
