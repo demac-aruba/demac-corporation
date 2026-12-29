@@ -37,12 +37,19 @@ function answer(input) {
   return result;
 }
 
+// Older editors rebuild a support line at exactly one per AC on any group edit.
+function hasMultipleSupports(lines) {
+  const units = new Map(lines.filter(l => l.guided?.role === 'main').map(l => [l.guided.group, l.quantity]));
+  return lines.some(l => l.guided?.role === 'support' && l.quantity > units.get(l.guided.group));
+}
+
 function guidedItems(data, normalized, previous) {
   const hasGuidance = data.lines.some(line => Object.hasOwn(line, 'guided'));
   // Older clients can still edit ordinary documents, but cannot silently erase
   // a guided sale by saving a revision without its internal answers.
-  if (data.guidedVersion !== 1 && (Object.hasOwn(data, 'guidedVersion') || hasGuidance ||
-      previous.some(line => line.guided))) {
+  const needsGuidance = Object.hasOwn(data, 'guidedVersion') || hasGuidance || previous.some(line => line.guided);
+  if ((needsGuidance && data.guidedVersion !== 1) ||
+      (data.supportQuantityVersion !== 1 && hasMultipleSupports(previous))) {
     throw Object.assign(new Error('Refresh the editor before saving these guided items.'), {
       code: 'guided_version_required', status: 409,
     });
@@ -63,10 +70,15 @@ function guidedItems(data, normalized, previous) {
   for (const group of groups.values()) {
     const main = group.get('main');
     if (!main || main.quantity % 1000) invalid();
-    for (const role of ['coating', 'support', 'installation']) {
-      if (group.has(role) && group.get(role).quantity !== main.quantity) invalid();
-    }
     const { coating, support, upgrade, installation } = main.item;
+    for (const role of ['coating', 'support', 'installation']) {
+      if (!group.has(role)) continue;
+      const quantity = group.get(role).quantity;
+      if (quantity === main.quantity) continue;
+      // Only loose PVC and rubber pieces can be sold in whole multiples per unit.
+      if (role !== 'support' || (support !== 'pvc' && support !== 'rubber') ||
+          quantity % main.quantity || quantity > 999_000) invalid();
+    }
     if (group.has('coating') !== (coating === 'accepted') ||
         group.has('support') !== Boolean(support && support !== 'none') ||
         (installation === 'none' && group.has('installation'))) invalid();

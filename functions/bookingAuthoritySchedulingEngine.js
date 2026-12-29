@@ -164,14 +164,14 @@ function exactPreset(data, workOrPresetId) {
     );
   }
   // Independent Scheduling Work Types already resolved above. A legacy
-  // preset must not turn a workshop charge into visit time by ID or name.
+  // preset must not turn a separate charge into visit time by ID or name.
   const serviceId = legacyVisitServiceId(data.services || [], {
     serviceId: work.serviceId, presetServiceId: preset.serviceId, presetId, label: preset.label || presetId,
   });
   if (serviceId === null) {
     throw new BookingAuthorityError(
       BOOKING_ERROR_CODES.INVALID_REQUEST,
-      "Workshop-only services cannot be scheduled as visit work.",
+      "This charge has no separate visit time and cannot be scheduled on its own.",
       { presetId, serviceId: cleanText(work.serviceId, 120) },
     );
   }

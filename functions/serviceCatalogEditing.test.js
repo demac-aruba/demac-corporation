@@ -18,7 +18,7 @@ const workshop = (patch = {}, definition = {}) => service({
   ...patch,
 });
 
-test('only explicitly declared workshop services may have zero visit minutes', async () => {
+test('workshop services require an explicit mode and consistent zero visit minutes', async () => {
   const { save, db } = fixture();
   const before = [...db.store];
   for (const invalid of [
@@ -38,6 +38,46 @@ test('only explicitly declared workshop services may have zero visit minutes', a
   const normal = await save('normal', service({ name: workshop().name }));
   assert.equal(normal.item.durationMinutes, 60);
   assert.equal(normal.item.serviceDefinition.workshopOnly, undefined);
+});
+
+test('installation add-ons keep a separate price and code, with no visit time or mode switch', async () => {
+  const { save, db } = fixture();
+  const definition = {
+    version: 1, bookingCode: 'old_ac_removal_ground_floor', includedInInstallation: true, duration: { minutes: 0 },
+  };
+  const removal = service({
+    name: 'Old AC Removal - Ground Floor', basePrice: 75, featured: false, durationMinutes: 0,
+    serviceDefinition: definition,
+  });
+  const before = [...db.store];
+  for (const serviceDefinition of [
+    { ...definition, workshopOnly: true },
+    ...['true', 1, null, {}].map(includedInInstallation => ({ ...definition, includedInInstallation })),
+  ]) await rejects(save('invalid', { ...removal, serviceDefinition }, null, 'admin'), 'catalog_definition');
+  for (const patch of [{ itemType: 'Producto' }, { featured: true }, { featured: undefined }])
+    await rejects(save('invalid', { ...removal, ...patch }, null, 'admin'), 'catalog_definition');
+  for (const patch of [
+    { durationMinutes: '0' }, { durationMinutes: 30 },
+    { serviceDefinition: { ...definition, duration: { minutes: 30 } } },
+    { serviceDefinition: { ...definition, includedInInstallation: false } },
+  ]) await rejects(save('invalid', { ...removal, ...patch }, null, 'admin'), 'catalog_duration');
+  await rejects(save('removal', removal), 'permission_denied');
+  assert.deepEqual([...db.store], before);
+  const normal = (await save('normal', service())).item;
+  const created = (await save('removal', removal, null, 'admin')).item;
+  assert.equal((await save('removal', removal, null, 'admin')).replayed, true);
+  assert.equal(created.basePrice, 75);
+  assert.deepEqual(created.serviceDefinition, definition);
+  const stored = [...db.store];
+  await rejects(save('normal', removal, normal.catalogToken, 'admin'), 'catalog_definition');
+  await rejects(save('coat', workshop({}, { bookingCode: definition.bookingCode })), 'catalog_code_conflict');
+  for (const patch of [workshop(), service(), { serviceDefinition: null }, { featured: true }])
+    await rejects(save('removal', patch, created.catalogToken, 'admin'), 'catalog_definition');
+  assert.deepEqual([...db.store], stored);
+  const edited = (await save('removal', { basePrice: 80 }, created.catalogToken, 'admin')).item;
+  assert.equal(edited.basePrice, 80);
+  assert.deepEqual(edited.serviceDefinition, definition);
+  assert.equal(edited.durationMinutes, 0);
 });
 
 test('workshop mode survives partial edits and cannot replace a historical service or be removed by an older editor', async () => {

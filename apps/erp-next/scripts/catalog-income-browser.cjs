@@ -268,9 +268,11 @@ async function run() {
     // A pre-treated unit carries a billable service without scheduling another visit.
     await button(admin,'+ Service').click();
     const workshop = dialog.getByLabel('Workshop only',{exact:true});
+    const included = dialog.getByLabel('Time included in installation',{exact:true});
     const hours = dialog.getByLabel(/^Duration \(hours\)/);
     await hours.fill('2');
     await workshop.check();
+    assert.equal(await included.isDisabled(),true);
     assert.equal(await hours.count(),0);
     await workshop.uncheck();
     assert.equal(await hours.inputValue(),'2');
@@ -306,6 +308,45 @@ async function run() {
     assert.equal(readCoating().serviceDefinition.workshopOnly,true);
     assert.equal(db.read(root+'itemAccounts/'+coatingId).accountId,'labor-coating');
     assert.equal(db.read(root+'allocationPolicies/item-'+coatingId),undefined);
+
+    // On-site removal is billed separately, with time already in the installation.
+    await button(admin,'+ Service').click();
+    await included.check();
+    assert.equal(await workshop.isDisabled(),true);
+    assert.equal(await hours.count(),0);
+    await included.uncheck();
+    assert.equal(await hours.inputValue(),'1');
+    await included.check();
+    await rate('Name').fill('Old AC Removal - Ground Floor');
+    await rate('SKU').fill('TEST-REMOVE-GF');
+    await dialog.getByLabel('Price (AWG)',{exact:false}).fill('75');
+    await dialog.getByLabel('Set up this item’s rule').uncheck();
+    await button(dialog,'Save canonical item').click();
+    await dialog.waitFor({state:'hidden'});
+    await admin.getByText('Time included in installation',{exact:true}).waitFor();
+    await item(admin).selectOption('labor-installation');
+    await button(admin,'Save income account').click();
+    await admin.getByText(/Assigned to 4160/).waitFor();
+    const removalId = requests.filter(r => r.action === 'save_item_account').at(-1).data.catalogItemId;
+    const readRemoval = () => db.read('services/' + removalId);
+    assert.equal(readRemoval().basePrice,75);
+    assert.equal(readRemoval().serviceDefinition.includedInInstallation,true);
+    assert.equal(readRemoval().serviceDefinition.workshopOnly,undefined);
+    assert.equal(readRemoval().featured,false);
+    await button(admin,'Edit').click();
+    assert.equal(await included.isDisabled(),true);
+    assert.equal(await included.isChecked(),true);
+    assert.equal(await workshop.count(),0);
+    assert.equal(await hours.count(),0);
+    await dialog.getByLabel('Price (AWG)',{exact:false}).fill('80');
+    await dialog.getByLabel('Set up this item’s rule').uncheck();
+    await button(dialog,'Save canonical item').click();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(readRemoval().basePrice,80);
+    assert.equal(readRemoval().serviceDefinition.includedInInstallation,true);
+    assert.equal(readRemoval().serviceDefinition.duration.minutes,0);
+    assert.equal(readRemoval().durationMinutes,0);
+    assert.equal(db.read(root+'itemAccounts/'+removalId).accountId,'labor-installation');
     assert.deepEqual(errors,[]);
     console.log('PASS service creation and revision, saved breakdown, product replacement, private allocations, retry, catalog pricing protections, new product, preset and item assignments, roles, version conflict, exact retry and paged read-only checks.');
   } finally { await browser.close(); }

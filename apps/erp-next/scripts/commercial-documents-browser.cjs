@@ -32,12 +32,18 @@ const floorServices = [
   { id: 'deepSecond12', name: 'Split Deep Cleaning 12K · Second Floor', basePrice: 195 },
 ];
 const catalog = [
+  { id: 'kit3m', name: 'Standard Kabelgoot Kit - 3 m', active: true, itemType: 'Producto', inventoryUse: 'material',
+    inventoryUnit:'unit', sku:'KAB-KIT-3M', basePrice:75 },
+  { id: 'fiveTon', name: 'AC Unit 60K', active: true, itemType: 'Producto', inventoryUse: 'equipment', basePrice: 1000 },
+  { id: 'pvc', name: 'PVC risers 3 inch', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 18 },
   { id: 'optima', name: 'Adina Optima | 12.000 BTU | Double Condenser Coil | 220V | WiFi | 𝗛𝗶𝗴𝗵 𝗲𝗳𝗳𝗶𝗰𝗶𝗲𝗻𝗰𝘆 Inverter | SEER 21',
     active: true, itemType: 'Producto', inventoryUse: 'equipment', category: 'Split Units', basePrice: 699 },
   { id: 'coat', name: 'Workshop anti-corrosive coating 12K', active: true, itemType: 'Servicio', basePrice: 190 },
   { id: 'standardMount', name: 'Standard brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 35 },
   { id: 'heavyMount', name: 'Heavy Duty brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 175 },
   { id: 'rubber', name: 'Anti-vibration rubber supports', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 90 },
+  { id: 'roofRemoval', name: 'Old AC Removal - Rooftop', active: true, itemType: 'Servicio', basePrice: 100 },
+  { id: 'thirdRemoval', name: 'Old AC Removal - Third Floor', active: true, itemType: 'Servicio', basePrice: 125 },
   { id: 'rooftop', name: '12K Standard Installation Rooftop', active: true, itemType: 'Servicio', basePrice: 325 },
   { id: 'maintenance', name: '12K BTU Split Unit Standard Service', active: true, itemType: 'Servicio',
     serviceDefinition: { version: 1, bookingCode: '12k_standard_service_first_floor', duration: { minutes: 60 } },
@@ -61,7 +67,7 @@ const db = new TransactionalFirestore({
   ),
   ...Object.fromEntries(Object.entries({
     optima:'residential-split', coat:'labor-split', standardMount:'parts-sales', heavyMount:'parts-sales',
-    rubber:'parts-sales', rooftop:'labor-installation',
+    kit3m:'parts-sales', fiveTon:'residential-split', pvc:'parts-sales', rubber:'parts-sales', rooftop:'labor-installation',
     split:'residential-split', service:'labor-installation', wire:'parts-sales', mount:'parts-sales',
     matrix:'labor-split', tiered:'labor-split', standard24:'labor-split',
     ...Object.fromEntries(floorServices.map(service => [service.id, 'labor-split'])),
@@ -1468,6 +1474,19 @@ async function run() {
     await button('Standard · back-to-back').click();
     await button('Flat roof').click();
     await button('Anti-vibration rubber supports').click();
+    const roofPieces = page.getByRole('spinbutton', { name:'Support pieces per unit' });
+    await roofPieces.fill('3');
+    await button('Add Removal quantity').click();
+    assert.equal(await combo('Removal catalog item').inputValue(), 'roofRemoval');
+    await button('Apply changes').click();
+    await button('Edit group').click();
+    await button('Third Floor').click();
+    assert.equal(await combo('Removal catalog item').inputValue(), 'thirdRemoval');
+    await button('Flat roof').click();
+    await button('Subtract Removal quantity').click();
+    await button('Anti-vibration rubber supports').click();
+    assert.equal(await roofPieces.inputValue(), '3');
+    await roofPieces.fill('1');
     await button('Apply changes').click();
     assert.equal(await page.getByLabel('Customer-facing description').count(), 4);
     await button('Save').click();
@@ -1484,7 +1503,7 @@ async function run() {
     await chooseClient();
     await chooseItem(1, 'optima');
     await button('Review coating, supports & installation').click();
-    await combo('Anti-corrosive coating decline reason').selectOption('already_covered');
+    await combo('Anti Corrosive Coating decline reason').selectOption('already_covered');
     await button('No installation').click();
     await button('Standard brackets').click();
     await combo('Heavy Duty upgrade decline reason').selectOption('unwanted');
@@ -1640,6 +1659,57 @@ async function run() {
     ].sort());
     assert.match(reviewed.lines.find(l => l.catalogItemId === 'deep').description, /Ground Floor/);
     assert.equal(documentCount(), issuedBefore, 'A combined review must not issue an invoice');
+    // Reconfigure a five-ton sale in the same editor without multiplying the equipment.
+    await page.goto(origin + '/estimates/');
+    await button('New Estimate').click();
+    await chooseClient();
+    await page.setViewportSize({ width:390, height:844 });
+    await button('Installation').click();
+    assert.equal(await button('9K').count(), 1);
+    await button('Sell AC').click();
+    assert.equal(await button('9K').count(), 0);
+    await button('60K').click();
+    await button('Extended').click();
+    const kits = count('Kabelgoot quantity');
+    const useBoxes = button('Use 2 boxes per AC');
+    assert.equal(await kits.inputValue(), '');
+    await units('Sell AC').fill('2');
+    await useBoxes.click();
+    assert.equal(await kits.inputValue(), '4');
+    await panel.getByText('Afl 300.00', { exact:true }).waitFor();
+    await kits.fill('1');
+    await units('Sell AC').fill('1');
+    assert.equal(await kits.inputValue(), '1');
+    assert.equal(await useBoxes.count(), 0);
+    await button('Subtract Kabelgoot quantity').click();
+    await button('N/A').click();
+    await button('No installation').click();
+    assert.equal(await useBoxes.count(), 0);
+    await button('Anti-vibration rubber supports').click();
+    const pieceCount = count('Support pieces per unit');
+    assert.equal(await pieceCount.inputValue(), '4');
+    await panel.getByText('Afl 360.00', { exact:true }).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await units('Sell AC').fill('2');
+    await panel.getByText('Afl 720.00', { exact:true }).waitFor();
+    await button('PVC risers').click();
+    assert.equal(await pieceCount.inputValue(), '1');
+    await pieceCount.fill('3');
+    await panel.getByText('Afl 108.00', { exact:true }).waitFor();
+    await button('Add selection').click();
+    await button('Edit group').click();
+    assert.equal(await pieceCount.inputValue(), '3');
+    await button('Standard brackets').click();
+    assert.equal(await pieceCount.count(), 0);
+    await button('Anti-vibration rubber supports').click();
+    assert.equal(await pieceCount.inputValue(), '4');
+    await button('Apply changes').click();
+    await button('Save').click();
+    await button('Record Approval').waitFor();
+    assert.deepEqual((await readCurrentDocument()).lines.map(l => [l.catalogItemId,l.quantity,l.totalCents]), [
+      ['fiveTon', 2, 200000], ['rubber', 8, 72000],
+    ]);
+    console.log('PASS: Sale capacities, editable supports per unit, quantity scaling, changes and saved quantities.');
     console.log('PASS: Mixed floors, multiple sizes, shared selection, quantity edits, removal, catalog confirmation and combined quote.');
     console.log('PASS: Guided estimate, direct invoice, mobile, reconfiguration, upgrade and objection history, no decision data in the customer PDF.');
     assert.deepEqual(errors, []);
