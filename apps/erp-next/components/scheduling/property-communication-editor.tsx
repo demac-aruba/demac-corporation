@@ -18,6 +18,7 @@ import {
   deactivateOfficeContactAssignment,
   saveOfficeContactAssignment,
 } from '../../lib/office-booking-authority';
+import styles from './property-communication-editor.module.css';
 
 const roles = ['Owner', 'Manager', 'Administrator', 'Tenant', 'Access contact', 'Accounting', 'Supervisor', 'Other'];
 const languages = ['Papiamento', 'English', 'Español', 'Nederlands'];
@@ -98,7 +99,7 @@ export function PropertyContactDraftEditor({
   };
 
   return (
-    <div style={{ gridColumn: '1 / -1', borderTop: '1px solid var(--border)', marginTop: 4, paddingTop: 12, display: 'grid', gap: 10 }}>
+    <div className={styles.draft} style={{ gridColumn: '1 / -1', borderTop: '1px solid var(--border)', marginTop: 4, paddingTop: 12, display: 'grid', gap: 10 }}>
       <div><strong style={{ display: 'block', fontSize: 7.4 }}>Contacts & communication</strong><span style={{ color: 'var(--muted)', fontSize: 6 }}>Optional. Reuse one contact across properties and define what this relationship should receive.</span></div>
       {links.length ? <div style={{ display: 'grid', gap: 6 }}>{links.map((link, index) => (
         <div key={`${link.contactId || link.contact?.name}-${index}`} style={{ border: '1px solid var(--border)', borderRadius: 9, padding: 8, background: 'var(--surface-2)', display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 8 }}>
@@ -107,7 +108,7 @@ export function PropertyContactDraftEditor({
         </div>
       ))}</div> : null}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(120px,.55fr) minmax(130px,.6fr)', gap: 8 }}>
+      <div className={styles.linkFields}>
         <label><span>Existing customer contact</span><select value={existingId} onChange={(event) => setExistingId(event.target.value)}><option value="">Select existing…</option>{available.map((contact) => <option key={contact.id} value={contact.id}>{contact.name} · {contactDisplayChannel(contact)}</option>)}</select></label>
         <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value)}>{roles.map((item) => <option key={item}>{item}</option>)}</select></label>
         <label><span>Applies to</span><select value={scope} onChange={(event) => setScope(event.target.value as 'property' | 'all_properties')}><option value="property">This property</option><option value="all_properties">All customer properties</option></select></label>
@@ -213,7 +214,7 @@ export function PropertyCommunicationPanel({
   };
 
   return (
-    <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, background: 'var(--surface)', display: 'grid', gap: 8, marginTop: 10 }}>
+    <div className={styles.panel} style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, background: 'var(--surface)', display: 'grid', gap: 8, marginTop: 10 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}><div><strong style={{ display: 'block', fontSize: 7.2 }}>Communication contacts</strong><span style={{ color: 'var(--muted)', fontSize: 5.8 }}>Defaults come from the selected location relationships. Appointment recipients can be adjusted here without changing master data.</span></div>{!dwellingId ? <button type="button" className="btn" onClick={() => setManage((current) => !current)}>{manage ? 'Done' : 'Manage contacts'}</button> : null}</div>
 
       <RecipientRow name={text(client.name) || text(client.company) || 'Customer'} role="Customer / owner fallback" channel={text(client.whatsapp) || text(client.phone) || text(client.email)} selection={primary} onChange={updateSelection} />
@@ -224,11 +225,11 @@ export function PropertyCommunicationPanel({
       {!resolved.length ? <span style={{ color: 'var(--muted)', fontSize: 6 }}>No canonical property contacts yet. The customer remains the communication fallback.</span> : null}
 
       {manage && !dwellingId ? <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10, display: 'grid', gap: 8 }}>
-        {unassigned.length ? <div style={{ color: 'var(--muted)', fontSize: 6 }}>Existing customer contacts can be linked here instead of creating duplicates.</div> : null}
+        {unassigned.length ? <div className={styles.hint} style={{ color: 'var(--muted)', fontSize: 6 }}>Existing customer contacts can be linked here instead of creating duplicates.</div> : null}
         <PropertyContactDraftEditor clientId={client.id} contacts={contacts} links={draftLinks} onChange={setDraftLinks} />
         <button type="button" className="btn primary" disabled={!draftLinks.length || saving} onClick={() => void saveDraftLinks()}>{saving ? 'Saving…' : 'Save contact relationships'}</button>
       </div> : null}
-      {message ? <div style={{ fontSize: 6.2, color: message.includes('could not') ? 'var(--danger)' : 'var(--brand)' }}>{message}</div> : null}
+      {message ? <div className={styles.hint} style={{ fontSize: 6.2, color: message.includes('could not') ? 'var(--danger)' : 'var(--brand)' }}>{message}</div> : null}
     </div>
   );
 }
@@ -248,7 +249,7 @@ function RecipientRow({
   selection: AppointmentRecipientSelection;
   onChange: (next: AppointmentRecipientSelection) => void;
 }) {
-  return <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 10, alignItems: 'center', padding: '8px 9px', border: '1px solid var(--border)', borderRadius: 9, background: 'var(--surface-2)' }}>
+  return <div className={styles.recipient} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 10, alignItems: 'center', padding: '8px 9px', border: '1px solid var(--border)', borderRadius: 9, background: 'var(--surface-2)' }}>
     <div><strong style={{ display: 'block', fontSize: 6.8 }}>{name}</strong><span style={{ display: 'block', color: 'var(--muted)', fontSize: 5.6, marginTop: 2 }}>{role}{channel ? ` · ${channel}` : ''}</span>{badges.length ? <span style={{ display: 'block', color: 'var(--brand)', fontSize: 5.4, marginTop: 3 }}>{badges.join(' · ')}</span> : null}</div>
     <div style={{ display: 'flex', gap: 8 }}>
       <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 5.8 }}><input type="checkbox" checked={selection.sendConfirmation} onChange={(event) => onChange({ ...selection, sendConfirmation: event.target.checked })} />Confirmation</label>

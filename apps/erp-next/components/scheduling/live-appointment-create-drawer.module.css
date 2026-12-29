@@ -128,3 +128,190 @@
   .capacityPanel{bottom:145px;left:12px;right:12px;width:auto;max-height:45dvh}
   .capacityPanel .choiceGrid,.capacityPanel .assignmentGrid{grid-template-columns:1fr}
 }
+
+/* Keep the booking geometry above. The schedule shell supplies the document palette. */
+:global([data-schedule-ui]) .overlay { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .drawer {
+  --muted: var(--sd-dim);
+  --booking-accent: var(--sd-blue);
+  --booking-tint: var(--sd-blue-soft);
+  --booking-badge: var(--sd-primary);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  background: var(--sd-surface);
+}
+:global([data-schedule-ui]) .header,
+:global([data-schedule-ui]) .body {
+  background: linear-gradient(135deg, var(--sd-green-soft), var(--sd-field) 58%, var(--sd-blue-soft));
+}
+:global([data-schedule-ui]) .header h2 { font-weight: 735; letter-spacing: -.034em; }
+:global([data-schedule-ui]) .eyebrow,
+:global([data-schedule-ui]) .footer > div:first-child span {
+  color: var(--sd-green);
+  font-weight: 750;
+}
+:global([data-schedule-ui]) .close { color: var(--sd-dim); background: var(--sd-surface); }
+:global([data-schedule-ui]) .close:enabled:hover { background: var(--danger-soft); color: var(--danger); }
+:global([data-schedule-ui]) .targetCard {
+  --brand: #c3e4ff;
+  color: white;
+  background: var(--sd-navy);
+  border-color: transparent;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .targetCard > div { border-color: #ffffff38; }
+:global([data-schedule-ui]) .targetCard span { font-weight: 700; }
+:global([data-schedule-ui]) .sourceLabel { color: var(--sd-ink); }
+:global([data-schedule-ui]) .sourceOption {
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  box-shadow: 0 2px 3px #16366b08;
+}
+
+/* Reuse the step color for selections and disclosure headers in its column. */
+:global([data-schedule-ui]) .workColumn,
+:global([data-schedule-ui]) .authoritySection {
+  --booking-accent: var(--sd-green);
+  --booking-tint: var(--sd-green-soft);
+  --booking-badge: var(--sd-confirm);
+}
+:global([data-schedule-ui]) .detailsColumn {
+  --booking-accent: var(--sd-purple);
+  --booking-tint: var(--sd-purple-soft);
+  --booking-badge: linear-gradient(145deg, #8763e8, #6840c7);
+}
+:global([data-schedule-ui]) :is(.section, .authoritySection, .projectPicker, .disclosure) {
+  border-color: var(--sd-line);
+  border-radius: 16px;
+  background: var(--sd-surface);
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .section > header,
+:global([data-schedule-ui]) .authorityHeading,
+:global([data-schedule-ui]) .disclosure > summary {
+  border-color: var(--sd-line);
+  background: linear-gradient(110deg, var(--booking-tint), var(--sd-field));
+}
+:global([data-schedule-ui]) .section > header > div > span,
+:global([data-schedule-ui]) .authorityHeading > div > span {
+  font-weight: 720;
+  background: var(--booking-badge);
+  box-shadow: 0 3px 7px color-mix(in srgb, var(--booking-accent) 20%, transparent);
+}
+:global([data-schedule-ui]) .section > header strong,
+:global([data-schedule-ui]) .authorityHeading strong,
+:global([data-schedule-ui]) .disclosure > summary strong {
+  color: var(--sd-ink);
+  font-size: 13px !important;
+  letter-spacing: -.02em;
+}
+:global([data-schedule-ui]) .disclosure > summary::marker,
+:global([data-schedule-ui]) .disclosure > summary:hover strong { color: var(--booking-accent); }
+:global([data-schedule-ui]) .sectionBody > label > span,
+:global([data-schedule-ui]) .formGrid label > span,
+:global([data-schedule-ui]) .projectPicker label > span {
+  color: var(--sd-dim);
+  font-weight: 660;
+  letter-spacing: .035em;
+}
+:global([data-schedule-ui]) .sectionBody > label input,
+:global([data-schedule-ui]) .projectPicker input,
+:global([data-schedule-ui]) .section :is(input[type=number], select, textarea) {
+  color: var(--sd-ink);
+  background: var(--sd-field);
+  border-color: var(--sd-line);
+  border-radius: 10px;
+}
+:global([data-schedule-ui]) :is(.sectionBody, .projectPicker) :is(input, select, textarea):focus {
+  border-color: var(--sd-blue);
+  box-shadow: 0 0 0 3px var(--sd-blue-soft);
+}
+:global([data-schedule-ui]) .section .formGrid [aria-invalid=true] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+:global([data-schedule-ui]) .formGrid [role=alert] { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); }
+:global([data-schedule-ui]) .emptyResult { background: var(--sd-field); }
+:global([data-schedule-ui]) .inlineAction { color: var(--sd-blue); font-weight: 680; }
+:global([data-schedule-ui]) .inlineAction:hover { text-decoration: underline; text-underline-offset: 3px; }
+:global([data-schedule-ui]) :is(.sourceOption, .searchResult, .choice, .preset):enabled:hover {
+  border-color: var(--booking-accent, var(--sd-blue));
+  background: var(--booking-tint, var(--sd-blue-soft));
+}
+:global([data-schedule-ui]) :is(.sourceOptionActive, .selectedResult, .choiceSelected, .presetSelected):enabled {
+  color: var(--booking-accent, var(--sd-blue));
+  border-color: currentColor;
+  background: var(--booking-tint, var(--sd-blue-soft));
+  box-shadow: inset 3px 0 currentColor;
+}
+:global([data-schedule-ui]) .searchResult b {
+  color: var(--sd-blue);
+  background: var(--sd-blue-soft);
+  font-weight: 690;
+}
+:global([data-schedule-ui]) .validateButton:enabled,
+:global([data-schedule-ui]) .selectedResult b { color: white; background: var(--sd-primary); }
+:global([data-schedule-ui]) .validationSuccess > header b { background: var(--sd-confirm); }
+:global([data-schedule-ui]) .quantityRow {
+  background: var(--sd-purple-soft);
+  box-shadow: inset 3px 0 var(--sd-purple);
+}
+:global([data-schedule-ui]) .quantityRow > div > span { color: var(--sd-purple); font-weight: 650; }
+:global([data-schedule-ui]) .footer { box-shadow: 0 -3px 12px #16366b08; }
+:global([data-schedule-ui]) :is(.secondaryButton, .confirmButton) {
+  border-radius: 10px;
+  font-weight: 650;
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .confirmButton:enabled {
+  background: var(--sd-confirm);
+  border-color: transparent;
+  box-shadow: 0 4px 10px #04958429, inset 0 1px #ffffff35;
+}
+:global([data-schedule-ui]) .confirmButton:enabled:hover { filter: brightness(.93); }
+:global([data-schedule-ui]) :is(.confirmButton, .secondaryButton):disabled {
+  color: var(--sd-dim);
+  background: var(--sd-field);
+  opacity: .75;
+}
+:global([data-schedule-ui]) .stepper button:enabled:hover,
+:global([data-schedule-ui]) .secondaryButton:enabled:hover { background: var(--sd-blue-soft); }
+:global([data-schedule-ui]) .drawer button:focus-visible,
+:global([data-schedule-ui]) .sourceOption:focus-visible { outline: 2px solid var(--sd-blue); outline-offset: 1px; }
+:global([data-schedule-ui]) .capacityStatus[data-tone=success] > summary,
+:global([data-schedule-ui]) .assignmentGrid article {
+  background: var(--sd-green-soft);
+  color: var(--sd-green);
+  border-color: color-mix(in srgb, var(--sd-green) 35%, var(--sd-line));
+}
+:global([data-schedule-ui]) .capacityStatus[data-tone=warning] > summary { background: var(--sd-amber-soft); }
+:global([data-schedule-ui]) .capacityStatus[data-tone=error] > summary {
+  color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink));
+  background: var(--danger-soft);
+}
+:global([data-schedule-ui]) .capacityHint { opacity: 1; }
+
+/* The native project budget confirmation sits next to the booking drawer. */
+:global([data-schedule-ui]) .overlay > dialog[aria-labelledby="project-budget-confirmation-title"] {
+  border-color: var(--sd-line);
+  border-radius: 17px;
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) .overlay > dialog[aria-labelledby="project-budget-confirmation-title"] :is(strong, p, button) {
+  font-size: 13px !important;
+}
+:global([data-schedule-ui]) .overlay > dialog[aria-labelledby="project-budget-confirmation-title"] section {
+  background: var(--sd-amber-soft);
+  color: var(--sd-amber);
+  border-radius: 10px;
+}
+:global([data-schedule-ui]) .overlay > dialog[aria-labelledby="project-budget-confirmation-title"] button {
+  border-radius: 10px;
+  font-weight: 650;
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .overlay > dialog[aria-labelledby="project-budget-confirmation-title"] button:last-child {
+  background: var(--sd-amber);
+  color: var(--sd-surface);
+  border-color: transparent;
+}

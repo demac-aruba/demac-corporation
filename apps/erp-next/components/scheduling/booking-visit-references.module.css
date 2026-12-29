@@ -31,3 +31,53 @@
 @media(max-width:600px){.compact :is(textarea,input[type=text]){font-size:16px}.compactNotice{flex-wrap:wrap}.compactNotice .actions{width:100%;justify-content:flex-end}.mediaActions{gap:6px}.mediaActions .button{padding:8px;min-height:44px}}
 
 .compact .files:empty{display:none}.compact.compact label{font-size:12px!important}.compact.compact textarea{min-height:64px}.compact .compactNotice span{font-size:11px!important}.compact .compactNotice button{font-size:10px!important}
+
+/* The editor is also used outside Scheduling. Both versions follow the schedule palette here. */
+:global([data-schedule-ui]) .panel {
+  background: var(--sd-surface);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) :is(.panel, .compact) :is(textarea, input[type=text]) {
+  background: var(--sd-field);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  border-radius: 10px;
+}
+:global([data-schedule-ui]) :is(.panel, .compact) :is(textarea, input[type=text]):focus {
+  border-color: var(--sd-blue);
+  box-shadow: 0 0 0 3px var(--sd-blue-soft);
+}
+:global([data-schedule-ui]) :is(.file, .preview) {
+  background: var(--sd-field);
+  border-color: var(--sd-line);
+  border-radius: 12px;
+}
+:global([data-schedule-ui]) .optional {
+  color: var(--sd-purple);
+  background: var(--sd-purple-soft);
+  border-color: transparent;
+}
+:global([data-schedule-ui]) :is(.button, .gpsAction) {
+  color: var(--sd-blue);
+  background: var(--sd-surface);
+  border-color: var(--sd-line);
+  border-radius: 10px;
+}
+:global([data-schedule-ui]) .button:enabled:hover,
+:global([data-schedule-ui]) .gps summary:hover .gpsAction {
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-blue);
+}
+:global([data-schedule-ui]) .primary:enabled,
+:global([data-schedule-ui]) .compactNotice .button:first-child:enabled {
+  background: var(--sd-confirm);
+  color: white;
+  border-color: transparent;
+}
+:global([data-schedule-ui]) .gps { border-color: var(--sd-line); }
+:global([data-schedule-ui]) .gps summary > svg,
+:global([data-schedule-ui]) .location { color: var(--sd-blue); }
+:global([data-schedule-ui]) :is(.gps small, .hint, .notice) { color: var(--sd-dim); }
+:global([data-schedule-ui]) .compactNotice { background: var(--sd-green-soft); color: var(--sd-ink); }
+:global([data-schedule-ui]) .compactNotice > svg { color: var(--sd-green); }

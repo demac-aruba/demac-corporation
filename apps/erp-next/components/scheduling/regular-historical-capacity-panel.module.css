@@ -12,3 +12,16 @@
 .error,.success{padding:9px;border-radius:8px}
 .error{color:var(--danger);background:var(--danger-soft)}
 .success{color:var(--success);background:var(--success-soft)}
+
+:global([data-schedule-ui]) .identity {
+  background: var(--sd-blue-soft);
+  box-shadow: inset 3px 0 var(--sd-blue);
+}
+:global([data-schedule-ui]) .check input { accent-color: var(--sd-blue); }
+:global([data-schedule-ui]) .boundary {
+  border-color: var(--sd-amber);
+  border-radius: 9px;
+  color: var(--sd-amber);
+  background: var(--sd-amber-soft);
+}
+:global([data-schedule-ui]) .error { color: color-mix(in srgb, var(--danger) 70%, var(--sd-ink)); }

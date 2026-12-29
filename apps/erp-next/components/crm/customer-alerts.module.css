@@ -30,3 +30,41 @@
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
 .history { padding: 10px 0; border-top: 1px solid var(--border); font-size: 12px; }
 @media(max-width: 640px) { .overlay { padding: 8px; }.dialog { padding: 16px; max-height: calc(100dvh - 16px); }.pair { grid-template-columns: 1fr; }.head { flex-wrap: wrap; }.footer .primary { flex: 1; } }
+
+/* AlertDialog is mounted on document.body. Keep the alert palette scoped to Scheduling. */
+:global(body:has([data-schedule-ui])) .overlay {
+  --text: var(--sd-ink);
+  font-family: "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif;
+  background: var(--sd-scrim);
+  --border: var(--sd-line);
+  --muted: var(--sd-dim);
+  --brand: var(--sd-blue);
+  --brand-soft: var(--sd-blue-soft);
+  --warning: var(--sd-amber);
+  --warning-soft: var(--sd-amber-soft);
+}
+:global([data-schedule-ui]) .panel { box-shadow: var(--sd-shadow); }
+:global([data-schedule-ui]) .panel:has(.warning) {
+  border-color: color-mix(in srgb, var(--sd-amber) 35%, var(--sd-line));
+  background: linear-gradient(110deg, var(--sd-amber-soft), var(--sd-surface));
+}
+:global(body:has([data-schedule-ui])) .dialog {
+  background: linear-gradient(var(--sd-blue-soft), var(--sd-surface) 110px);
+  box-shadow: 0 24px 84px #061b3947;
+}
+:global(body:has([data-schedule-ui])) .form :where(input:not([type=checkbox]), select, textarea) {
+  background: var(--sd-field);
+  border-radius: 10px;
+}
+:global(body:has([data-schedule-ui])) :is(.badge, .warning) { color: var(--sd-amber); }
+:global(body:has([data-schedule-ui])) .primary {
+  background: var(--sd-confirm);
+  border-color: transparent;
+  box-shadow: 0 4px 10px #04958429;
+}
+:global(body:has([data-schedule-ui])) .primary:enabled:hover { filter: brightness(.93); }
+:global(body:has([data-schedule-ui])) .button:enabled:hover,
+:global(body:has([data-schedule-ui])) .close:enabled:hover {
+  color: var(--sd-blue);
+  border-color: currentColor;
+}

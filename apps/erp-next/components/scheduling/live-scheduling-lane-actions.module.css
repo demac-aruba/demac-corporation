@@ -488,3 +488,28 @@
 .blockDialog label { display: grid; gap: 0.35rem; }
 .blockDialog input, .blockDialog select { min-width: 0; padding: 0.5rem; font: inherit; }
 .blockDialog button + button { margin-inline-start: 0.5rem; }
+
+:global([data-schedule-ui]) .blockedSlot {
+  background: var(--sd-amber-soft);
+  border-color: color-mix(in srgb, var(--sd-amber) 23%, var(--sd-line));
+  font-size: 12px;
+}
+:global([data-schedule-ui]) .blockedSlot > div:nth-child(2) > strong { color: var(--sd-amber); }
+:global([data-schedule-ui]) .laneAction { background: var(--sd-field); }
+:global([data-schedule-ui]) .laneAction button {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+  color: color-mix(in srgb, var(--danger) 75%, var(--sd-ink));
+}
+:global([data-schedule-ui]) .blockDialog { border-radius: 18px; box-shadow: 0 18px 55px #081d3b44; }
+:global([data-schedule-ui]) .blockDialog::backdrop { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .blockDialog h3 { color: var(--sd-ink); }
+:global([data-schedule-ui]) .blockDialog :is(label, p, input, select, button) { font-size: 13px !important; }
+:global([data-schedule-ui]) .blockDialog :is(select, input) {
+  background: var(--sd-field);
+  color: var(--sd-ink);
+  border: 1px solid var(--sd-line);
+  border-radius: 9px;
+}
+:global([data-schedule-ui]) .blockDialog button:last-child { background: var(--sd-primary); color: white; }
+:global([data-schedule-ui]) .blockDialog [role="alert"] { color: var(--danger); }

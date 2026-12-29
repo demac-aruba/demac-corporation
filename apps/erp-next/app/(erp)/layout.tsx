@@ -3,6 +3,7 @@ import { AccessibilityTextProvider } from '@/components/accessibility/text-size-
 import { AuthGate } from '@/components/auth/auth-gate';
 import { ErpShell } from '@/components/erp-shell';
 import { PerformanceTelemetryProvider } from '@/components/performance/performance-telemetry-provider';
+import '@fontsource-variable/inter/wght.css';
 import '../mobile-shell-fixes.css';
 import { MessagingMonitorProvider } from '@/components/communications/messaging-monitor-provider';
 

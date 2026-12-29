@@ -1,0 +1,293 @@
+/* Portalled customer alerts also need this palette while the schedule is open. */
+body:has([data-schedule-ui]), [data-schedule-ui] {
+  --sd-ink: #102440;
+  --sd-dim: #526984;
+  --sd-line: #d8e4ef;
+  --sd-blue: #105fd9;
+  --sd-blue-soft: #e9f2ff;
+  --sd-green: #007568;
+  --sd-green-soft: #def8f2;
+  --sd-purple: #6540bf;
+  --sd-purple-soft: #f0ebff;
+  --sd-amber: #935303;
+  --sd-amber-soft: #fff3d9;
+  --sd-shadow: 0 4px 14px #173f7010;
+  --sd-primary: linear-gradient(115deg, #0879ee, #1257d5);
+  --sd-confirm: linear-gradient(115deg, #009684, #00766d);
+  --sd-navy: linear-gradient(110deg, #132e52, #1b416a);
+  --sd-field: #f9fbfe;
+  --sd-surface: var(--surface);
+  --sd-scrim: #07193780;
+}
+html[data-theme="dark"] :is(body:has([data-schedule-ui]), [data-schedule-ui]) {
+  --sd-ink: #f4f8fd;
+  --sd-dim: #b2c6df;
+  --sd-line: #2c425c;
+  --sd-blue: #89c1ff;
+  --sd-blue-soft: #163358;
+  --sd-green: #68e4d3;
+  --sd-green-soft: #103b3f;
+  --sd-purple: #ceb7ff;
+  --sd-purple-soft: #342957;
+  --sd-amber: #ffce7c;
+  --sd-amber-soft: #46331f;
+  --sd-shadow: 0 4px 14px #0002;
+  --sd-field: #13253b;
+  --sd-scrim: #040c1bb5;
+}
+
+[data-schedule-ui][class] {
+  --border: var(--sd-line);
+  --text: var(--sd-ink);
+  --muted: var(--sd-dim);
+  --brand: var(--sd-blue);
+  --brand-soft: var(--sd-blue-soft);
+  --success: var(--sd-green);
+  --success-soft: var(--sd-green-soft);
+  --warning: var(--sd-amber);
+  --warning-soft: var(--sd-amber-soft);
+  --purple: var(--sd-purple);
+  background: transparent;
+  color: var(--text);
+  font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -.012em;
+  font-variant-numeric: tabular-nums;
+}
+[data-schedule-ui] :is(button, input, select, textarea) { font-family: inherit; }
+[data-schedule-ui] .lucide { flex-shrink: 0; vertical-align: middle; }
+
+/* The compact schedule continues to own the layout and breakpoints. */
+[data-schedule-ui] [data-schedule-messages] {
+  padding-block: 0;
+  margin-bottom: 3px;
+}
+[data-schedule-messages] > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+  background: var(--sd-surface);
+  border: 1px solid var(--sd-line);
+  border-radius: 14px;
+  padding: 7px 10px;
+  box-shadow: var(--sd-shadow);
+}
+[data-schedule-ui] [data-schedule-messages] strong {
+  margin-right: auto;
+  font-size: 12px !important;
+}
+[data-schedule-messages] strong svg { color: var(--sd-green); margin-right: 4px; }
+[data-schedule-ui] [data-schedule-messages] span {
+  color: var(--sd-green);
+  background: var(--sd-green-soft);
+  font-weight: 650;
+  border-radius: 20px;
+  font-size: 10px !important;
+  padding: 4px 8px;
+}
+[data-schedule-ui] [data-schedule-messages] :is(input, select, button),
+[data-schedule-ui] [data-live-schedule] > header button {
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--sd-field);
+  border: 1px solid var(--sd-line);
+  color: var(--sd-ink);
+  min-height: 32px;
+  min-width: 0;
+  font-size: 11px !important;
+  font-weight: 550;
+}
+[data-schedule-ui] [data-schedule-messages] button,
+[data-schedule-ui] [data-live-schedule] > header button {
+  cursor: pointer;
+  background: var(--sd-surface);
+  font-weight: 650;
+  box-shadow: 0 2px 4px #1a46720a;
+}
+[data-schedule-ui] [data-schedule-messages] [data-send-schedule] {
+  border-color: transparent;
+  background: var(--sd-confirm);
+  color: white;
+  box-shadow: 0 3px 7px #00877929;
+}
+[data-schedule-messages] button svg { margin-right: 5px; }
+[data-schedule-messages] :disabled { opacity: .6; cursor: wait; }
+[data-schedule-ui] [data-live-schedule] { background: transparent; }
+[data-schedule-ui] [data-live-schedule] > header > div:first-child {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+[data-schedule-ui] [data-live-schedule] > header > div:first-child > svg {
+  grid-row: 1 / 3;
+  padding: 9px;
+  margin: 0 11px 0 0;
+  color: white;
+  background: var(--sd-confirm);
+  border-radius: 12px;
+  box-shadow: 0 4px 12px #00977e29;
+}
+[data-schedule-ui] [data-live-schedule] > header h1 {
+  font-size: clamp(20px, 1.6vw, 26px);
+  margin: 0;
+  letter-spacing: -.04em;
+}
+[data-schedule-ui] [data-live-schedule] > header > div:last-child {
+  align-items: center;
+}
+[data-schedule-ui] [data-live-schedule] > header > div:last-child span {
+  font-weight: 650 !important;
+  font-size: 10px !important;
+}
+
+[data-schedule-ui] :is([data-schedule-toolbar], [data-schedule-day], [data-schedule-board], [data-schedule-metrics] article) {
+  box-shadow: var(--sd-shadow);
+}
+[data-schedule-ui] [data-schedule-toolbar] button {
+  font-weight: 680;
+  background: var(--sd-blue-soft);
+  color: var(--sd-blue);
+  border-color: transparent;
+}
+[data-schedule-ui] [data-schedule-toolbar] > div:first-child button {
+  font-size: 17px !important;
+  line-height: 1;
+}
+[data-schedule-ui] [data-schedule-day]:disabled {
+  background: var(--sd-field);
+  opacity: .75;
+}
+[data-schedule-ui] [data-schedule-day][aria-pressed="true"] {
+  --muted: #edf6ff;
+  --surface-3: #ffffff45;
+  --text: white;
+  border-color: transparent;
+  background: var(--sd-primary);
+  box-shadow: 0 4px 10px #1257d528;
+  color: white;
+}
+[data-schedule-day][aria-pressed="true"] > div > b { background: white; color: #1359b6; }
+[data-schedule-day][aria-pressed="true"] > i > em { background: #7dffdf; }
+[data-schedule-ui] [data-schedule-metrics] article {
+  --metric: var(--sd-blue);
+  --tint: var(--sd-blue-soft);
+  background: linear-gradient(110deg, var(--sd-surface) 35%, var(--tint));
+  border-color: color-mix(in srgb, var(--metric) 14%, var(--sd-line));
+}
+[data-schedule-ui] [data-schedule-metrics] article:last-child {
+  --metric: var(--sd-green);
+  --tint: var(--sd-green-soft);
+}
+[data-schedule-ui] [data-schedule-metrics] article > :is(strong, span) { color: var(--metric); }
+[data-schedule-ui] [data-schedule-metrics] article > strong { font-size: 18px !important; }
+[data-schedule-metrics] article > svg {
+  position: absolute;
+  right: 12px;
+  top: calc(50% - 18px);
+  padding: 7px;
+  border-radius: 11px;
+  background: var(--sd-surface);
+  color: var(--metric);
+  box-shadow: var(--sd-shadow);
+}
+
+[data-schedule-ui] [data-schedule-board-header] {
+  background: var(--sd-navy);
+  color: white;
+  border: 0;
+}
+[data-schedule-ui] [data-schedule-board-header] strong { font-size: 13px !important; }
+[data-schedule-board-header] strong svg { margin-right: 4px; }
+[data-schedule-ui] [data-schedule-board-header] span { color: #d3e5fa; }
+[data-schedule-ui] [data-schedule-board-header] > b {
+  color: #9dffdf;
+  background: #16a69440;
+  border: 1px solid #40dbb450;
+  text-align: center;
+}
+[data-schedule-ui] [data-schedule-history-status] {
+  border: none;
+  border-radius: 0;
+  margin-bottom: 0;
+  padding: 7px 12px;
+  font-weight: 600;
+  font-size: 10px;
+}
+[data-schedule-ui] [data-schedule-board-scroll] { background: var(--sd-field); }
+[data-schedule-ui] [data-van-lane] {
+  --van-color: var(--sd-primary);
+  box-shadow: var(--sd-shadow);
+}
+[data-schedule-ui] [data-van-lane]:nth-child(5n+2) { --van-color: var(--sd-confirm); }
+[data-schedule-ui] [data-van-lane]:nth-child(5n+3) { --van-color: linear-gradient(120deg,#8660ec,#6941c8); }
+[data-schedule-ui] [data-van-lane]:nth-child(5n+4) { --van-color: linear-gradient(120deg,#168dc0,#1368a1); }
+[data-schedule-ui] [data-van-lane]:nth-child(5n) { --van-color: linear-gradient(120deg,#5b6cf2,#3f4db6); }
+[data-schedule-ui] [data-van-lane] > header > div > span {
+  flex: none;
+  background: var(--van-color);
+  font-size: 11px !important;
+  font-weight: 750;
+}
+[data-schedule-ui] [data-van-status] {
+  background: var(--sd-green-soft);
+  border-radius: 9px;
+  padding: 4px 6px;
+  letter-spacing: .02em;
+}
+[data-schedule-ui] [data-van-status="off"] { background: var(--danger-soft); }
+[data-schedule-ui] [data-van-status="partial"] { background: var(--sd-amber-soft); }
+[data-schedule-ui] [data-van-lane] > header + div { background: var(--sd-field); }
+[data-schedule-ui] [data-schedule-slot="open"] {
+  background: color-mix(in srgb, var(--sd-green-soft) 45%, var(--sd-surface));
+  border-color: color-mix(in srgb, var(--sd-green) 37%, var(--sd-line));
+}
+[data-schedule-ui] [data-schedule-slot="open"]:hover { border-color: var(--sd-green); }
+[data-schedule-ui] [data-schedule-job] {
+  background: color-mix(in srgb, var(--sd-blue-soft) 75%, var(--sd-surface));
+  border-radius: 9px;
+}
+[data-schedule-ui] [data-schedule-job][data-hold] {
+  border-color: var(--sd-amber);
+  background: var(--sd-amber-soft);
+}
+[data-schedule-ui] [data-schedule-job]:hover { box-shadow: inset 0 0 0 1px var(--sd-blue); }
+[data-schedule-ui] [data-schedule-slots] [data-slot-action] {
+  border-radius: 8px;
+  font-weight: 700;
+  box-shadow: none;
+}
+[data-schedule-ui] [data-schedule-slots] [data-slot-action="book"] {
+  background: var(--sd-primary);
+  border-color: transparent;
+  color: white;
+}
+[data-schedule-ui] [data-schedule-slots] [data-slot-action="block"] {
+  background: var(--sd-amber-soft);
+  color: var(--sd-amber);
+  border-color: color-mix(in srgb, var(--sd-amber) 22%, transparent);
+}
+[data-schedule-ui] [data-schedule-slots] [data-slot-action="support"] {
+  background: var(--sd-purple-soft);
+  color: var(--sd-purple);
+  border-color: color-mix(in srgb, var(--sd-purple) 22%, transparent);
+}
+[data-schedule-ui] :is([data-slot-action], [data-schedule-messages] button, [data-schedule-toolbar] button):hover:enabled {
+  filter: brightness(.95);
+  box-shadow: var(--sd-shadow);
+}
+@media (min-width: 761px) {
+  [data-schedule-ui] :is([data-schedule-toolbar], [data-schedule-week], [data-schedule-board], [data-schedule-metrics]) :is(small, p, span, button) {
+    font-size: 10px !important;
+  }
+  [data-schedule-ui] :is([data-van-lane], [data-schedule-toolbar], [data-schedule-day]) strong {
+    font-size: 11px !important;
+  }
+  [data-schedule-ui] :is([data-van-lane] > header, [data-schedule-job]) strong {
+    font-size: 12px !important;
+  }
+}
+@media (max-width: 760px) {
+  [data-schedule-metrics] article > svg { display: none; }
+  [data-schedule-ui] [data-schedule-messages] :is(input, select, button) { flex: 1 0 auto; }
+}

@@ -1,0 +1,56 @@
+.linkFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, .55fr) minmax(130px, .6fr);
+  gap: 8px;
+}
+
+:global([data-schedule-ui]) :is(.panel, .draft) {
+  --surface-2: var(--sd-purple-soft);
+  --brand: var(--sd-purple);
+  color: var(--sd-ink);
+}
+:global([data-schedule-ui]) .panel { box-shadow: var(--sd-shadow); }
+:global([data-schedule-ui]) :is(.panel, .draft) > div:first-child strong {
+  font-size: 13px !important;
+  color: var(--sd-purple);
+}
+:global([data-schedule-ui]) .hint { font-size: 12px !important; line-height: 1.45; }
+:global([data-schedule-ui]) .draft { container-type: inline-size; }
+:global([data-schedule-ui]) .draft :is(input:not([type=checkbox]), select) {
+  background-color: var(--sd-field);
+  font-weight: 450;
+}
+:global([data-schedule-ui]) .draft label:has(> span) {
+  display: grid;
+  align-content: end;
+  min-width: 0;
+  gap: 6px;
+  font-weight: 600;
+}
+:global([data-schedule-ui]) :is(.panel, .draft) input[type=checkbox] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--sd-green);
+}
+:global([data-schedule-ui]) .recipient > div:first-child,
+:global([data-schedule-ui]) .draft strong { overflow-wrap: anywhere; }
+:global([data-schedule-ui]) .recipient > div:last-child { flex-wrap: wrap; }
+:global([data-schedule-ui]) :is(.panel, .draft) button {
+  font-weight: 650;
+  color: var(--sd-blue);
+  border-radius: 10px;
+}
+:global([data-schedule-ui]) :is(.panel, .draft) button:enabled:hover { border-color: currentColor; }
+:global([data-schedule-ui]) :is(.panel, .draft) button:global(.primary) {
+  background: var(--sd-confirm);
+  color: white;
+  border-color: transparent;
+}
+:global([data-schedule-ui]) :is(.panel, .draft) button:disabled { opacity: .55; cursor: default; }
+
+/* A narrow dialog column still needs room for the full contact selector. */
+@container (max-width: 375px) {
+  :global([data-schedule-ui]) .linkFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :global([data-schedule-ui]) .linkFields > label:first-child { grid-column: 1 / -1; }
+}

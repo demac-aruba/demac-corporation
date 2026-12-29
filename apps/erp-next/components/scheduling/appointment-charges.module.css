@@ -142,3 +142,120 @@
 .hiddenView{display:none}
 
 .paymentActions{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.payment .editPayment{color:var(--charge-blue)}
+
+/* Both appointment dialogs use this tab strip. Other payment surfaces keep their own theme. */
+:global([data-schedule-ui]) .modalOverlay { background: var(--sd-scrim); }
+:global([data-schedule-ui]) .modal {
+  color: var(--sd-ink);
+  background: var(--sd-surface);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .modalHeader {
+  background: linear-gradient(115deg, var(--sd-green-soft), var(--sd-surface) 72%);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .modalHeader h2 { color: var(--sd-ink); }
+:global([data-schedule-ui]) .modalHeader span { color: var(--sd-green); }
+:global([data-schedule-ui]) .modalHeader p { color: var(--sd-dim); }
+:global([data-schedule-ui]) .context {
+  background: var(--sd-navy);
+  color: white;
+  border-color: transparent;
+}
+:global([data-schedule-ui]) .context :is(small, svg) { color: #8eefe0; }
+:global([data-schedule-ui]) .modalTabs { border-color: var(--sd-line); }
+:global([data-schedule-ui]) .modalTabs button {
+  color: var(--sd-dim);
+  border-radius: 10px 10px 0 0;
+}
+:global([data-schedule-ui]) .modalTabs button:enabled:not(.active):hover { background: var(--sd-field); }
+:global([data-schedule-ui]) .modalTabs button.active {
+  color: var(--sd-blue);
+  border-color: currentColor;
+  background: var(--sd-blue-soft);
+}
+:global([data-schedule-ui]) .workspace {
+  --charge-blue: var(--sd-blue);
+  --charge-ink: var(--sd-ink);
+  --charge-border: var(--sd-line);
+}
+:global([data-schedule-ui]) .workspace :is(input, select, textarea) {
+  background: var(--sd-field);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) :is(.workspace label, .metric span, .metric small, .muted, .lineFields small,
+  .heading small, .panelTitle p, .accessStatus, .history small, .auditFooter, .loadingLabel, .table small,
+  .scopeDetails, .payment small, .paymentHint, .priorEstimate, .invoiceConcept small, .invoiceMoney > span) {
+  color: var(--sd-dim);
+}
+:global([data-schedule-ui]) :is(.panel, .overview .metric, .metric, .line) {
+  background: var(--sd-surface);
+  box-shadow: var(--sd-shadow);
+}
+:global([data-schedule-ui]) :is(.summary, .payment, .history li, .footer, .table td) { border-color: var(--sd-line); }
+:global([data-schedule-ui]) .table th { color: white; background: var(--sd-navy); }
+:global([data-schedule-ui]) :is(.workspaceFooter, .compactWorkspace .invoiceLine:nth-child(even), .empty) {
+  background: var(--sd-field);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .empty { color: var(--sd-dim); }
+:global([data-schedule-ui]) .skeletonBar {
+  background-image: linear-gradient(100deg, var(--sd-field) 25%, var(--sd-line) 50%, var(--sd-field) 75%);
+}
+:global([data-schedule-ui]) :is(.hero, .notice, .badge, .btu, .finalTotal, .tile, .overview .metric .tile) {
+  color: var(--sd-blue);
+  background: var(--sd-blue-soft);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) :is(.paymentDetails, .paymentNote, .historyShortcut, .auditFooter svg) {
+  color: var(--sd-blue);
+}
+:global([data-schedule-ui]) :is(.primary, .secondary) { box-shadow: var(--sd-shadow); }
+:global([data-schedule-ui]) .primary {
+  background: var(--sd-confirm);
+  border-color: transparent;
+}
+:global([data-schedule-ui]) .primary:enabled:hover { filter: brightness(1.06); }
+:global([data-schedule-ui]) :is(.secondary, .methods button, .modalHeader button) {
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  background: var(--sd-surface);
+}
+:global([data-schedule-ui]) :is(.secondary:enabled:hover, .methods button:enabled:hover, .methods .selected) {
+  color: var(--sd-blue);
+  border-color: var(--sd-blue);
+  background: var(--sd-blue-soft);
+}
+:global([data-schedule-ui]) .paymentForm {
+  background: var(--sd-field);
+  border-color: var(--sd-line);
+}
+/* Retain the original high-specificity metric tones in both themes. */
+:global([data-schedule-ui]) :is(.violet, .metric.violet span, .metric.violet small) { color: var(--sd-purple) !important; }
+:global([data-schedule-ui]) :is(.green, .metric.green span, .check) { color: var(--sd-green) !important; }
+:global([data-schedule-ui]) :is(.amber, .metric.amber span) { color: var(--sd-amber) !important; }
+:global([data-schedule-ui]) :is(.overview .metric.violet .tile, .tile.violet, .changeTag, .changeExplanation) {
+  background: var(--sd-purple-soft);
+  color: var(--sd-purple);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) :is(.changeExplanation p, .confirmation > span) { color: var(--sd-ink); }
+:global([data-schedule-ui]) :is(.overview .metric.amber .tile, .amber .tile, .paymentStatus, .balanceStrip, .draftStatus) {
+  background: var(--sd-amber-soft);
+  color: var(--sd-amber);
+}
+:global([data-schedule-ui]) .invoicePending { color: var(--sd-amber); }
+:global([data-schedule-ui]) .workspace .invoiceLine:has(.invoicePending) { background: var(--sd-amber-soft); }
+:global([data-schedule-ui]) :is(.overview .metric.green .tile, .green .tile, .tile.green, .success,
+  .successToast, .confirmation, .receivedStrip, .settledStrip, .paidStatus) {
+  background: var(--sd-green-soft);
+  color: var(--sd-green);
+  border-color: var(--sd-line);
+}
+:global([data-schedule-ui]) .error {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--sd-line));
+}
+:global([data-schedule-ui]) :is(.error, .removeLine, .lineHeader button, .payment button:not(.editPayment)) {
+  color: color-mix(in srgb, var(--danger) 65%, var(--sd-ink));
+}
