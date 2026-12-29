@@ -109,6 +109,45 @@ test('equipment suggestions reject parts, supplies, inactive models and labor', 
   assert.equal(itemCapacity(product('unknown', 'SEER 21 220V R32', { sku: 'AD-12' })), undefined);
 });
 
+test('a double condenser coil specification on a complete inverter is not a replacement coil', () => {
+  const model = n => 'Adina Optima | ' + n + '.000 BTU | Double Condenser Coil | 220V | WiFi | 𝗛𝗶𝗴𝗵 𝗲𝗳𝗳𝗶𝗰𝗶𝗲𝗻𝗰𝘆 Inverter | SEER 21';
+  const options = { inventoryUse: 'equipment', category: 'Split Units' };
+  const equipment = [12, 18, 24].map(n => product('unit' + n, model(n), {
+    ...options, sku: 'AD-OPT-' + n + 'K',
+  }));
+  const rejected = [
+    product('part', 'Adina Optima 12K Double Condenser Coil', options),
+    product('replacement', 'Replacement ' + model(12), options),
+    product('coil', 'Double Condenser Coil | Adina Optima Inverter | 12K BTU', options),
+    product('extra', model(12) + ' | Indoor Coil', options),
+    product('coils', model(12) + ' | Indoor Coils', options),
+    product('refrigerant', model(12) + ' | Refrigerant', options),
+    product('capacitor', model(12) + ' | Capacitor', options),
+    product('kit', model(12) + ' | Filter Kit', options),
+    product('category', model(12), { ...options, category: 'Spare Parts' }),
+    product('material', model(12), { ...options, inventoryUse: 'material' }),
+    product('disabled', model(12), { ...options, active: false }),
+    product('untagged', model(12)), service('labor', model(12)),
+  ];
+  const catalog = [...equipment, ...rejected];
+  assert.deepEqual(catalog.filter(isGuidedEquipment), equipment);
+  for (const n of [12, 18, 24, 36]) {
+    const expected = equipment.filter(item => item.id === 'unit' + n);
+    assert.deepEqual(guidedOptions(catalog, { kind: 'sale', btu: n * 1000 }), { matches: expected, options: expected });
+  }
+});
+
+test('workshop coatings only auto-match their split size and keep light commercial manual', () => {
+  const treatments = [12, 18, 24, 36].map(n => service(String(n), n + 'K BTU Split Unit Anti-Corrosive Coating - Workshop',
+    { sku: 'AC-W-' + n + 'K', category: 'Anti-Corrosion Treatments' }));
+  const commercial = service('lc', 'Light Commercial Anti-Corrosive Coating - Workshop');
+  const catalog = [...treatments, commercial];
+  for (const btu of [9000, 12000, 18000, 24000, 36000, 60000]) {
+    const matches = treatments.filter(item => Number(item.id) * 1000 === btu);
+    assert.deepEqual(guidedOptions(catalog, { kind: 'coating', btu }), { matches, options: [...matches, commercial] });
+  }
+});
+
 test('installation method and access are independent, including 5-ton equipment', () => {
   const items = [service('a', 'Instalación estándar 60K Rooftop'), service('b', '60,000 BTU Extended Installation - Roof top'),
     service('c', '60K Rooftop installation'), service('d', 'Back-to-back installation 9-18K · Planta Baja'),
