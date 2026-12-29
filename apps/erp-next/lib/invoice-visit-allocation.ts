@@ -12,25 +12,28 @@ export function invoiceWorkDescription(lines: InvoicePlan['lines']) {
   return Array.from(quantities, ([label, quantity]) => `${quantity} × ${label}`).join('\n');
 }
 
+// Keep mutable crew assignments out of the saved operator notes. The field
+// projection derives them from the current booking, including after a move.
+export function invoiceTechnicianInstructions(number: string, plan: InvoicePlan) {
+  return [`Invoice: ${number}`, ...plan.materials].join('\n');
+}
+
 // The authority assigns complete units from the end of the invoice to
-// support. Give both crews the same instructions without repeating prices.
-export function invoiceTechnicianInstructions(number: string, plan: InvoicePlan, support?: InvoiceSupport) {
-  const details = [`Invoice: ${number}`];
-  if (support) {
-    let minutes = support.starts.length * 60;
-    const primary = [];
-    const helper = [];
-    for (const line of [...plan.lines].reverse()) {
-      const count = Math.min(line.quantity, Math.floor(minutes / line.durationMinutesPerUnit));
-      if (count) helper.unshift({ ...line, quantity: count });
-      if (line.quantity > count) primary.unshift({ ...line, quantity: line.quantity - count });
-      minutes -= count * line.durationMinutesPerUnit;
-    }
-    if (!minutes && primary.length && helper.length) {
-      details.push(`Primary · ${invoiceWorkDescription(primary)}`, `Support · ${invoiceWorkDescription(helper)}`);
-    }
+// support. Preview that distribution separately from technician notes.
+export function invoiceSplitPreview(plan: InvoicePlan, support: InvoiceSupport) {
+  let minutes = support.starts.length * 60;
+  const primary = [];
+  const helper = [];
+  for (const line of [...plan.lines].reverse()) {
+    const count = Math.min(line.quantity, Math.floor(minutes / line.durationMinutesPerUnit));
+    if (count) helper.unshift({ ...line, quantity: count });
+    if (line.quantity > count) primary.unshift({ ...line, quantity: line.quantity - count });
+    minutes -= count * line.durationMinutesPerUnit;
   }
-  return [...details, ...plan.materials].join('\n');
+  if (!minutes && primary.length && helper.length) {
+    return [`Primary · ${invoiceWorkDescription(primary)}`, `Support · ${invoiceWorkDescription(helper)}`];
+  }
+  return [];
 }
 
 // The timetable supplies a proposal. Only the server can identify available

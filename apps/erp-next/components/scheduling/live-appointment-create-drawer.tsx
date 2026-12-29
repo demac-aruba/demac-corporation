@@ -4,7 +4,7 @@ import { useErpDecision } from '../use-erp-decision';
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
 import type { BookingDocument } from '../../lib/document-booking';
-import { invoiceSupportIds, invoiceTechnicianInstructions, invoiceWorkDescription, matchesInvoiceAllocation, type InvoiceSupport } from '../../lib/invoice-visit-allocation';
+import { invoiceSplitPreview, invoiceSupportIds, invoiceTechnicianInstructions, invoiceWorkDescription, matchesInvoiceAllocation, type InvoiceSupport } from '../../lib/invoice-visit-allocation';
 import { BookingTextFields, type BookingTextDraft } from './booking-text-fields';
 import { VisitReferenceEditor } from './booking-visit-references';
 import { BookingChargesEditor } from './appointment-charges';
@@ -1891,6 +1891,9 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
                     <strong>{line.quantity} × {line.label}</strong>
                     <small>{durationLabel(line.durationMinutesPerUnit * line.quantity)}{line.quantity > 1 && ` · ${durationLabel(line.durationMinutesPerUnit)} each`}</small>
                   </div>)}
+                  {invoiceSupport && invoiceSplitPreview(invoicePlan, invoiceSupport).map(detail => (
+                    <small key={detail} style={{ whiteSpace: 'pre-line' }}>{detail}</small>
+                  ))}
                   {invoicePlan.materials.length > 0 && <details className={styles.disclosure}>
                     <summary><strong>Equipment &amp; extras</strong><span>No extra spots</span></summary>
                     <ul>{invoicePlan.materials.map((label, index) => <li key={index}>{label}</li>)}</ul>
@@ -1992,7 +1995,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
                 projectSlots={projectPlan?.scheduledSlots}
                 documentNumber={attachedDocument?.number}
                 defaultInstructions={invoicePlan && attachedDocument
-                  ? invoiceTechnicianInstructions(attachedDocument.number, invoicePlan, invoiceSupport)
+                  ? invoiceTechnicianInstructions(attachedDocument.number, invoicePlan)
                   : attachedDocument ? `${attachedDocument.type === 'invoice' ? 'Invoice' : 'Estimate'}: ${attachedDocument.number}` : selectedProjectTechnicianInstructions}
                 specialBooking={isSpecialBooking}
               />}

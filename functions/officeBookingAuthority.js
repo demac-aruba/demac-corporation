@@ -559,11 +559,15 @@ function createOfficeBookingApi({
       error.code = "unauthenticated";
       throw error;
     }
+    const action = cleanText(request.body?.action, 120);
     let decoded;
     try {
-      const invoiceRequest = request.body?.action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK ||
-        request.body?.data?.sourceInvoice != null;
-      decoded = await verifyIdToken(token, invoiceRequest);
+      // Confirmation refers only to an offer ID. A browser cannot decide
+      // whether a token used to confirm an issued invoice must be current.
+      const checkRevoked = action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK ||
+        action === OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT || action === OFFICE_BOOKING_ACTIONS.CREATE_APPOINTMENT_WITH_TEXT ||
+        action === 'schedule_remaining_work' || request.body?.data?.sourceInvoice != null;
+      decoded = await verifyIdToken(token, checkRevoked);
     } catch (cause) {
       const error = new Error("The Firebase session is invalid or expired.");
       error.code = "unauthenticated";
@@ -578,7 +582,6 @@ function createOfficeBookingApi({
     }
     const profileSnapshot = await db.collection("users").doc(uid).get();
     const profile = profileSnapshot.exists ? profileSnapshot.data() || {} : {};
-    const action = cleanText(request.body?.action, 120);
     const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(action);
     const requireProfile = isBlockAction || action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS
       || action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK || request.body?.data?.sourceInvoice != null

@@ -2,6 +2,7 @@
 
 const { BOOKING_ERROR_CODES, BookingAuthorityError, invoiceReference, hashKey, cleanText } = require('./bookingAuthorityCore');
 const { normalizeCatalogService, serviceItem } = require('./serviceCatalog');
+const { adjustmentBalance, fullyCredited } = require('./commercialAdjustments');
 
 const ROOT = 'commercialWorkspaces/DEMAC';
 
@@ -51,6 +52,23 @@ function invalidCatalog() {
   fail('invoice-service-review', 'Check the active service and visit duration in Services & Products before scheduling.');
 }
 
+function remainingServices(invoice) {
+  const services = invoice.lines.filter(line => line?.kind !== 'product');
+  if (!invoice.adjustments && !invoice.creditedCents) return services;
+  try {
+    adjustmentBalance(invoice);
+    const touched = new Set(invoice.adjustments.flatMap(note =>
+      note.type === 'credit_note' ? note.lines.map(line => line.lineId) : []));
+    // A partial credit is an amount, not a quantity. Never infer units from
+    // money or silently omit a visit in response to a price concession.
+    const kept = services.filter(line => !touched.has(line.id) || !fullyCredited(invoice, line));
+    if (!kept.some(line => touched.has(line.id))) return kept;
+  } catch (error) {
+    if (error?.code !== 'failed-precondition') throw error;
+  }
+  fail('invoice-credit-review', 'Review the credited lines with Finance before scheduling this invoice.');
+}
+
 // Read only service IDs produced by the commercial writer. No keyword, price,
 // marketing choice or generic Scheduling tile establishes the visit duration.
 async function readInvoiceWork({ db, tx, actor, requireOfficeRole, reference, request }) {
@@ -65,10 +83,10 @@ async function readInvoiceWork({ db, tx, actor, requireOfficeRole, reference, re
   if (!sale || sale.type !== 'invoice' || sale.status !== 'issued' || sale.id !== id ||
       sale.number !== id || sale.version !== version || sale.sourceAppointmentId || sale.appointmentId || sale.invoiceId ||
       (sale.creditedCents && sale.creditedCents >= sale.totalCents) ||
-      !sale.customerId || !Array.isArray(sale.lines) || sale.lines.length > 60) {
+      !sale.customerId || !Array.isArray(sale.lines) || sale.lines.length > 60 || sale.lines.some(line => !line)) {
     fail('invoice-unavailable', 'This invoice changed or is unavailable. Reopen it before scheduling.');
   }
-  const services = sale.lines.filter(line => line?.kind !== 'product');
+  const services = remainingServices(sale);
   if (services.some(line => line?.kind !== 'service' || !validId(line.catalogItemId) || !validId(line.id)) ||
       new Set(services.map(line => line.id)).size !== services.length) invalidCatalog();
   const ids = [...new Set(services.map(line => line.catalogItemId))];

@@ -6,7 +6,7 @@ const built = buildSync({
   stdin: { contents: "export * from '../lib/invoice-visit-allocation';", resolveDir: import.meta.dirname },
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
-const { invoiceSupportIds, invoiceWorkDescription, invoiceTechnicianInstructions, matchesInvoiceAllocation } =
+const { invoiceSplitPreview, invoiceSupportIds, invoiceWorkDescription, invoiceTechnicianInstructions, matchesInvoiceAllocation } =
   await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 
 const support = { vanId: 'b', starts: ['09:30', '10:30'] };
@@ -16,15 +16,16 @@ const materials = ['1 × AC', '2 × bracket', '2 × kit', '1 × coating', '2 × 
 
 test('repeat services render as a quantity without merging the authority lines or adding material workload', () => {
   assert.equal(invoiceWorkDescription(lines), '2 × 12K installation · Ground Floor');
-  assert.deepEqual(invoiceTechnicianInstructions('INV-TEST', { lines, materials }, support).split('\n'), [
-    'Invoice: INV-TEST', 'Primary · 1 × 12K installation · Ground Floor',
-    'Support · 1 × 12K installation · Ground Floor', ...materials,
+  assert.deepEqual(invoiceTechnicianInstructions('INV-TEST', { lines, materials }).split('\n'), ['Invoice: INV-TEST', ...materials]);
+  assert.deepEqual(invoiceSplitPreview({ lines, materials }, support), [
+    'Primary · 1 × 12K installation · Ground Floor',
+    'Support · 1 × 12K installation · Ground Floor',
   ]);
   assert.deepEqual(lines.map(line => [line.id, line.quantity]), [['first', 1], ['second', 1]]);
   const mixed = [install, { ...install, label: '18K installation · Rooftop', durationMinutesPerUnit: 180 }];
-  assert.deepEqual(invoiceTechnicianInstructions('INV-TEST', { lines: mixed, materials: [] },
-    { starts: ['08:30', '09:30', '10:30'] }).split('\n'), [
-    'Invoice: INV-TEST', 'Primary · 1 × 12K installation · Ground Floor', 'Support · 1 × 18K installation · Rooftop',
+  assert.deepEqual(invoiceSplitPreview({ lines: mixed, materials: [] },
+    { starts: ['08:30', '09:30', '10:30'] }), [
+    'Primary · 1 × 12K installation · Ground Floor', 'Support · 1 × 18K installation · Rooftop',
   ]);
 });
 

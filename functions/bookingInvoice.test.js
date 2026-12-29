@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { TransactionalFirestore } = require('./test-support/transactionalFirestore');
 const { createOfficeBookingAuthorityFacade } = require('./officeBookingAuthorityFacade');
+const { loadAssignedJob, loadAssignedSchedule, normalizeFieldIdentity } = require('./fieldOperationsAuthorityCore');
 
 const base = 'commercialWorkspaces/DEMAC';
 const ref = { id: 'INV-TEST', version: 2 };
@@ -222,8 +223,7 @@ test('different vans racing for the same invoice commit one visit, cancellation 
   db.write('users/scheduler', { role: 'office' });
   assert.equal((await call('create_appointment_with_text', winning)).status, 403);
   db.write('users/scheduler', { role: 'office', active: true });
-  const original = 'appointments/' + appointmentId;
-  db.write(original, { ...db.read(original), status: 'cancelled' });
+  ok(await call('cancel_appointment', { appointmentId, requestId: 'cancel-invoice', reason: 'Customer request' }));
   const newVisit = ok(await call('create_appointment_with_text', other));
   assert.notEqual(newVisit.appointmentId, appointmentId);
   assert.equal(db.read(base + '/appointmentInvoices/' + appointmentId).invoiceId, ref.id);
@@ -267,4 +267,75 @@ test('a partial follow-up keeps the original invoice and does not create a new f
   assert.equal(next.sourceInvoice.id, ref.id);
   assert.equal(db.read(base + '/appointmentInvoices/' + followUpAppointmentId).invoiceId, ref.id);
   assert.equal((await call('get_invoice_work', ref)).body.error.details.reason, 'invoice-already-booked');
+});
+
+test('a fully credited installation drops from scope, partial or inconsistent credits require review', async () => {
+  const account = { id: 'income', type: 'income' };
+  const lines = ['1', '2'].map(id => ({ ...line(id, 'install'), account, accountId: account.id, totalCents: 12345 }));
+  function adjusted(amount) {
+    const number = 'DEMAC-CN-2026-000001';
+    return { lines, date: '2026-01-01', currency: 'AWG', totalCents: 24690, receivedCents: 0, creditedCents: amount,
+      refundedCents: 0, balanceCents: 24690 - amount, refundDueCents: 0, adjustments: [
+        { id: number, number, type: 'credit_note', invoiceId: ref.id, customerId: 'customer', currency: 'AWG',
+          date: '2026-01-02', createdBy: 'finance', createdAt: '2026-01-02T12:00:00Z', amountCents: amount,
+          receivedCentsAtPosting: 0, reference: 'test', reason: 'One unit cancelled',
+          lines: [{ lineId: '1', amountCents: amount, account }] },
+      ] };
+  }
+  const { plan, call, db } = setup(adjusted(12345));
+  const scope = await plan();
+  assert.equal(scope.requiredSpots, 2);
+  assert.deepEqual(scope.workLines.map(line => line.id), ['2']);
+  for (const patch of [adjusted(5000), { ...adjusted(12345), balanceCents: 0 }, { adjustments: [] }]) {
+    db.write(path, { ...db.read(path), ...patch });
+    assert.equal((await call('get_invoice_work', ref)).body.error.details.reason, 'invoice-credit-review');
+  }
+});
+
+test('confirmation by offer ID checks for revoked tokens even when the browser sends no invoice data', async () => {
+  const { db, call, check } = setup();
+  const booking = reservation(ok(await call('check_availability', await check())));
+  const revoked = createOfficeBookingAuthorityFacade({ db, verifyIdToken: async (token, checkRevoked) => {
+    if (checkRevoked) throw new Error('Revoked');
+    return { uid: token };
+  } });
+  for (const action of ['create_appointment', 'create_appointment_with_text']) {
+    const result = await revoked.handle({ method: 'POST', headers: { authorization: 'Bearer scheduler' },
+      body: { action, data: booking } });
+    assert.equal(result.status, 401);
+  }
+  assert.ok(![...db.store.keys()].some(k => k.startsWith('appointments/')));
+});
+
+test('Field shows only the current van allocation without mutating notes or billing, including after split to solo', async () => {
+  const { call, check, db } = setup({ lines: [line('1', 'install'), { ...line('2', 'install'), label: 'Second Floor installation' }] });
+  const input = await check({ requiredVanId: 'VAN-2' });
+  const { metadata } = ok(await call('check_availability', input));
+  const supportSlotSelections = metadata.supportSlotCandidates
+    .filter(c => c.vanId === 'VAN-3' && ['09:30', '10:30'].includes(c.time)).map(c => c.id);
+  const split = ok(await call('check_availability', { ...input, supportSlotSelections }));
+  const booking = reservation(split);
+  const { appointmentId, workOrderIds } = ok(await call('create_appointment_with_text', booking));
+  const identity = normalizeFieldIdentity({ uid: 'scheduler', profile: { active: true, role: 'office_operator' }, decoded: {} });
+  const jobs = await loadAssignedSchedule(db, identity, day, day);
+  const [primary, helper] = workOrderIds.map(id => jobs.find(job => job.workOrderId === id));
+  assert.equal(primary.technicianInstructions, 'Esta van · 1 × install · Ground Floor\nCheck the brackets');
+  assert.equal(helper.technicianInstructions, 'Esta van · 1 × Second Floor installation\nCheck the brackets');
+  assert.equal((await loadAssignedJob(db, identity, helper.workOrderId)).technicianInstructions, helper.technicianInstructions);
+  assert.equal(primary.plannedWork.length, 2);
+  assert.deepEqual(helper.plannedWork, []);
+  for (const job of [primary, helper]) {
+    assert.equal(job.customerFacingDescription, 'Two installations');
+    assert.equal(db.read('workOrders/' + job.workOrderId).technicianInstructions, 'Check the brackets');
+  }
+  const { sourceInvoice, ...regular } = input;
+  const solo = ok(await call('check_availability', { ...regular, appointmentId, requiredVanId: 'VAN-1',
+    workLines: input.workLines.map(line => ({ ...line, technicianInstructions: 'Check the brackets' })),
+    changeKind: 'customer_reschedule', requestId: 'reschedule-solo-check' }));
+  ok(await call('reschedule_appointment', { ...reservation(solo), appointmentId,
+    changeKind: 'customer_reschedule', reason: 'New time' }));
+  const updated = (await loadAssignedSchedule(db, identity, day, day)).filter(job => job.appointmentId === appointmentId);
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].technicianInstructions, 'Check the brackets');
+  assert.equal(updated[0].plannedWork.length, 2);
 });

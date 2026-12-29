@@ -293,7 +293,7 @@ async function run() {
       await route.fulfill({ headers, json: { url: 'https://example.invalid/fixture.pdf' } });
     });
     testPage = page;
-    page.setDefaultTimeout(9000);
+    page.setDefaultTimeout(Number(process.env.COMMERCIAL_BROWSER_TIMEOUT_MS) || 9000);
     const errors = [];
     page.on('pageerror', (err) => { console.error(err); errors.push(err.message); });
     const button = (name) => page.getByRole('button', { name, exact: true });

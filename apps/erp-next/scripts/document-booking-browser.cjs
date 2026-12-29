@@ -63,8 +63,7 @@ async function main() {
   try {
     const page = await browser.newPage({viewport:{width:1440,height:960}});
     await page.clock.install({time:new Date('2026-09-23T12:00:00Z')});
-    page.setDefaultTimeout(15000);
-    page.on("console", msg=>{ if (msg.type()==="error") console.error(msg.text().slice(0,200)); });
+    page.setDefaultTimeout(Number(process.env.BOOKING_BROWSER_TIMEOUT_MS) || 15000);
     const errors = [];
     page.on('pageerror', e => { errors.push(e.message); console.error(e.message); });
     let doc, readOnly = false, newVersion = false, invalidOffer = false, closedWeek = false;
@@ -88,7 +87,7 @@ async function main() {
         const ok = data => route.fulfill({json:{ok:true,data}});
         if (action === 'list_accounts') return ok({permissions:{canSell:true}});
         if (action === 'list_documents') return ok({documents:[doc]});
-        if (action === 'get_document' && data.id === doc.id) return ok({document:newVersion ? {...doc,version:2} : doc, stock:[]});
+        if (action === 'get_document' && data.id === doc.id) return ok({document:newVersion && page.url().includes('/scheduling/') ? {...doc,version:2} : doc, stock:[]});
       }
       if (url.pathname === '/officeBookingAuthority') {
         if (action === 'list_internal_blocks') {
@@ -192,7 +191,9 @@ async function main() {
     await choice(/Van 2 .*2 spots.*Van 3 .*2 spots/).click();
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Confirm appointment'&&!b.disabled));
     assert.deepEqual(checks.at(-1).supportSlotSelections,['spot-0','spot-1']);
-    assert.match(await instructions.inputValue(),/Primary · 1 × .*\nSupport · 1 × /);
+    await page.getByText(/Primary · 1 × 12K/).waitFor();
+    await page.getByText(/Support · 1 × 12K/).waitFor();
+    assert.doesNotMatch(await instructions.inputValue(), /Primary ·|Support ·/);
     await button('Close').click();
     invalidOffer = true;
     await button('Find two vans').click();
@@ -242,7 +243,9 @@ async function main() {
     await open('estimate');
     newVersion = true;
     await schedule.click();
-    await page.getByText(/Could not verify this document/).waitFor();
+    await page.getByText(/Could not verify this document/).waitFor().catch(async err=>{
+      console.error(page.url(), (await page.locator('body').innerText()).slice(0,520)); throw err;
+    });
     await button('Cancel').click();
     await button('BOOK').click();
     assert.equal(await instructions.inputValue(),'');
