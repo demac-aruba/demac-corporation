@@ -32,7 +32,8 @@ const floorServices = [
   { id: 'deepSecond12', name: 'Split Deep Cleaning 12K · Second Floor', basePrice: 195 },
 ];
 const catalog = [
-  { id: 'optima', name: 'Adina Optima 12K BTU', active: true, itemType: 'Producto', inventoryUse: 'equipment', basePrice: 699 },
+  { id: 'optima', name: 'Adina Optima | 12.000 BTU | Double Condenser Coil | 220V | WiFi | 𝗛𝗶𝗴𝗵 𝗲𝗳𝗳𝗶𝗰𝗶𝗲𝗻𝗰𝘆 Inverter | SEER 21',
+    active: true, itemType: 'Producto', inventoryUse: 'equipment', category: 'Split Units', basePrice: 699 },
   { id: 'coat', name: 'Workshop anti-corrosive coating 12K', active: true, itemType: 'Servicio', basePrice: 190 },
   { id: 'standardMount', name: 'Standard brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 35 },
   { id: 'heavyMount', name: 'Heavy Duty brackets', active: true, itemType: 'Producto', inventoryUse: 'material', basePrice: 175 },
