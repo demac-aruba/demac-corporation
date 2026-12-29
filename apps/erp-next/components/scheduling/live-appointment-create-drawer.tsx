@@ -4,6 +4,7 @@ import { useErpDecision } from '../use-erp-decision';
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
 import type { BookingDocument } from '../../lib/document-booking';
+import { invoiceSupportIds, invoiceTechnicianInstructions, invoiceWorkDescription, matchesInvoiceAllocation, type InvoiceSupport } from '../../lib/invoice-visit-allocation';
 import { BookingTextFields, type BookingTextDraft } from './booking-text-fields';
 import { VisitReferenceEditor } from './booking-visit-references';
 import { BookingChargesEditor } from './appointment-charges';
@@ -82,6 +83,7 @@ import { useBookingDialog } from './use-booking-dialog';
 import styles from './live-appointment-create-drawer.module.css';
 
 export type LiveBookingTarget = {
+  invoiceSupport?: InvoiceSupport;
   restDayOvertime?: boolean;
   dateKey: string;
   vanId: string;
@@ -359,10 +361,12 @@ function sameStringArray(left: string[], right: string[]) {
 }
 
 export function LiveAppointmentCreateDrawer({ target, documentSource, availableSlotStarts, mode = 'standard', onClose, onCreated, onAvailabilityConflict, onSendSupport, support }: Props) {
+  const invoicePlan = documentSource?.type === 'invoice' ? documentSource.plan : undefined;
+  const invoiceSupport = invoicePlan && target.invoiceSupport;
   const [supportActive, setSupportActive] = useState(Boolean(support));
   useEffect(() => { if (support?.target) setSupportActive(true); }, [support?.target]);
   const { principal } = useAuth();
-  const canScheduleProjects = principal.active && principal.capabilities.has('projects.schedule');
+  const canScheduleProjects = !invoicePlan && principal.active && principal.capabilities.has('projects.schedule');
   const canManageProjects = principal.active && principal.capabilities.has('projects.view') && principal.capabilities.has('projects.manage');
   const ask = useErpDecision(`${principal.userId}:${principal.active}:${principal.capabilities.has('scheduling.manage')}:${canScheduleProjects}:${canManageProjects}:${target.dateKey}:${target.start}:${target.vanId}`);
   const projectAccessRef = useRef({ uid: principal.userId, canSchedule: canScheduleProjects, canManage: canManageProjects });
@@ -464,7 +468,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   );
 
   useEffect(() => {
-    if (supportActive) return;
+    if (supportActive || invoicePlan) return;
     if (!backdatedTarget) {
       setBackdatingAcknowledged(false);
       return;
@@ -482,7 +486,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
       else setBackdatingAcknowledged(true);
     });
     return () => { current = false; };
-  }, [ask, backdatedTarget, backdatingAcknowledged, supportActive]);
+  }, [ask, backdatedTarget, backdatingAcknowledged, supportActive, invoicePlan]);
 
   const refreshReferences = useCallback(async () => {
     const referenceLoadEpoch = referenceLoadEpochRef.current + 1;
@@ -526,7 +530,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
     const referenceLoadEpoch = referenceLoadEpochRef.current + 1;
     referenceLoadEpochRef.current = referenceLoadEpoch;
     setLoading(true);
-    setPresetsLoading(true);
+    setPresetsLoading(!invoicePlan);
     setLoadErrors({});
     const reportError = (scope: ReferenceLoadScope, message: string) => {
       if (!active) return;
@@ -568,7 +572,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         }
       });
 
-    const presetTask = withOneTransientRetry(() => listOfficeBookingPresets())
+    const presetTask = invoicePlan ? null : withOneTransientRetry(() => listOfficeBookingPresets())
       .then((presetResult) => {
         if (!active) return;
         setPresets(presetResult.presets.filter((preset) => preset.active !== false));
@@ -585,7 +589,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
 
     void Promise.allSettled([masterTask, contactTask, presetTask]);
     return () => { active = false; };
-  }, []);
+  }, [invoicePlan]);
 
   useEffect(() => {
     if (isAfterHours || !canScheduleProjects) {
@@ -711,10 +715,10 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   const attachedDocument = documentState === 'attached' && matchesDocument ? documentSource : undefined;
   useEffect(() => {
     if (!documentSource) return;
-    if (documentState === 'attached' && !matchesDocument) setDocumentState('removed');
+    if (documentState === 'attached' && !matchesDocument) setDocumentState(documentSource.plan ? 'invalid' : 'removed');
     if (documentState !== 'waiting' || loading || loadErrors.master) return;
     if (isAfterHours || appointmentSource !== 'service' || supportActive || customerId || propertyId) {
-      setDocumentState('removed');
+      setDocumentState(documentSource.plan ? 'invalid' : 'removed');
       return;
     }
     const { customerId: client, propertyId: site } = documentSource;
@@ -730,7 +734,10 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
     supportActive, customerId, propertyId, references.clients, references.properties]);
   const presetById = useMemo(() => new Map(presets.map((preset) => [preset.id, preset])), [presets]);
   const projectWorkPreset = presets.find((preset) => isOtherPreset(preset));
-  const selectedPresets = projectMode
+  const selectedPresets: OfficeBookingPreset[] = invoicePlan
+    ? invoicePlan.lines.map(line => ({ id: line.presetId, serviceId: line.serviceId, label: line.label,
+      durationMinutesPerUnit: line.durationMinutesPerUnit, durationMode: 'per_unit', active: true, source: 'service_catalog' }))
+    : projectMode
     ? (projectWorkPreset ? [projectWorkPreset] : [])
     : workLines.map((line) => presetById.get(line.presetId)).filter((preset): preset is OfficeBookingPreset => Boolean(preset));
   const projectDailySlotLimit = selectedProject?.slotsPerWorkDay ?? 6;
@@ -750,8 +757,9 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
     ? `${selectedProject.name} · ${selectedProject.type}${selectedProjectPhase ? ` · ${selectedProjectPhase.name}` : ''}.`
     : '';
   const autoDescription = useMemo(
-    () => projectMode ? projectWorkDescription : automaticCustomerDescription(workLines, presetById),
-    [presetById, projectMode, projectWorkDescription, workLines],
+    () => invoicePlan ? invoiceWorkDescription(invoicePlan.lines)
+      : projectMode ? projectWorkDescription : automaticCustomerDescription(workLines, presetById),
+    [invoicePlan, presetById, projectMode, projectWorkDescription, workLines],
   );
 
   useEffect(() => {
@@ -820,10 +828,12 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
       ? Math.max(60, line.manualDurationMinutes ?? 60)
       : preset.durationMinutesPerUnit * line.quantity);
   }, 0);
-  const estimatedMinutes = projectMode ? projectPlan?.scheduledHours ? projectPlan.scheduledHours * 60 : 0 : serviceEstimatedMinutes;
+  const estimatedMinutes = invoicePlan ? invoicePlan.requiredSpots * 60 : projectMode ? projectPlan?.scheduledHours ? projectPlan.scheduledHours * 60 : 0 : serviceEstimatedMinutes;
   const totalQuantity = projectMode ? (projectPlan ? 1 : 0) : workLines.reduce((sum, line) => sum + line.quantity, 0);
   const serviceWorkSignature = workLines.map((line) => `${line.presetId}:${line.quantity}:${line.manualDurationMinutes ?? ''}`).join('|');
-  const workSignature = projectMode
+  const workSignature = invoicePlan
+    ? JSON.stringify(['invoice', invoicePlan.id, invoicePlan.version, invoicePlan.workToken, invoiceSupport])
+    : projectMode
     ? `project:${projectId}:${projectPhaseId || 'general'}:${projectPlan?.scheduledHours ?? ''}:${projectPlan?.scheduledSlots ?? ''}:${projectPlan?.remainingHoursBefore ?? ''}:${projectWorkPreset?.id ?? ''}`
     : serviceWorkSignature;
   const effectiveRecipientSelections = useMemo(
@@ -868,7 +878,10 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
     ?? null;
   const allocatedPrimarySpots = selectedValidatedOption ? optionPrimaryAssignment(selectedValidatedOption)?.slots : undefined;
   const remainingSpots = availableSpots === undefined ? null : Math.max(0, availableSpots - (allocatedPrimarySpots ?? requiredSpots));
-  const workloadLabel = estimatedMinutes ? `${durationLabel(estimatedMinutes)}${remainingSpots ? ` · ${remainingSpots} remaining` : ''}` : 'Add work';
+  const invoiceAllocation = invoicePlan && (invoiceSupport
+    ? `${requestTarget.vanName} · ${durationLabel((invoicePlan.requiredSpots - invoiceSupport.starts.length) * 60)} + ${invoiceSupport.vanName} · ${durationLabel(invoiceSupport.starts.length * 60)}`
+    : `${requestTarget.vanName} · ${durationLabel(estimatedMinutes)}`);
+  const workloadLabel = invoicePlan ? durationLabel(estimatedMinutes) : estimatedMinutes ? `${durationLabel(estimatedMinutes)}${remainingSpots ? ` · ${remainingSpots} remaining` : ''}` : 'Add work';
   const displayAllocationOption = activeValidation
     ? selectedValidatedOption
     : supportSlotCandidates.length ? null : selectedCapacityOption;
@@ -892,7 +905,10 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   useEffect(() => {
     setBudgetConfirmation(current => current?.signature === budgetSignature ? current : null);
   }, [budgetSignature]);
-  const workValid = projectMode
+  const workValid = invoicePlan
+    ? Boolean(attachedDocument && invoicePlan.lines.length && invoicePlan.requiredSpots > 0
+      && !isSpecialBooking && !backdatedTarget && principal.active && principal.capabilities.has('scheduling.manage'))
+    : projectMode
     ? Boolean(selectedProject
       && projectWorkPreset
       && projectPlan
@@ -1129,6 +1145,9 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   };
 
   const workRequestLines = useCallback((): OfficeBookingWorkLine[] => {
+    if (invoicePlan) {
+      return invoicePlan.lines.map(({ id, presetId, serviceId, quantity }) => ({ id, presetId, serviceId, quantity }));
+    }
     if (projectMode && selectedProject && projectWorkPreset && projectPlan) {
       return [{
         id: `project-${selectedProject.id}-${selectedProjectPhase?.id || 'general'}`,
@@ -1148,7 +1167,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         ...(isOtherPreset(preset) ? { manualDurationMinutes: line.manualDurationMinutes } : {}),
       };
     });
-  }, [presetById, projectMode, projectPlan, projectWorkPreset, selectedProject, selectedProjectPhase, workLines]);
+  }, [invoicePlan, presetById, projectMode, projectPlan, projectWorkPreset, selectedProject, selectedProjectPhase, workLines]);
 
   const validateTarget = useCallback(async (automatic = false) => {
     if (!automatic && automaticValidationTimerRef.current !== null) {
@@ -1196,7 +1215,8 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         : current;
     });
     try {
-      const result = await checkOfficeCreateAvailability({
+      const availabilityInput = {
+        ...(invoicePlan ? { sourceInvoice: { id: invoicePlan.id, version: invoicePlan.version, workToken: invoicePlan.workToken } } : {}),
         ...(projectMode && selectedProject?.serverVersion ? { project: { id: selectedProject.id, phaseId: selectedProjectPhase?.id || 'GENERAL-PROJECT-WORK', version: selectedProject.serverVersion } } : {}),
         requestId: createOfficeLifecycleRequestId('schedule-create-check'),
         customerId: selectedCustomer.id,
@@ -1210,13 +1230,33 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         recipientSelections: effectiveRecipientSelections,
         notes: `${backdatedTarget ? 'Backdated work recorded' : 'Created'} from LIVE Scheduling slot ${requestTarget.vanId} ${requestTarget.dateKey} ${requestTarget.start}.${projectMode && selectedProject ? ` Project preview link: ${selectedProject.projectNumber} (${selectedProject.id})${selectedProjectPhase ? `, phase ${selectedProjectPhase.name} (${selectedProjectPhase.id})` : ', no phase required'}.` : ''}`,
         ...(backdatedTarget ? { bookingMode: 'backdated' as const, backdatingAcknowledged: true } : {}),
-      }, requestController.signal);
+      };
+      const expectedUid = invoicePlan ? principal.userId : undefined;
+      let result = await checkOfficeCreateAvailability(availabilityInput, requestController.signal, expectedUid);
       if (requestEpoch !== validationEpochRef.current || offerSignatureRef.current !== validationOfferSignature) return;
 
-      const exactOptions = result.options.filter((option) => optionMatchesTarget(option, requestTarget));
+      if (invoiceSupport) {
+        const supportIds = invoiceSupportIds(invoiceSupport, supportCandidatesFromMetadata(result.metadata));
+        if (supportIds) {
+          result = await checkOfficeCreateAvailability({
+            ...availabilityInput, requestId: createOfficeLifecycleRequestId('schedule-create-check'),
+            supportSlotSelections: supportIds,
+          }, requestController.signal, expectedUid);
+          if (requestEpoch !== validationEpochRef.current || offerSignatureRef.current !== validationOfferSignature) return;
+        }
+      }
+
+      const exactOptions = result.options.filter((option) => optionMatchesTarget(option, requestTarget)
+        && (!invoicePlan || matchesInvoiceAllocation(option, invoicePlan.requiredSpots, invoiceSupport)));
+      if (invoicePlan && (!result.available || !result.offer || !exactOptions.length)) {
+        setValidated(null);
+        setAuthorityError('The selected vans or time cannot cover the invoice. Return to the schedule to select another allocation.');
+        void onAvailabilityConflict?.();
+        return;
+      }
       let overtimeProposal: RestDayOvertimeProposal | null = null;
       // This explicit office alternative never changes ordinary offers or automatic availability.
-      if (!projectMode && !backdatedTarget && !exactOptions.some(option => option.assignments.length === 1)) {
+      if (!invoicePlan && !projectMode && !backdatedTarget && !exactOptions.some(option => option.assignments.length === 1)) {
         try {
           const prepared = await prepareCapacityOvertime({
             requestId: createOfficeLifecycleRequestId('capacity-overtime-preview'),
@@ -1238,7 +1278,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           availableSpots: Number(summary.availableSpots), primarySpots: Number(summary.primarySpots),
           workloadSupport: result.metadata?.workloadSupport === true });
       }
-      const candidates = supportCandidatesFromMetadata(result.metadata);
+      const candidates = invoicePlan ? [] : supportCandidatesFromMetadata(result.metadata);
       const candidateIds = new Set(candidates.map((candidate) => candidate.id));
       const nextMinSlots = metadataNumber(result.metadata, 'supportMinSlots');
       const nextMaxSlots = metadataNumber(result.metadata, 'supportMaxSlots');
@@ -1294,7 +1334,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
       if (validationAbortRef.current === requestController) validationAbortRef.current = null;
       if (requestEpoch === validationEpochRef.current) setChecking(false);
     }
-  }, [dwellingId, requesterId, accessContactId, locationReady, backdatedTarget, backdatingAcknowledged, capacitySignature, effectiveRecipientSelections, isSpecialBooking, offerSignature, onAvailabilityConflict, projectMode, projectPlanState.error, requestTarget, selectedCustomer, selectedProject, selectedProjectPhase, selectedProperty, selectedSupportSlotIds, workRequestLines, workValid]);
+  }, [invoicePlan, invoiceSupport, principal.userId, dwellingId, requesterId, accessContactId, locationReady, backdatedTarget, backdatingAcknowledged, capacitySignature, effectiveRecipientSelections, isSpecialBooking, offerSignature, onAvailabilityConflict, projectMode, projectPlanState.error, requestTarget, selectedCustomer, selectedProject, selectedProjectPhase, selectedProperty, selectedSupportSlotIds, workRequestLines, workValid]);
 
   useEffect(() => {
     const capacityChanged = automaticValidationCapacityRef.current !== capacitySignature;
@@ -1521,7 +1561,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         offerVersion,
         optionId: option.id,
         ...(backdatedTarget ? { bookingMode: 'backdated' as const, backdatingAcknowledged: true } : {}),
-      });
+      }, invoicePlan ? principal.userId : undefined);
       setBookingRecovery(null);
       const projectLinked = projectBookingRequested && projectAccessRef.current.canSchedule
         ? await saveProjectBookingLink({
@@ -1559,7 +1599,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   };
 
   const holdBooking = async (acknowledgedBudget?: string, draft = readBookingText()) => {
-    if (!draft) return;
+    if (!draft || invoicePlan) return;
     if (!await customerAlerts.checkBeforeBooking()) return;
     if ((chargeDraft || chargeTab) && !chargesInput?.quoteToken) { setAuthorityError('Revisa la proyección actualizada antes de reservar.'); setChargeTab(true); return; }
     if (chargesInput?.payment) { setAuthorityError("Confirma la cita para registrar el anticipo, o desmarca el anticipo antes de crear la reserva temporal."); setChargeTab(true); return; }
@@ -1634,7 +1674,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
   const busy = loading || masterSaving || saving || holding || referencesUploading || customerAlerts.checking;
   const dialogRef = useBookingDialog(onClose, busy || Boolean(bookingRecovery), !supportActive);
   const capacityDetailsRef = useRef<HTMLDetailsElement>(null);
-  const capacityActionRequired = Boolean(workloadOverflow || activeCapacityOvertime || supportSlotCandidates.length || (capacityValidation && capacityValidation.options.length > 1));
+  const capacityActionRequired = !invoicePlan && Boolean(workloadOverflow || activeCapacityOvertime || supportSlotCandidates.length || (capacityValidation && capacityValidation.options.length > 1));
   useEffect(() => {
     if (capacityActionRequired && capacityDetailsRef.current) capacityDetailsRef.current.open = true;
   }, [capacityActionRequired]);
@@ -1656,8 +1696,8 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         <header className={styles.header}>
           <div>
             <span className={styles.eyebrow}>Booking Authority · {isRestDayOvertime ? 'Weekly rest · Overtime' : isAfterHours ? 'After-Hours / Emergency' : 'Canonical Scheduling'}</span>
-            <h2>{isRestDayOvertime ? 'New overtime appointment' : isAfterHours ? 'New after-hours appointment' : 'New appointment'}</h2>
-            <p>{isRestDayOvertime ? 'Book work during the selected Van’s weekly rest. Confirm the full workload and estimated finish before reserving overtime.' : isAfterHours
+            <h2>{invoicePlan ? `Schedule ${documentSource?.number}` : isRestDayOvertime ? 'New overtime appointment' : isAfterHours ? 'New after-hours appointment' : 'New appointment'}</h2>
+            <p>{invoicePlan ? 'Review the invoice work and confirm the visit after capacity has been checked.' : isRestDayOvertime ? 'Book work during the selected Van’s weekly rest. Confirm the full workload and estimated finish before reserving overtime.' : isAfterHours
               ? 'Use the same canonical customer, property, contacts and work-selection flow as every appointment. The selected Van receives one extra open-ended job from 5:00 PM onward.'
               : canScheduleProjects
                 ? 'Create a Regular Booking or select an existing Project. Customer, property, work and Van time are validated together before anything is committed.'
@@ -1673,11 +1713,13 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
             {isAfterHours ? (
               <div><label htmlFor="after-hours-start" style={{ display: 'block', color: 'var(--brand)', fontSize: '12px', fontWeight: 950, letterSpacing: '.07em' }}>START · 5:00 PM OR LATER</label><input id="after-hours-start" style={{ width: '100%', boxSizing: 'border-box', marginTop: 3, border: '1px solid var(--border)', borderRadius: 7, padding: '5px 7px', color: 'var(--text)', background: 'var(--surface)', fontSize: '14px' }} type="time" min="17:00" value={requestedStart} onChange={(event) => { setRequestedStart(event.target.value); resetCapacityValidation(); }} /></div>
             ) : <div><span>START</span><strong>{formatTime(requestTarget.start)}</strong></div>}
-            <div><span>{isSpecialBooking ? 'WORK RULE' : 'OPEN BLOCK'}</span><strong>{isRestDayOvertime ? 'Weekly rest · scheduled overtime' : isAfterHours ? 'Extra job · open-ended until field completion' : `${formatTime(requestTarget.start)}–${formatTime(requestTarget.end)}`}</strong></div>
+            {invoicePlan ? <div><span>WORKLOAD</span><strong>{durationLabel(estimatedMinutes)}</strong></div> :
+            <div><span>{isSpecialBooking ? 'WORK RULE' : 'OPEN BLOCK'}</span><strong>{isRestDayOvertime ? 'Weekly rest · scheduled overtime' : isAfterHours ? 'Extra job · open-ended until field completion' : `${formatTime(requestTarget.start)}–${formatTime(requestTarget.end)}`}</strong></div>}
           </section>
 
         </div>
 
+        {!invoicePlan && <>
         <div className={styles.sourceBar} inert={busy || Boolean(bookingRecovery)}>
           {!isAfterHours ? (
             <section className={styles.sourceSection}>
@@ -1700,17 +1742,20 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
         </div>
 
         <nav className={chargeStyles.modalTabs} aria-label="Secciones de la cita"><button type="button" className={!chargeTab ? chargeStyles.active : ''} disabled={busy || Boolean(bookingRecovery)} onClick={() => setChargeTab(false)}><ChargeIcon name="calendar"/>Datos de la cita</button><button type="button" className={chargeTab ? chargeStyles.active : ''} disabled={busy || Boolean(bookingRecovery)} onClick={() => { setChargeDraft(current => bookingChargeDraft(chargeSeeds, current) || null); setChargeTab(true); }}><ChargeIcon name="receipt"/>Importes y pagos</button>{chargeDraft || chargeTab ? <button type="button" disabled={busy || Boolean(bookingRecovery)} onClick={() => { setChargeDraft(null); setChargeTab(false); }}>Descartar importes</button> : null}</nav>
+        </>}
         <div className={styles.body} inert={saving || holding || customerAlerts.checking || Boolean(bookingRecovery)}>
 
           {attachedDocument && selectedCustomer && <div className={styles.authorityIdle} role="status"
             style={{ display: 'grid', gap: 3, marginBottom: 10, background: 'var(--brand-soft)', color: 'var(--text)', borderRadius: 10 }}>
             <strong>{attachedDocument.number} · {customerLabel(selectedCustomer)}</strong>
-            <span>{!selectedProperty && 'Select the service property. '}Choose the work below. The document number is an internal reference only.</span>
+            <span>{!selectedProperty && 'Select the service property. '}{invoicePlan ? invoiceAllocation : 'Choose the work below. The document number is an internal reference only.'}</span>
             <strong>{attachedDocument.type === 'invoice'
               ? 'Already invoiced. Record payments on the original invoice. Do not issue a second invoice for this visit.'
               : 'Convert this estimate to an invoice only once.'}</strong>
           </div>}
-          {documentState === 'invalid' && <div className={styles.errorBox} role="alert">The document customer or property could not be verified in CRM. Nothing was prefilled.</div>}
+          {documentState === 'invalid' && <div className={styles.errorBox} role="alert">The document customer or property could not be verified in CRM. {invoicePlan ? 'Close this window and review the invoice before scheduling.' : 'Nothing was prefilled.'}</div>}
+          {invoicePlan && backdatedTarget && <div className={styles.errorBox} role="alert">That start time has already passed. Select a future opening.</div>}
+          {invoicePlan && authorityError && <div className={styles.errorBox} role="alert">{authorityError}</div>}
           {documentState === 'removed' && <div className={styles.authorityIdle} role="status">Document reference removed. This booking is now independent.</div>}
           {loadError ? <div className={styles.errorBox} role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}><span>{loadError}</span><button type="button" className={styles.secondaryButton} onClick={() => { pendingProjectSiteRefreshRef.current = ''; void refreshReferences().catch(() => undefined); }}>Retry customer data</button></div> : null}
           {chargeTab && authorityError ? <div className={styles.errorBox} role="alert">{authorityError}</div> : null}
@@ -1719,7 +1764,9 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
 
 
 
-          <div className={styles.columns} style={chargeTab ? { display: 'none' } : undefined}>
+          {invoicePlan && !attachedDocument
+            ? documentState === 'waiting' && !loadErrors.master && <p role="status">Verifying the invoice customer and property…</p>
+            : <div className={styles.columns} style={chargeTab ? { display: 'none' } : undefined}>
           <div className={styles.identityColumn} data-booking-column="identity">
                 {projectMode ? (
                   <div className={styles.projectPicker}>
@@ -1752,9 +1799,14 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
                 ) : null}
 
           <section className={styles.section}>
-            <header><div><span>{isAfterHours ? '1' : '2'}</span><strong>Customer</strong><small>{projectMode ? 'The selected Project supplies its canonical CRM customer.' : 'Search canonical CRM records or register a new customer.'}</small></div></header>
+            <header><div><span>{isAfterHours || invoicePlan ? '1' : '2'}</span><strong>Customer</strong><small>{invoicePlan ? 'Linked from the invoice.' : projectMode ? 'The selected Project supplies its canonical CRM customer.' : 'Search canonical CRM records or register a new customer.'}</small></div></header>
             <div className={styles.sectionBody}>
-              {projectMode ? (
+              {invoicePlan && selectedCustomer ? (
+                <div className={styles.lockedIdentity}>
+                  <strong>{customerLabel(selectedCustomer)}</strong>
+                  <small>{text(selectedCustomer.phone) || text(selectedCustomer.whatsapp) || 'No phone'}</small>
+                </div>
+              ) : projectMode ? (
                 selectedCustomer ? <div className={styles.lockedIdentity}><span>LINKED FROM PROJECT</span><strong>{customerLabel(selectedCustomer)}</strong><small>{text(selectedCustomer.phone) || text(selectedCustomer.whatsapp) || 'No phone'} · Customer cannot be changed while this Project is selected.</small></div>
                   : <div className={styles.emptyResult}>Select a Project that is linked to a canonical CRM customer.</div>
               ) : <>
@@ -1781,21 +1833,26 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           </section>
 
           <section className={styles.section}>
-            <header><div><span>{isAfterHours ? '2' : '3'}</span><strong>Service property</strong><small>{projectMode && selectedProject?.siteId ? 'The selected Project supplies its canonical Service Property.' : 'Appointments always point to a real property belonging to the selected customer.'}</small></div></header>
+            <header><div><span>{isAfterHours || invoicePlan ? '2' : '3'}</span><strong>Service property</strong><small>{projectMode && selectedProject?.siteId ? 'The selected Project supplies its canonical Service Property.' : 'Appointments always point to a real property belonging to the selected customer.'}</small></div></header>
             <div className={styles.sectionBody}>
               {customerAlerts.notice}
               {selectedCustomer ? (
                 <>
-                  <div className={styles.choiceGrid}>
+                  {invoicePlan && documentSource?.propertyId && selectedProperty ?
+                    <div className={styles.lockedIdentity}>
+                      <strong>{propertyLabel(selectedProperty)}</strong>
+                      <small>{[text(selectedProperty.address), text(selectedProperty.operationalZone) || text(selectedProperty.zone)].filter(Boolean).join(' · ') || 'Area not specified'}</small>
+                    </div>
+                    : <div className={styles.choiceGrid}>
                     {customerProperties.map((property) => (
                       <button type="button" key={property.id} disabled={Boolean(projectMode && (!selectedProject?.siteId || property.id !== selectedProject.siteId))} aria-pressed={property.id === propertyId} className={`${styles.choice} ${property.id === propertyId ? styles.choiceSelected : ''}`} onClick={() => { setPropertyId(property.id); setRecipientSelections([]); resetCapacityValidation(); }}>
                         <strong>{propertyLabel(property)}</strong><span>{text(property.address) || 'No address'}</span><small>{text(property.operationalZone) || text(property.zone) || 'Area not specified'}</small>
                       </button>
                     ))}
-                  </div>
+                  </div>}
                   {!customerProperties.length ? <div className={styles.emptyResult}>This customer has no active service property yet.</div> : null}
                   {projectMode && selectedProject && !selectedProject.siteId ? <div className={styles.previewBoundary}><strong>Project update required:</strong> this Project has no linked Service Property. Open the Project, use Edit Project to link its canonical property, then return to Scheduling.</div> : null}
-                  {!projectMode ? <button type="button" className={styles.inlineAction} onClick={openPropertyEditor}>＋ Add property</button> : null}
+                  {!projectMode && !(invoicePlan && documentSource?.propertyId) ? <button type="button" className={styles.inlineAction} onClick={openPropertyEditor}>＋ Add property</button> : null}
                   {selectedProperty ? <>
                     <PropertyLocations key={`${customerId}:${propertyId}`} customerId={customerId} propertyId={propertyId} contacts={references.contacts} customerName={customerLabel(selectedCustomer)} booking selectedId={dwellingId}
                       onSelect={(id) => { setDwellingId(id); setAccessContactId(''); setRecipientSelections([]); resetCapacityValidation(); }}
@@ -1826,9 +1883,20 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           </div>
           <div className={styles.workColumn} data-booking-column="work">
           <section className={styles.section}>
-            <header><div><span>{isAfterHours ? '3' : '4'}</span><strong>Work & allocation</strong><small>{projectMode ? 'Choose the Project slots to reserve in the crew schedule.' : 'Quick booking services come from Services & Products. Click a tile to add work; click it again to increase quantity.'}</small></div></header>
+            <header><div><span>{isAfterHours || invoicePlan ? '3' : '4'}</span><strong>Work & allocation</strong><small>{invoicePlan ? 'Service quantities and time come from the invoice and catalog.' : projectMode ? 'Choose the Project slots to reserve in the crew schedule.' : 'Quick booking services come from Services & Products. Click a tile to add work; click it again to increase quantity.'}</small></div></header>
             <div className={styles.sectionBody}>
-              {projectMode ? (
+              {invoicePlan ? (
+                <div style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
+                  {invoicePlan.lines.map(line => <div className={styles.lockedIdentity} key={line.id}>
+                    <strong>{line.quantity} × {line.label}</strong>
+                    <small>{durationLabel(line.durationMinutesPerUnit * line.quantity)}{line.quantity > 1 && ` · ${durationLabel(line.durationMinutesPerUnit)} each`}</small>
+                  </div>)}
+                  {invoicePlan.materials.length > 0 && <details className={styles.disclosure}>
+                    <summary><strong>Equipment &amp; extras</strong><span>No extra spots</span></summary>
+                    <ul>{invoicePlan.materials.map((label, index) => <li key={index}>{label}</li>)}</ul>
+                  </details>}
+                </div>
+              ) : projectMode ? (
                 selectedProject ? (
                   <div className={styles.projectWorkPanel}>
                     <div className={styles.projectWorkHeading}>
@@ -1909,12 +1977,12 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           </div>
           <div className={styles.detailsColumn} data-booking-column="details">
           <section className={styles.section}>
-            <header><div><span>5</span><strong>Work details & visit</strong><small>Review the workload and information for the customer and technicians.</small></div></header>
+            <header><div><span>{invoicePlan ? '4' : '5'}</span><strong>Work details & visit</strong><small>Review the workload and information for the customer and technicians.</small></div></header>
             <div className={styles.sectionBody}>
               <div className={styles.quantityRow}>
                 {projectMode ? <div><span>Project task</span><strong>{selectedProjectPhase?.name || selectedProject?.type || '—'}</strong></div> : null}
                 <div><span>{projectMode ? 'Planned Project slots' : 'Estimated workload'}</span><strong>{isRestDayOvertime ? `${Math.ceil(estimatedMinutes / 60)} overtime slots` : projectPlan ? `${projectPlan.scheduledSlots} slot${projectPlan.scheduledSlots === 1 ? '' : 's'}` : workloadLabel}</strong></div>
-                <div><span>{isAfterHours ? 'After-hours execution' : 'Scheduled allocation'}</span><strong>{isAfterHours ? 'Open-ended until field completion' : projectMode ? bookingBudgetPlan && selectedProject ? projectSlotLabel(bookingBudgetPlan.scheduledHours, selectedProject.slotDurationMinutes) : '—' : allocationDurationLabel(selectedValidatedOption ?? selectedCapacityOption, estimatedMinutes)}</strong></div>
+                <div><span>{isAfterHours ? 'After-hours execution' : 'Scheduled allocation'}</span><strong>{invoiceAllocation || (isAfterHours ? 'Open-ended until field completion' : projectMode ? bookingBudgetPlan && selectedProject ? projectSlotLabel(bookingBudgetPlan.scheduledHours, selectedProject.slotDurationMinutes) : '—' : allocationDurationLabel(selectedValidatedOption ?? selectedCapacityOption, estimatedMinutes))}</strong></div>
               </div>
               {!projectAccessRevoked && <BookingTextFields
                 key={`${appointmentSource}:${projectId}`}
@@ -1923,7 +1991,9 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
                 projectMode={projectMode}
                 projectSlots={projectPlan?.scheduledSlots}
                 documentNumber={attachedDocument?.number}
-                defaultInstructions={attachedDocument ? `${attachedDocument.type === 'invoice' ? 'Invoice' : 'Estimate'}: ${attachedDocument.number}` : selectedProjectTechnicianInstructions}
+                defaultInstructions={invoicePlan && attachedDocument
+                  ? invoiceTechnicianInstructions(attachedDocument.number, invoicePlan, invoiceSupport)
+                  : attachedDocument ? `${attachedDocument.type === 'invoice' ? 'Invoice' : 'Estimate'}: ${attachedDocument.number}` : selectedProjectTechnicianInstructions}
                 specialBooking={isSpecialBooking}
               />}
             </div>
@@ -1935,7 +2005,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           </details>
           </div>
 
-          </div>
+          </div>}
           {chargeTab ? <BookingChargesEditor key={`${customerId}:${propertyId}:${projectId}:${projectPhaseId}:${appointmentSource}`} seeds={chargeSeeds} value={chargeDraft} onChange={setChargeDraft} disabled={busy || Boolean(bookingRecovery)}/> : null}
         </div>
 
@@ -1946,7 +2016,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
             <button type="button" className={styles.confirmButton} disabled={busy || projectWriteBlocked}
               onClick={() => void bookingRecovery.retry()}>Recuperar reserva original</button>
           </div> : <>
-          <div><span>{isRestDayOvertime ? 'WEEKLY REST · OVERTIME' : isAfterHours ? 'AFTER-HOURS APPOINTMENT' : projectMode ? 'PROJECT BOOKING' : 'REGULAR BOOKING'}</span><strong>{requestTarget.vanName} · {formatTime(requestTarget.start)} · {isAfterHours ? 'Open-ended' : projectMode ? bookingBudgetPlan && selectedProject ? projectSlotLabel(bookingBudgetPlan.scheduledHours, selectedProject.slotDurationMinutes) : '—' : allocationDurationLabel(selectedValidatedOption ?? selectedCapacityOption, estimatedMinutes)}</strong></div>
+          <div><span>{invoicePlan ? documentSource?.number : isRestDayOvertime ? 'WEEKLY REST · OVERTIME' : isAfterHours ? 'AFTER-HOURS APPOINTMENT' : projectMode ? 'PROJECT BOOKING' : 'REGULAR BOOKING'}</span><strong>{requestTarget.vanName} · {formatTime(requestTarget.start)} · {isAfterHours ? 'Open-ended' : projectMode ? bookingBudgetPlan && selectedProject ? projectSlotLabel(bookingBudgetPlan.scheduledHours, selectedProject.slotDurationMinutes) : '—' : allocationDurationLabel(selectedValidatedOption ?? selectedCapacityOption, estimatedMinutes)}</strong></div>
           <div className={styles.footerActions}>
             <details className={styles.capacityStatus} data-booking-capacity data-tone={capacityTone} ref={capacityDetailsRef}>
               <summary aria-label={`Capacity validation: ${capacityLabel}`}><span aria-hidden="true">{capacityTone === 'success' ? '✓' : capacityTone === 'error' ? '!' : capacityTone === 'warning' ? '!' : '◷'}</span><strong>{capacityLabel}</strong><span className={styles.capacityHint}>Details</span></summary>
@@ -1971,7 +2041,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
           <section className={styles.authoritySection}>
             <div className={styles.authorityHeading}><div><span>5</span><strong>{backdatedTarget ? 'Historical capacity validation' : 'Live capacity validation'}</strong><small>{requestTarget.vanName} stays the primary/responsible van. Booking Authority validates automatically as the complete workload changes; final transaction validation still runs on confirm or hold.</small></div><button type="button" className={styles.validateButton} disabled={busy || checking || !selectedCustomer || !selectedProperty || !workValid || (backdatedTarget && !backdatingAcknowledged)} onClick={() => void validateTarget(false)}>{checking ? 'Checking…' : backdatedTarget ? 'Recheck history' : 'Recheck now'}</button></div>
 
-            {workloadOverflow ? <div className={styles.errorBox} role="alert">
+            {!invoicePlan && workloadOverflow ? <div className={styles.errorBox} role="alert">
               <strong>La carga supera los spots disponibles de {requestTarget.vanName}.</strong>
               <p>{durationLabel(estimatedMinutes)} de trabajo · {currentCapacity?.primarySpots} spots utilizables desde el inicio seleccionado. Selecciona quién puede apoyar y en qué horario, o acepta continuar sin apoyo con posible overtime cuando esté disponible.</p>
               {!supportSlotCandidates.length && !activeCapacityOvertime ? <p>No hay una asignación válida para esta carga. Selecciona otra van, hora o fecha.</p> : null}
@@ -2103,10 +2173,10 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
               </div>
             </details>
             <button type="button" className={styles.secondaryButton} disabled={busy} onClick={onClose}>Cancel</button>
-            {!isSpecialBooking && !backdatedTarget ? <button type="button" className={styles.secondaryButton} style={{ color: 'var(--warning, #b45309)', borderColor: 'var(--warning, #f59e0b)' }} disabled={!selectedValidatedOption || busy || checking || projectWriteBlocked} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void holdBooking()}>{holding ? 'Holding…' : 'Temporary hold'}</button> : null}
+            {!invoicePlan && !isSpecialBooking && !backdatedTarget ? <button type="button" className={styles.secondaryButton} style={{ color: 'var(--warning, #b45309)', borderColor: 'var(--warning, #f59e0b)' }} disabled={!selectedValidatedOption || busy || checking || projectWriteBlocked} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void holdBooking()}>{holding ? 'Holding…' : 'Temporary hold'}</button> : null}
             <button type="button" className={styles.confirmButton} disabled={isSpecialBooking
               ? busy || projectWriteBlocked || !locationReady || !selectedCustomer || !selectedProperty || !workValid || (isAfterHours && !validAfterHoursStart(requestTarget.start))
-              : (!selectedValidatedOption && !activeCapacityOvertime) || busy || checking || projectWriteBlocked || (backdatedTarget && !backdatingAcknowledged)} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void confirmBooking()}>{saving ? 'Confirming…' : isRestDayOvertime ? 'Review and confirm overtime' : isAfterHours ? `Create for ${requestTarget.vanName}` : backdatedTarget ? 'Save backdated appointment' : activeCapacityOvertime && !selectedValidatedOption ? 'Revisar posible overtime' : 'Confirm appointment'}</button>
+              : (invoicePlan && !workValid) || (!selectedValidatedOption && !activeCapacityOvertime) || busy || checking || projectWriteBlocked || (backdatedTarget && !backdatingAcknowledged)} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void confirmBooking()}>{saving ? 'Confirming…' : isRestDayOvertime ? 'Review and confirm overtime' : isAfterHours ? `Create for ${requestTarget.vanName}` : backdatedTarget ? 'Save backdated appointment' : activeCapacityOvertime && !selectedValidatedOption ? 'Revisar posible overtime' : 'Confirm appointment'}</button>
           </div>
           </>}
         </footer>

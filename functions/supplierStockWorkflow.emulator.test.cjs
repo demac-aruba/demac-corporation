@@ -136,8 +136,13 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal(invoice.totalCents, 100400);
     for (const saleLine of invoice.lines) {
       const inputs = { invoiceId: invoice.id, lineId: saleLine.id, locationId: VAN };
-      await write('update_invoice_stock', { ...inputs, operation: 'reserve', expectedStockVersion: 0 });
-      await write('update_invoice_stock', { ...inputs, operation: 'deliver', expectedStockVersion: 1, recipient: 'Destinatario demo' });
+      const warehouseHeld = saleLine.catalogItemId === 'split';
+      if (warehouseHeld) {
+        assert.equal((await counts('split', 'product'))[WH].reserved, 1);
+        await write('update_invoice_stock', { ...inputs, operation: 'release', expectedStockVersion: 1, reason: 'Use van stock' });
+      }
+      await write('update_invoice_stock', { ...inputs, operation: 'reserve', expectedStockVersion: warehouseHeld ? 2 : 0 });
+      await write('update_invoice_stock', { ...inputs, operation: 'deliver', expectedStockVersion: warehouseHeld ? 3 : 1, recipient: 'Destinatario demo' });
     }
     await write('record_invoice_payment', {
       invoiceId: invoice.id, expectedVersion: invoice.version,
@@ -209,7 +214,9 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     assert.equal((await weeklyFunds()).equipment.netDueCents, 27540);
 
     const warehouseSale = { invoiceId: secondInvoice.id, lineId: secondInvoice.lines[0].id, locationId: WH };
-    await write('update_invoice_stock', { ...warehouseSale, operation: 'reserve', expectedStockVersion: 0 });
+    assert.equal((await counts('cassette', 'product'))[WH].reserved, 1);
+    await assert.rejects(write('update_invoice_stock', { ...warehouseSale, operation: 'reserve', expectedStockVersion: 0 }),
+      { code: 'stock_version' });
     await write('update_invoice_stock', { ...warehouseSale, operation: 'deliver', expectedStockVersion: 1, recipient: 'Cliente demo' });
     assert.equal((await counts('cassette', 'product'))[WH].onHand, 0);
     assert.equal((await weeklyFunds()).equipment.netDueCents, 27540);
@@ -284,8 +291,10 @@ test('supplier bill, receipts, mixed warehouse transfer and final consumption re
     const nextSale = await billAndCollect('split', 'residential-split', '1500', 'DEMO-SPLIT-2');
     assert.equal((await weeklyFunds()).equipment.netDueCents, null);
     const delivery = { invoiceId: nextSale.id, lineId: nextSale.lines[0].id, locationId: VAN };
-    await write('update_invoice_stock', { ...delivery, operation: 'reserve', expectedStockVersion: 0 });
-    await write('update_invoice_stock', { ...delivery, operation: 'deliver', expectedStockVersion: 1, recipient: 'Cliente demo' });
+    assert.equal((await counts('split', 'product'))[WH].reserved, 1);
+    await write('update_invoice_stock', { ...delivery, operation: 'release', expectedStockVersion: 1, reason: 'Use van stock' });
+    await write('update_invoice_stock', { ...delivery, operation: 'reserve', expectedStockVersion: 2 });
+    await write('update_invoice_stock', { ...delivery, operation: 'deliver', expectedStockVersion: 3, recipient: 'Cliente demo' });
     assert.equal((await weeklyFunds()).equipment.netDueCents, 87540);
   } finally { await db.terminate(); }
 });

@@ -227,6 +227,7 @@ function hasLegacyMoney(record) {
     || ['paid','amountPaid','totalPaid','amount'].some(key => record[key] !== undefined && record[key] !== null && record[key] !== '' && Number(record[key]) !== 0);
 }
 async function legacyBlocker({ db, get, appointment, appointmentId }) {
+  if (appointment.sourceInvoice) return 'Trabajo facturado. Registra cobros y cambios en la factura original.';
   // Guard original legacy financial evidence; never import it as zero or silently
   // create a second balance beside an existing invoice/receipt.
   if (hasLegacyMoney(appointment)) return 'Esta cita tiene importes o documentos anteriores. Contabilidad debe conciliarlos antes de usar el nuevo registro.';
@@ -316,6 +317,8 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
       const actor = await actorFor(value => transaction.get(value), db, uid);
       const snapshot = await transaction.get(ref);
       if (!snapshot.exists) fail('not_found', 'La cita ya no existe.', 404);
+      if (snapshot.data().sourceInvoice) fail('appointment_already_invoiced',
+        'Trabajo facturado. Registra cobros y cambios en la factura original.', 409);
       return changeEditing({ db, transaction, appointmentId, action, actor, sessionId: data.editSessionId, token: data.editToken, now: clock(),
         fenceVersion: () => {
           const current = validateState(snapshot.data().jobCharges);
@@ -357,6 +360,8 @@ function createAppointmentCharges({ db, clock = () => new Date() }) {
         if (replay.data().fingerprint !== fingerprint) fail('idempotency_conflict', 'La solicitud ya se usó con otros datos.', 409);
         return { success: true, replayed: true, state: appointment.jobCharges || null };
       }
+      if (appointment.sourceInvoice) fail('appointment_already_invoiced',
+        'Trabajo facturado. Registra cobros y cambios en la factura original.', 409);
       const edit = await get(editingRef(db, appointmentId));
       assertEditing(edit.exists ? edit.data() : null, actor, data.editSessionId, data.editToken, clock());
       if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion !== current.version) fail('charge_conflict', 'Otro operador actualizó los importes. Recarga antes de guardar.', 409);

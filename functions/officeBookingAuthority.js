@@ -49,6 +49,7 @@ const OFFICE_BOOKING_ROLES = Object.freeze([
 ]);
 const OFFICE_BOOKING_ACTIONS = Object.freeze({
   LIST_PRESETS: "list_presets",
+  GET_INVOICE_WORK: "get_invoice_work",
   LIST_APPOINTMENT_ATTRIBUTION: "list_appointment_attribution",
   LIST_SCHEDULE_HISTORY: "list_schedule_history",
   LIST_CONTACT_DIRECTORY: "list_contact_directory",
@@ -169,6 +170,7 @@ function bookingRequestFromOffice(data = {}) {
   }));
   return normalizeBookingRequest({
     project: data.project,
+    sourceInvoice: data.sourceInvoice,
     customerId: data.customerId,
     propertyId: data.propertyId,
     dwellingId: data.dwellingId,
@@ -527,7 +529,7 @@ function createOfficeBookingApi({
   if (!db || typeof db.collection !== "function") throw new Error("A Firestore-compatible db is required.");
   if (typeof verifyIdToken !== "function") throw new Error("verifyIdToken is required.");
   const provider = require('./projectBookingLinks').withProjectBookingLinks({ db, provider: schedulingProvider || createSchedulingProvider({ db }) });
-  const authority = bookingAuthority || createBookingAuthority({ db, availabilityProvider: provider });
+  const authority = bookingAuthority || createBookingAuthority({ db, availabilityProvider: provider, requireOfficeRole });
   const notifications = appointmentNotificationService || createAppointmentNotificationService({ db });
   let lifecycle = lifecycleAuthority;
   let operationalMove = operationalMoveAuthority;
@@ -559,7 +561,9 @@ function createOfficeBookingApi({
     }
     let decoded;
     try {
-      decoded = await verifyIdToken(token);
+      const invoiceRequest = request.body?.action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK ||
+        request.body?.data?.sourceInvoice != null;
+      decoded = await verifyIdToken(token, invoiceRequest);
     } catch (cause) {
       const error = new Error("The Firebase session is invalid or expired.");
       error.code = "unauthenticated";
@@ -577,6 +581,7 @@ function createOfficeBookingApi({
     const action = cleanText(request.body?.action, 120);
     const isBlockAction = INTERNAL_BLOCK_ACTIONS.has(action);
     const requireProfile = isBlockAction || action === OFFICE_BOOKING_ACTIONS.SWAP_APPOINTMENTS
+      || action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK || request.body?.data?.sourceInvoice != null
       || action === OFFICE_BOOKING_ACTIONS.UPDATE_APPOINTMENT_TEXT
       || (action === OFFICE_BOOKING_ACTIONS.GET_APPOINTMENT && request.body?.data?.includeText === true)
       || action === OFFICE_BOOKING_ACTIONS.GET_CHANGE_RECIPIENTS || action === OFFICE_BOOKING_ACTIONS.SEND_CHANGE_NOTIFICATION
@@ -1217,6 +1222,11 @@ function createOfficeBookingApi({
       const locations = createPropertyLocationService({ db });
       return action === 'list_property_locations' ? locations.list(data) : locations.save(data, identity);
     }
+    if (action === OFFICE_BOOKING_ACTIONS.GET_INVOICE_WORK) {
+      return db.runTransaction(tx => require('./bookingInvoice').readInvoiceWork({
+        db, tx, actor, requireOfficeRole, reference: data,
+      }));
+    }
     if (action === OFFICE_BOOKING_ACTIONS.LIST_PRESETS) return listPresets();
     if (action === OFFICE_BOOKING_ACTIONS.LIST_APPOINTMENT_ATTRIBUTION) return listAppointmentAttribution(data);
     if (action === OFFICE_BOOKING_ACTIONS.LIST_SCHEDULE_HISTORY) {
@@ -1238,6 +1248,11 @@ function createOfficeBookingApi({
     if (action === OFFICE_BOOKING_ACTIONS.CHECK_AVAILABILITY) {
       const requestId = officeRequestId(data.requestId);
       let request = bookingRequestFromOffice(data);
+      if (request.sourceInvoice && (!data.requiredVanId || !data.requestedDate || !data.requestedTime ||
+          data.appointmentId || data.sourcePartialAppointmentId || data.bookingMode ||
+          data.changeKind || request.project)) {
+        throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, 'Choose a new regular visit for this invoice.');
+      }
       let lifecycleAppointment;
       if (cleanText(data.appointmentId || data.sourcePartialAppointmentId, 180)) {
         const existing = await db.collection('appointments').doc(cleanText(data.appointmentId || data.sourcePartialAppointmentId, 180)).get();
@@ -1469,7 +1484,7 @@ function getDefaultApi() {
     const db = getFirestore();
     defaultApi = createOfficeBookingApi({
       db,
-      verifyIdToken: (token) => getAuth().verifyIdToken(token),
+      verifyIdToken: (token, revoked) => getAuth().verifyIdToken(token, revoked),
     });
   }
   return defaultApi;
@@ -1490,6 +1505,7 @@ exports.officeBookingAuthority = onRequest(
   },
 );
 
+module.exports.requireOfficeRole = requireOfficeRole;
 module.exports.OFFICE_BOOKING_API_VERSION = OFFICE_BOOKING_API_VERSION;
 module.exports.OFFICE_BOOKING_ACTIONS = OFFICE_BOOKING_ACTIONS;
 module.exports.OFFICE_BOOKING_ROLES = OFFICE_BOOKING_ROLES;

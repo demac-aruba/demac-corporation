@@ -264,7 +264,9 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           );
           return;
         }
-        setNotice(result.adjustment?.number
+        setNotice(command.action === 'reserve_invoice_products'
+          ? doc.number + ' · Warehouse availability checked. Review Product Delivery below.'
+          : result.adjustment?.number
           ? result.adjustment.number + (command.action === 'issue_credit_note'
             ? ' · Credit note issued.'
             : ' · Refund recorded.')
@@ -448,7 +450,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
         <DocumentDetail
           key={selected.document.id + ':' + selected.document.version}
           nextAction={nextAction}
-          schedule={canSchedule && access.canSell && canScheduleDocument(selected.document) ? () => {
+          schedule={canSchedule && access.canSell && !selected.bookedAppointmentId && !selected.bookingWarning && canScheduleDocument(selected.document) ? () => {
             if (lock || reading || !active()) return;
             try {
               startDocumentBooking(window.sessionStorage, uid, selected.document);
@@ -470,7 +472,7 @@ function Workspace({ type, uid, changeCollection, canSchedule, allowShell }: {
           reload={() => void readDocument(selected.document.id)}
         />
       )}
-      {!showEditor && !deferredRegister.current && !changeCollection && access?.canSell && <OfferHistory records={records} />}
+      {!showEditor && !(selected && type === 'invoice') && !deferredRegister.current && !changeCollection && access?.canSell && <OfferHistory records={records} />}
       {!showEditor && !deferredRegister.current && <section className={changeCollection ? styles.panel : register.panel}>
         <div className={changeCollection ? styles.panelHead : register.toolbar}>
           <h2>{type === 'invoice' ? 'Invoice Register' : 'Estimate Register'}</h2>

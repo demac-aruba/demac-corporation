@@ -9,7 +9,7 @@ const {
 const { createBookingAuthority } = require("./bookingAuthorityFirestore");
 const { createSchedulingProvider } = require("./bookingAuthoritySchedulingProvider");
 const { withProjectBookingLinks } = require("./projectBookingLinks");
-const { createOfficeBookingApi } = require("./officeBookingAuthority");
+const { createOfficeBookingApi, requireOfficeRole } = require("./officeBookingAuthority");
 const { createPartialCompletionAuthority } = require("./bookingPartialCompletion");
 
 const RECORD_PARTIAL_COMPLETION = "record_partial_completion";
@@ -65,7 +65,7 @@ function createOfficeBookingPartialWrapper({ db, verifyIdToken } = {}) {
   // This authority is injected into the Office API, so its provider must already
   // include Project authorization and atomic links before the authority is built.
   const provider = withProjectBookingLinks({ db, provider: createSchedulingProvider({ db }) });
-  const bookingAuthority = createBookingAuthority({ db, availabilityProvider: provider });
+  const bookingAuthority = createBookingAuthority({ db, availabilityProvider: provider, requireOfficeRole });
   const api = createOfficeBookingApi({
     db,
     verifyIdToken,
@@ -147,7 +147,7 @@ function getDefaultWrapper() {
   if (!defaultWrapper) {
     defaultWrapper = createOfficeBookingPartialWrapper({
       db: getFirestore(),
-      verifyIdToken: (token) => getAuth().verifyIdToken(token),
+      verifyIdToken: (token, revoked) => getAuth().verifyIdToken(token, revoked),
     });
   }
   return defaultWrapper;

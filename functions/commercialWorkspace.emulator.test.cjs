@@ -49,7 +49,10 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     assert.deepEqual(await call('get_customer_balance', customer),
       { ...customer, invoiceCount: 1, amountDueCents: 75000, refundDueCents: 0 });
     const physical={invoiceId:invoice.id,lineId:invoice.lines[0].id,locationId:'WH-MAIN',operation:'reserve',expectedStockVersion:0};
-    await write('update_invoice_stock',physical);
+    assert.equal(converted[0].stock.length, 1);
+    assert.deepEqual(converted[0].stock, converted[1].stock);
+    assert.equal((await db.doc('commercialProductStock/product').get()).data().balances['WH-MAIN'].reserved, 1);
+    await assert.rejects(write('update_invoice_stock',physical), { code: 'stock_version' });
     await write('update_invoice_stock',{...physical,operation:'deliver',expectedStockVersion:1,recipient:'Recepción de prueba'});
     await assert.rejects(write('update_invoice_stock',{...physical,lineId:invoice.lines[1].id}),{code:'product_line_required'});
     const {expense}=await write('save_expense',{expectedVersion:0,currency:'AWG',date:day,supplier:'Proveedor de prueba',reference:'BILL-1',lines:[
@@ -83,6 +86,18 @@ test('estimate, invoice, collection, mixed purchase, physical stock and monthly 
     const sale = { ...input, quoteToken:quote.quoteToken };
     const issued = await Promise.all([write('create_invoice',sale),write('create_invoice',sale)]);
     assert.deepEqual(issued.map(r=>r.document.number).sort(),['INV-2028','INV-2029']);
+    assert.equal((await db.doc('commercialProductStock/product').get()).data().balances['WH-MAIN'].reserved, 2);
+    const repeatedSale = { ...input, lines: [input.lines[0], input.lines[0]] };
+    const repeatedSaleQuote = await call('quote_document', repeatedSale);
+    const partial = await write('create_invoice', { ...repeatedSale, quoteToken: repeatedSaleQuote.quote.quoteToken });
+    assert.deepEqual(partial.stockReview.map(r => r.reason), ['insufficient_stock', 'insufficient_stock']);
+    for (const sale of issued) await write('update_invoice_stock', { invoiceId: sale.document.id,
+      lineId: sale.stock[0].lineId, expectedStockVersion: 1, operation: 'release', reason: 'Warehouse change' });
+    const batch = { invoiceId: partial.document.id, expectedVersion: 1 };
+    const recovered = await Promise.all([write('reserve_invoice_products', batch), write('reserve_invoice_products', batch)]);
+    assert.deepEqual(recovered[0].stock, recovered[1].stock);
+    assert.equal(new Set(recovered[0].stock.map(line => line.reservationId)).size, 2);
+    assert.equal((await db.doc('commercialProductStock/product').get()).data().balances['WH-MAIN'].reserved, 2);
   } finally { await db.terminate(); }
 });
 

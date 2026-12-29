@@ -18,6 +18,8 @@ const {
 } = require("./bookingAuthorityFirestore");
 const { assertNoLinkedCommercialEvidence, assertNoFieldExecutionEvidence, assertNoProjectAssignmentExecution } = require("./projectCommercialGuard");
 
+const { retainedInvoiceWork } = require("./bookingInvoice");
+
 const APPOINTMENT_LIFECYCLE_VERSION = 8;
 const RESCHEDULE_CHANGE_KINDS = new Set(["customer_reschedule", "operational_move", "details_edited"]);
 
@@ -609,6 +611,10 @@ function createBookingAppointmentLifecycle({
         acknowledged: routeWarningAcknowledged,
       });
       const currentRequest = normalizeBookingRequest(currentOffer.request);
+      if (currentRequest.sourceInvoice) {
+        throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST,
+          'A new invoice booking offer cannot change an existing appointment.');
+      }
       if (currentRequest.customerId !== cleanText(current.customerId, 160) || currentRequest.propertyId !== cleanText(current.propertyId, 160)
         || cleanText(currentRequest.dwellingId, 180) !== cleanText(current.dwellingId, 180)) {
         throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, "The current lifecycle offer no longer matches the appointment.", { appointmentId: id });
@@ -630,6 +636,7 @@ function createBookingAppointmentLifecycle({
         }
       }
       if (normalizedChangeKind === "details_edited") assertDetailsEditKeepsPlacement(current, refreshedOption);
+      const invoiceWork = current.sourceInvoice ? retainedInvoiceWork(current, currentRequest, refreshedOption) : null;
 
       const customerRef = db.collection(collections.clients).doc(currentRequest.customerId);
       const propertyRef = db.collection(collections.properties).doc(currentRequest.propertyId);
@@ -795,9 +802,10 @@ function createBookingAppointmentLifecycle({
       // Merge the projection instead of replacing the document so communication
       // delivery history, recipient policy, invoice/report state and other domains
       // that Scheduling does not own cannot be erased by an edit or reschedule.
-      for (const workOrder of workOrders) {
+      for (const [index, workOrder] of workOrders.entries()) {
         transaction.set(db.collection(collections.workOrders).doc(workOrder.id), compactObject({
           ...workOrder,
+          ...(invoiceWork ? { invoiceAssignment: invoiceWork.groups[index] } : {}),
           ...(current.operationalMoveOvertime ? { operationalMoveOvertime: null } : {}),
           ...(current.scheduledOvertime ? { scheduledOvertime: null } : {}),
           status: currentTemporaryHold ? "Reserva temporal" : "Confirmada",

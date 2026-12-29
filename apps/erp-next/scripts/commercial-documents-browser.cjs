@@ -532,9 +532,10 @@ async function run() {
     await page.getByText(/Recorded by Name unavailable/).waitFor();
     assert.doesNotMatch(await page.locator('body').innerText(), /demo-office/);
     await button('Hide History').click();
-    await button('Reserve Stock').click();
-    await page.getByLabel('Location with 1 unit available').selectOption('WH-MAIN');
-    await button('Confirm Reservation').click();
+    await page.getByText('Reserved · WH-MAIN', { exact: true }).waitFor();
+    assert.equal(await button('Reserve Stock').count(), 0);
+    assert.equal(db.read('commercialProductStock/split').balances['WH-MAIN'].reserved, 1);
+    assert.equal(db.read('commercialProductStock/split').balances['WH-MAIN'].onHand, 2);
     await button('Deliver Items').click();
     await page.getByLabel('Received by').fill('Test Receptor');
     await button('Confirm Delivery').click();
@@ -779,6 +780,12 @@ async function run() {
     await button('Review invoice').click();
     await button('Issue Invoice').click();
     await page.getByText('Balance Afl 989.50', { exact: true }).waitFor();
+    await page.getByText('Reserved · WH-MAIN', {exact:true}).waitFor();
+    await button('Release Reservation').click();
+    await page.getByLabel('Reason for release').fill('Customer cancelled before delivery');
+    await button('Confirm Release').click();
+    await page.getByText(/Reservation released/).waitFor();
+    assert.equal(await button('Reserve available items · WH-MAIN').count(),0);
 
     await button('New Credit Note').click();
     await button('Credit the full remaining amount').click();
@@ -1553,6 +1560,11 @@ async function run() {
     assert.equal(guidedRevision.totalCents, 87400);
     assert.equal(guidedRevision.lines[0].guided.upgrade, 'accepted');
     assert.equal(guidedRevision.lines[0].guided.coating, 'already_covered');
+    assert.equal(await page.locator('summary[aria-label="Internal · Add-on history"]').count(), 0);
+    await page.getByText('Internal · Add-on history', {exact:true}).waitFor();
+    await button('Reserve available items · WH-MAIN').click();
+    await page.getByText(/Warehouse availability checked/).waitFor();
+    await page.getByText(/Last check · /).first().waitFor();
     await page.goto(origin + '/invoices/');
     await page.locator('summary[aria-label="Internal · Add-on history"]').click();
     const historyCount = async (name, label, value) => {

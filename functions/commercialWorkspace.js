@@ -14,6 +14,8 @@ const {
   receiveExpenseStock, bindExpenseStock,
 } = require('./commercialOperations');
 const { validateState, receiptBlocker, paymentRecords } = require('./appointmentCharges');
+const { reserveInvoiceProducts, pendingStockReview } = require('./commercialInvoiceReservations');
+const { bookedInvoiceAppointment } = require('./bookingInvoice');
 const { readAccountantReport } = require('./commercialAccountantReport');
 const { readAddonHistory } = require('./commercialAddonHistory');
 const { readReplenishment, writeReplenishment } = require('./commercialReplenishment');
@@ -47,6 +49,7 @@ const ACCESS = {
   create_invoice: OFFICE,
   create_appointment_invoice: OFFICE,
   update_invoice_stock: STOCK,
+  reserve_invoice_products: STOCK,
   save_account: FINANCE,
   archive_account: FINANCE,
   list_expenses: READERS,
@@ -695,6 +698,7 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         action === 'get_document' ||
         action === 'get_expense' ||
         action === 'update_invoice_stock' ||
+        action === 'reserve_invoice_products' ||
         action === 'receive_expense_stock' ||
         action === 'list_invoice_payments'
       ) {
@@ -702,12 +706,24 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         const id =
           action === 'receive_expense_stock'
             ? data.expenseId
-            : ['update_invoice_stock', 'list_invoice_payments'].includes(action)
+            : ['update_invoice_stock', 'reserve_invoice_products', 'list_invoice_payments'].includes(action)
               ? data.invoiceId
               : data.id;
         const doc = await read(root.path + '/' + kind + '/' + validId(id));
         if (!doc) fail('not-found', 'No se encontró el registro solicitado.');
-        if (action === 'update_invoice_stock')
+        if (action === 'reserve_invoice_products') {
+          if (Object.keys(data).some(field => !['invoiceId', 'expectedVersion'].includes(field)))
+            fail('invalid-argument', 'Selecciona una factura sin modificar sus artículos.');
+          if (doc.id !== id || doc.type !== 'invoice' || doc.sourceAppointmentId || doc.status !== 'issued')
+            fail('failed-precondition', 'Selecciona una factura emitida sin salida por orden de trabajo.');
+          if (!Number.isSafeInteger(data.expectedVersion) || doc.version !== data.expectedVersion)
+            fail('version_conflict', 'Actualiza la factura antes de reservar.', 409);
+          adjustmentBalance(doc);
+          await verifyPostedAdjustments(doc, read);
+          output = { document: doc, ...await reserveInvoiceProducts({
+            db, tx, root, invoice: doc, actor, now: at, canManageStock: STOCK.includes(actor.role), retry: true,
+          }) };
+        } else if (action === 'update_invoice_stock')
           output = await processInvoiceStock({
             db,
             tx,
@@ -722,10 +738,24 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
         else if (kind === 'expenses') output = { expense: doc };
         else if (doc.type === 'invoice' || (doc.type === 'estimate' && ['approved', 'converted'].includes(doc.status))) {
           output = { document: doc, stock: doc.type === 'invoice' ? await readInvoiceStock({ db, tx, invoice: doc }) : [] };
+          if (doc.type === 'invoice' && !doc.sourceAppointmentId && doc.id === id) {
+            const review = await pendingStockReview({ tx, root, invoice: doc, stock: output.stock });
+            if (review.length) output.stockReview = review;
+            if (OFFICE.includes(actor.role)) {
+              try {
+                const appointmentId = await bookedInvoiceAppointment(db, tx, doc.id);
+                if (appointmentId) output.bookedAppointmentId = appointmentId;
+              } catch (error) {
+                if (error.details?.reason !== 'invoice-link-invalid') throw error;
+                output.bookingWarning = 'Review the existing appointment link before scheduling or editing.';
+              }
+            }
+          }
           try {
             const { receipts, nextCursor, paymentSummary } = await invoicePayments(db, tx, doc, { limit: 50 });
             Object.assign(output, { receipts, nextReceiptCursor: nextCursor, paymentSummary });
-            if (standaloneInvoice(doc) && OFFICE.includes(actor.role) && !receipts.length && !output.stock.length &&
+            if (!output.bookedAppointmentId && !output.bookingWarning &&
+                standaloneInvoice(doc) && OFFICE.includes(actor.role) && !receipts.length && !output.stock.length &&
                 !nextCursor && !paymentSummary.receivedCents && doc.id === id) {
               const snapshot = await read(root.path + '/allocationSnapshots/' + doc.id);
               output.canEditInvoice = !snapshot || snapshot.source === 'issue';
@@ -745,11 +775,12 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           action,
           canDiscount: FINANCE.includes(actor.role),
           hasInvoiceActivity: async invoice => {
-            const [stock, receipts] = await Promise.all([
+            const [stock, appointmentId, receipts] = await Promise.all([
               readInvoiceStock({ db, tx, invoice }),
+              bookedInvoiceAppointment(db, tx, invoice.id),
               tx.get(db.collection('payments').where('invoiceId', '==', invoice.id).limit(1)),
             ]);
-            return stock.length > 0 || !receipts.empty;
+            return !!appointmentId || stock.length > 0 || !receipts.empty;
           },
           readSeries: (prefix) => documentSeries(tx, root, config, prefix),
           data: { ...data, ...(write ? { requestId } : {}) },
@@ -768,6 +799,12 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
           const id = adjusting || action === 'record_invoice_payment' ? data.invoiceId : data.estimateId;
           const original = await read(root.path + '/documents/' + validId(id));
           await reconcileReceipts(db, tx, original, plan.result.receipt);
+        }
+        if (['create_invoice', 'convert_estimate', 'update_invoice'].includes(action) &&
+            plan.result.document.lines.some(line => line.kind === 'product')) {
+          Object.assign(plan.result, await reserveInvoiceProducts({
+            db, tx, root, invoice: plan.result.document, actor, now: at, canManageStock: STOCK.includes(actor.role),
+          }));
         }
         if (!write && plan.writes.length) throw new Error('Read-only command produced writes.');
         for (const item of plan.writes) {
@@ -810,4 +847,4 @@ function createCommercialWorkspace({ db, getConfig, clock = () => new Date() }) 
   }
   return { execute };
 }
-module.exports = { createCommercialWorkspace };
+module.exports = { createCommercialWorkspace, authorise };

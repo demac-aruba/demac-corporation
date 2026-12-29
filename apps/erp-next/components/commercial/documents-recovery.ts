@@ -13,6 +13,7 @@ const actions = new Set([
   'convert_estimate',
   'create_appointment_invoice',
   'update_invoice_stock',
+  'reserve_invoice_products',
   'record_invoice_payment',
   'issue_credit_note',
   'record_invoice_refund',
