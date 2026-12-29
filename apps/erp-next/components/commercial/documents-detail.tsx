@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import { CircleCheck } from 'lucide-react';
 import { commercialRequest } from '@/lib/commercial-workspace';
 import { getInventorySnapshot, type InventoryLocation, type InventoryRoll } from '@/lib/inventory-authority';
 import { rollLabel, stockByRoll } from '@/lib/inventory-rolls';
@@ -14,7 +15,6 @@ import {
   parseAfl,
   saleQuantity,
   invoiceDueDate,
-  paymentStatus,
   type CommercialDocument,
   type SaleLine,
   type SourceReceipt,
@@ -394,9 +394,14 @@ export function DocumentDetail({
   );
   const management = (
       <>
+        {estimate && (
+          <button type="button" className="btn" disabled={locked} onClick={reload} aria-label="Refresh estimate" title="Refresh estimate">
+            <Icon name="refresh" />
+          </button>
+        )}
         {schedule && (
           <button type="button" className="btn" disabled={locked || !!mode} onClick={schedule}>
-            {!estimate && <Icon name="calendar" />}Schedule Appointment
+            <Icon name="calendar" />Schedule Appointment
           </button>
         )}
         {access.canSell && doc.status === 'issued' && (estimate || result.canEditInvoice) && (
@@ -407,7 +412,7 @@ export function DocumentDetail({
               disabled={locked || !!mode || (discountCents > 0 && !access.canDiscount)}
               onClick={edit}
             >
-              {!estimate && <Icon name="edit" />}Edit {documentLabel[doc.type]}
+              <Icon name="edit" />Edit {documentLabel[doc.type]}
             </button>
             {discountCents > 0 && !access.canDiscount && (
               <small>Only Finance or Management can edit a discounted {doc.type}.</small>
@@ -416,7 +421,7 @@ export function DocumentDetail({
         )}
         {access.canSell && doc.type === 'estimate' && doc.status === 'issued' && (
           <button type="button" disabled={locked} className="btn primary" onClick={() => open('approve')}>
-            Record Approval
+            <CircleCheck size={18} aria-hidden />Record Approval
           </button>
         )}
         {access.canSell && estimate && !doc.invoiceId && doc.status !== 'converted' && (
@@ -426,7 +431,7 @@ export function DocumentDetail({
             disabled={locked || !canConvert}
             onClick={() => open(doc.status === 'approved' ? 'convert' : 'approve', true)}
           >
-            Convert to Invoice
+            <Icon name="convert" />Convert to Invoice
           </button>
         )}
       </>
@@ -434,7 +439,7 @@ export function DocumentDetail({
   const collect = canCollect && (
     <button type="button" className={estimate ? 'btn' : 'btn primary'} disabled={locked || mode === 'payment'}
       aria-expanded={mode === 'payment'} onClick={() => open('payment')}>
-      {estimate ? 'Record Deposit' : <><Icon name="payment" />Record Payment</>}
+      <Icon name="payment" />{estimate ? 'Record Deposit' : 'Record Payment'}
     </button>
   );
   const body = (
@@ -453,26 +458,11 @@ export function DocumentDetail({
     </>
   );
   return (
-    <section className={estimate ? styles.panel : styles.panel + ' ' + sheet.invoice}>
-      {estimate ? <>
-        <header className={styles.panelHead}>
-          <div>
-            <h2>{doc.number}</h2>
-            <p>{documentLabel[doc.type]} · {paymentStatus({ ...doc, ...summary, paymentWarning: result.paymentWarning })}</p>
-          </div>
-          <div className={styles.actions}>
-            <button className="btn" type="button" disabled={locked} onClick={reload}>Refresh</button>
-            {outputs}
-          </div>
-        </header>
-        {body}
-        <div className={styles.actions}>{management}{collect}</div>
-      </> : (
-        <div role="group" aria-label="Invoice actions" className={sheet.toolbar}>
-          <div className={sheet.secondary}>{management}</div>
-          <div className={sheet.primary}>{outputs}{collect}</div>
-        </div>
-      )}
+    <section className={styles.panel + ' ' + sheet.invoice}>
+      <div role="group" aria-label={documentLabel[doc.type] + ' actions'} className={sheet.toolbar}>
+        <div className={sheet.secondary}>{management}</div>
+        <div className={sheet.primary}>{outputs}{collect}</div>
+      </div>
       {access.canSell && <OfferHistory records={[doc]} single />}
       {error && (
         <p role="alert" className={styles.error}>
@@ -480,9 +470,9 @@ export function DocumentDetail({
         </p>
       )}
       {mode && (
-        <form onSubmit={submit} aria-label={estimate ? 'Estimate action' : 'Record Payment'} className={estimate ? undefined : sheet.paymentForm}>
-          {!estimate && summary && <div className={sheet.paymentHead}>
-            <strong>Record payment · {doc.customerName}</strong>
+        <form onSubmit={submit} aria-label={estimate ? 'Estimate action' : 'Record Payment'} className={sheet.paymentForm}>
+          {mode === 'payment' && summary && <div className={sheet.paymentHead}>
+            <strong>{estimate ? 'Record deposit' : 'Record payment'} · {doc.customerName}</strong>
             <span>Outstanding {money(summary.balanceCents)}</span>
           </div>}
           <fieldset disabled={locked} className={styles.fields}>
@@ -601,12 +591,12 @@ export function DocumentDetail({
           </fieldset>
         </form>
       )}
-      {!estimate && body}
+      {body}
       {receipts.length > 0 && (
-        <div className={estimate ? undefined : sheet.receipts}>
+        <div className={sheet.receipts}>
           <h3>{estimate ? 'Recorded Deposits' : 'Recorded Payments'}</h3>
           {receipts.map((r) => (
-            <div className={estimate ? styles.entry : styles.receipt} key={[doc.id,doc.version,r.id].join('/')}>
+            <div className={styles.receipt} key={[doc.id,doc.version,r.id].join('/')}>
               <p>
                 {r.status === 'voided' && 'VOID · '}
                 {r.number && <><strong>{r.number}</strong> · </>}

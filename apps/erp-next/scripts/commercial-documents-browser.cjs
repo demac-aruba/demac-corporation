@@ -305,22 +305,35 @@ async function run() {
       const number = await documentHeading.innerText();
       return db.read('commercialWorkspaces/DEMAC/documents/' + number);
     };
-    const checkInvoiceDetail = async (number, status, canCollect) => {
-      const actions = page.getByRole('group', { name: 'Invoice actions', exact: true });
+    const checkDocumentDetail = async (type, number, status) => {
+      const actions = page.getByRole('group', { name: type + ' actions', exact: true });
       const detail = page.locator('section').filter({ has: actions })
-        .getByRole('article', { name: 'Invoice details', exact: true });
+        .getByRole('article', { name: type + ' details', exact: true });
       await detail.getByRole('heading', { name: number, exact: true }).waitFor();
       await detail.getByText(status, { exact: true }).waitFor();
-      if (status === 'Paid') assert.equal(await detail.getByText(/Payment reference/).count(), 0);
-      else await detail.getByText('Payment reference ' + number, { exact: true }).waitFor();
+      await detail.getByText(type, { exact: true }).waitFor();
+      await detail.getByText(type + ' no.', { exact: true }).waitFor();
+      await detail.getByText('DEMAC Professional Cooling Solutions V.B.A.', { exact: true }).waitFor();
+      assert.ok((await actions.boundingBox()).y < (await detail.boundingBox()).y);
       const logo = detail.getByRole('img', { name: 'D.E.M.A.C Professional Cooling Solutions', exact: true });
       await logo.waitFor();
       assert.deepEqual(await logo.evaluate(async img => {
         await img.decode();
         return [img.naturalWidth, img.naturalHeight];
       }), [1006, 267]);
-      for (const name of ['Print or Download', 'Share on WhatsApp', 'Record Payment']) {
-        const expected = name !== 'Record Payment' || canCollect;
+      const invoice = type === 'Invoice';
+      if (!invoice || status === 'Paid') assert.equal(await detail.getByText(/Payment reference|Bank transfer/).count(), 0);
+      else await detail.getByText('Payment reference ' + number, { exact: true }).waitFor();
+      const controls = ['Print or Download', 'Share on WhatsApp'];
+      if (!invoice) {
+        await detail.getByText('Prepared for', { exact: true }).waitFor();
+        assert.equal(await detail.getByText(/Invoice no\.|Due date|Bill to/).count(), 0);
+        controls.push('Refresh estimate');
+        if (status === 'Issued') controls.push('Edit Estimate', 'Record Approval');
+        if (status !== 'Invoiced') controls.push('Convert to Invoice');
+      }
+      for (const name of [...controls, 'Record Payment']) {
+        const expected = name !== 'Record Payment' || (invoice && status !== 'Paid');
         assert.equal(await button(name).count(), Number(expected), name + ' eligibility and uniqueness');
         if (!expected) continue;
         const control = actions.getByRole('button', { name, exact: true });
@@ -329,6 +342,7 @@ async function run() {
         assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, name + ' fits in viewport');
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      return detail;
     };
     // Simulate an open tab from the preceding release. Save must now issue it
     // exactly once, and leave no stale draft available to issue a second time.
@@ -460,8 +474,13 @@ async function run() {
     assert.equal(documentCount(), 1);
     assert.equal(firstEstimate.status, 'issued');
     assert.equal(firstEstimate.totalCents, 125000);
+    const estimateDetail = await checkDocumentDetail('Estimate', firstEstimate.number, 'Issued');
+    await estimateDetail.getByText('Total Afl 1,250.00', { exact: true }).waitFor();
+    await estimateDetail.getByText(/Income account · 4211/).waitFor();
+    assert.equal(await estimateDetail.getByText('Valid until', { exact: true }).count(), 0);
     await downloadPdf('Estimate', 'Afl 1,250.00', firstEstimate.number);
     await button('Edit Estimate').click();
+    await page.getByLabel('Valid until', { exact: true }).fill(day);
     await page.getByText('Terms & notes', { exact: true }).click();
     await page.getByLabel('Terms', { exact: true }).fill('Instalación en planta baja');
     await button('Save').click();
@@ -470,6 +489,8 @@ async function run() {
     assert.equal(savedEstimate.number, firstEstimate.number);
     assert.equal(savedEstimate.version, firstEstimate.version + 1);
     assert.equal(savedEstimate.terms, 'Instalación en planta baja');
+    await estimateDetail.getByText('Valid until', { exact: true }).waitFor();
+    assert.equal(await estimateDetail.getByText(savedEstimate.terms, { exact: true }).count(), 1);
     assert.equal(documentCount(), 1);
     await button('Record Approval').click();
     await page.getByLabel('Customer approval reference').fill('FIRMA-001');
@@ -505,7 +526,7 @@ async function run() {
     assert.equal(await button('Record Refund').count(), 0);
     db.write('users/demo-office', { role: 'admin', active: true });
     await page.goto(origin + '/invoices/?id=' + encodeURIComponent(invoiceNo));
-    await checkInvoiceDetail(invoiceNo, 'Partially paid', true);
+    await checkDocumentDetail('Invoice', invoiceNo, 'Partially paid');
     await page.getByText(/Income account · 4211/).waitFor();
     await button('Payment History').click();
     await page.getByText(/Recorded by Name unavailable/).waitFor();
@@ -673,11 +694,16 @@ async function run() {
     db.write('users/demo-office', { role: 'office', active: true });
     await page.goto(origin + '/estimates/?id=' + encodeURIComponent(estimateId));
     await button('Record Approval').waitFor();
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    const reopened = await checkDocumentDetail('Estimate', estimateId, 'Issued');
+    assert.equal(await reopened.getByText(/Income account/).count(), 0);
     assert.equal(await button('Edit Estimate').isDisabled(), true);
     await button('Record Approval').click();
     await page.getByLabel('Customer approval reference').fill('FIRMA-002');
     await button('Confirm Approval').click();
     await button('Record Deposit').waitFor();
+    await checkDocumentDetail('Estimate', estimateId, 'Approved');
+    await page.getByRole('group', { name: 'Estimate actions' }).getByRole('button', { name: 'Record Deposit' }).waitFor();
     await page.goto(origin + '/payments/?role=office_operator');
     await page.getByLabel('Invoice number').fill(estimateId);
     await button('Find by Number').click();
@@ -733,10 +759,12 @@ async function run() {
     await button('Confirm Payment').click();
     await page.getByText('Balance Afl 0.00', { exact: true }).waitFor();
     assert.equal(await button('Record Payment').count(), 0);
-    await checkInvoiceDetail(new URL(page.url()).searchParams.get('id'), 'Paid', false);
+    await checkDocumentDetail('Invoice', new URL(page.url()).searchParams.get('id'), 'Paid');
     assert.equal(payments().length, 4);
     await page.goto(origin + '/estimates/?id=' + encodeURIComponent(estimateId));
     await page.getByText('See the linked invoice for the current balance.').waitFor();
+    await checkDocumentDetail('Estimate', estimateId, 'Invoiced');
+    assert.equal(await button('Convert to Invoice').count(), 0);
     assert.equal(await button('Record Deposit').count(), 0);
     await page.goto(origin + '/invoices/');
     await button('New Invoice').click();
@@ -1418,7 +1446,7 @@ async function run() {
       await chooseItem(1, 'maintenance');
       await button('Save').click();
       await page.getByRole('heading', { name: number, exact: true }).waitFor();
-      if (type === 'Invoice') await checkInvoiceDetail(number, 'Unpaid', true);
+      await checkDocumentDetail(type, number, type === 'Invoice' ? 'Unpaid' : 'Issued');
       await downloadPdf(type, 'Afl 125.00', number);
       const [paper] = await Promise.all([page.waitForEvent('popup'), printDocument()]);
       const mark = paper.locator('header img');
@@ -1714,7 +1742,7 @@ async function run() {
     console.log('PASS: Guided estimate, direct invoice, mobile, reconfiguration, upgrade and objection history, no decision data in the customer PDF.');
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: Official invoice letterhead, grouped actions, paid and partial balances, payment author and correction attribution.',
+      'PASS: Official invoice and estimate letterhead, grouped actions, estimate validity and permissions, paid and partial balances, payment author and correction attribution.',
       'PASS: Legacy and short number lookup, short PDF names, conversion links and transfer by invoice number.',
       'PASS: Save + Edit, retry-safe issuance and revisions, numbered print and PDF, WhatsApp confirmation, queued/sent/failed/unconfirmed, duplicate and role guards, guided conversion.',
       'PASS: Chromium desktop/mobile, finance/banking/payments on and off, role checks, number lookup, CRM and SKU autocomplete, scoped properties, draft recovery, estimate edit+approve, Afl and percentage discounts and permissions, capacity and matrix pricing, advance and payment replay, PAY numbers and printed balances, full and partial credit, refund recovery, customer adjustment copies, stock reserve+deliver, appointment invoice, direct invoice, metered roll, whole bracket, catalog accounts, delivery and Net terms, current and past-due payments.',

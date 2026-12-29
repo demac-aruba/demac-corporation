@@ -51,8 +51,7 @@
 .entry > button {
   justify-self: start;
 }
-.workspace label,
-.meta span {
+.workspace label {
   display: grid;
   gap: 0.3rem;
   font-size: 0.9rem;
@@ -72,8 +71,7 @@
   font: inherit;
   box-sizing: border-box;
 }
-.grid,
-.meta {
+.grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 0.8rem;
@@ -123,9 +121,6 @@
   color: var(--brand, #1362a5);
   text-decoration: underline;
   cursor: pointer;
-}
-.meta strong {
-  font-size: 1rem;
 }
 .workspace :disabled {
   cursor: default;
