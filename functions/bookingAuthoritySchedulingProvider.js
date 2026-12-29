@@ -4,6 +4,7 @@ const {
   cleanText,
   sameRouteWarning,
 } = require("./bookingAuthorityCore");
+const { legacyVisitServiceId } = require("./serviceCatalog");
 const {
   EXTRA_MORNING_SLOT,
   MAX_SEARCH_DAYS,
@@ -994,6 +995,15 @@ function createSchedulingProvider({ db }) {
         transaction.get(transactionDb.collection("vans")),
       ]);
       const services = snapshotItems(serviceSnapshot);
+      // An unresolved legacy ID can acquire a workshop record between the
+      // availability check and the reservation. Recheck only visit work here.
+      const visitIds = new Set([option.serviceId, ...(request?.workLines || []).map(line => line.serviceId),
+        ...(option.workItems || []).map(item => item.serviceId)].filter(Boolean));
+      for (const serviceId of visitIds) {
+        if (legacyVisitServiceId(services, { serviceId }) === null) {
+          return { available: false, reason: "workshop-only-service" };
+        }
+      }
       const canonical = canonicalizeSchedulingData({
         vans: snapshotItems(vanSnapshot),
         workOrders: snapshotItems(sameDaySnapshot),

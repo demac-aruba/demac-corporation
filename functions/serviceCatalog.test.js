@@ -3,6 +3,9 @@ const assert = require("node:assert/strict");
 const {
   SERVICE_CATALOG_SOURCE,
   bookableCatalogPresets,
+  catalogBookingCode,
+  catalogServicePresets,
+  compactLegacyPreset,
   mergeBookablePresets,
   normalizeCatalogService,
   resolveCatalogService,
@@ -44,6 +47,38 @@ test("products and services without canonical definitions do not masquerade as c
   assert.equal(normalizeCatalogService({ ...canonicalStandardService, itemType: "Producto" }), null);
   const { serviceDefinition, ...legacy } = canonicalStandardService;
   assert.equal(normalizeCatalogService(legacy), null);
+});
+
+test("workshop services retain their commercial code but never offer a visit or Field preset", () => {
+  const workshop = {
+    ...canonicalStandardService,
+    id: "coat",
+    name: "Workshop coating",
+    durationMinutes: 0,
+    serviceDefinition: { version: 1, bookingCode: "coat_workshop", workshopOnly: true, duration: { minutes: 0 } },
+  };
+  const services = [workshop, canonicalStandardService];
+  assert.equal(catalogBookingCode(workshop), "coat_workshop");
+  assert.equal(catalogBookingCode({ ...workshop, active: false }), "");
+  assert.equal(catalogBookingCode(canonicalStandardService), "standard_service");
+  assert.equal(normalizeCatalogService(workshop), null);
+  assert.equal(serviceVisibleInScheduling(workshop), false);
+  assert.deepEqual(catalogServicePresets(services).map(item => item.serviceId), ["service-standard"]);
+  assert.deepEqual(bookableCatalogPresets(services).map(item => item.serviceId), ["service-standard"]);
+  assert.equal(resolveCatalogService(services, { serviceId: "coat", presetId: "standard_service" }), null);
+  assert.equal(resolveCatalogService(services, { presetId: "coat_workshop" }), null);
+  assert.equal(compactLegacyPreset({ id: "old", serviceId: "coat" }, services), null);
+  assert.equal(compactLegacyPreset({ id: "coat_workshop" }, services), null);
+  assert.equal(compactLegacyPreset({ id: "old", label: workshop.name }, services), null);
+  assert.equal(compactLegacyPreset({ id: "old", serviceId: "service-standard" }, services).serviceId, "service-standard");
+  const legacy = { id: "coat_workshop", name: workshop.name };
+  const linked = { id: "old", serviceId: legacy.id, label: legacy.name };
+  for (const active of [true, false]) {
+    const coating = { ...workshop, active };
+    assert.equal(compactLegacyPreset(linked, [coating, legacy]).serviceId, legacy.id);
+    assert.equal(compactLegacyPreset(linked, [legacy, coating]).serviceId, legacy.id);
+  }
+  assert.equal(compactLegacyPreset({ id: "coat_workshop", label: workshop.name }, [{ ...workshop, active: false }]).serviceId, "");
 });
 
 test("legacy services are not implicitly opted into Scheduling", () => {
