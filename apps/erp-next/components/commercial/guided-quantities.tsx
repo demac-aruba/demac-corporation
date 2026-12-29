@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { MapPin, Minus, Plus } from 'lucide-react';
-import { capacities, locations, type Location } from './guided-items';
+import { capacities, locations, splitFloors, type Location } from './guided-items';
 import { FloorArt } from './selector-art';
 import s from './guided-selector.module.css';
 
@@ -26,7 +26,6 @@ export function Count({ name, value, set, min = 0 }: {
   </div>;
 }
 
-const floors = (Object.keys(locations) as Location[]).filter(k => k !== 'flat_roof');
 const sizes = capacities.slice(0, 5);
 
 export function OutdoorQuantities({ multiple, size, quantity, change }: {
@@ -44,13 +43,13 @@ export function OutdoorQuantities({ multiple, size, quantity, change }: {
     </div>
     {multiple ? <div className={s.matrix}>
       <div className={s.matrixHead}><span>Location</span>{sizes.map(n => <b key={n}>{n / 1000}K</b>)}</div>
-      {floors.map(k => <div key={k} className={s.matrixRow}>
+      {splitFloors.map(k => <div key={k} className={s.matrixRow}>
         <b><FloorArt floor={k} selected={sizes.some(n => quantity(n, k) > 0)} />{locations[k]}</b>
         {sizes.map(n => <div key={n} className={s.cell} data-selected={quantity(n, k) > 0}>
           <b>{n / 1000}K</b>{count(n, k)}
         </div>)}
       </div>)}
-    </div> : <div className={s.buildings}>{floors.map(k => {
+    </div> : <div className={s.buildings}>{splitFloors.map(k => {
       const qty = size ? quantity(size, k) : 0;
       return <div key={k} className={s.floor} data-selected={qty > 0}>
         <button type="button" aria-pressed={qty > 0} disabled={!size || qty >= 999}

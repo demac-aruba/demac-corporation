@@ -1532,11 +1532,15 @@ async function run() {
     assert.ok(await button('Add selection').isDisabled());
     await button('12K').click();
     assert.match(await step.innerText(), /Location/);
-    for (const location of ['Ground Floor', 'First Floor', 'Second Floor', 'Third Floor', 'Rooftop']) {
+    assert.equal(await button('First Floor').count(), 0);
+    for (const location of ['Ground Floor', 'Second Floor', 'Third Floor', 'Rooftop']) {
       assert.ok(await button(location).locator('svg').count());
     }
-    await button('First Floor').click();
+    await button('Ground Floor').click();
     assert.equal(await step.count(), 0);
+    assert.equal(await combo('12K catalog item').inputValue(), '', 'Both IDs match the same ground level');
+    assert.ok(await button('Add selection').isDisabled());
+    await combo('12K catalog item').selectOption('maintenance');
     assert.equal(await combo('12K catalog item').inputValue(), 'maintenance');
     await panel.getByText('Selection total', { exact: true }).waitFor();
     await panel.locator('[aria-live="polite"]').getByText('Afl 125.00', { exact:true }).waitFor();
@@ -1545,7 +1549,7 @@ async function run() {
       await page.evaluate(dark => document.documentElement.dataset.theme = dark ? 'dark' : 'light', width < 1200);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const summary = await panel.getByRole('heading', { name: 'Selection summary' }).boundingBox();
-      const floor = await button('First Floor').boundingBox();
+      const floor = await button('Ground Floor').boundingBox();
       if (width === 1680) assert.ok(summary.x > floor.x + floor.width);
       if (width === 390) assert.ok(summary.y > floor.y + floor.height);
     }
@@ -1559,13 +1563,16 @@ async function run() {
     const units = name => count(name + ' units');
     await button('Standard Service').click();
     await button('Multiple sizes').click();
+    assert.equal(await units('12K First Floor').count(), 0);
     await units('12K Ground Floor').fill('2');
+    await combo('12K catalog item').selectOption('ground12');
     for (const cell of ['18K Second Floor', '24K Rooftop', '36K Third Floor', '9K Ground Floor']) {
       await units(cell).fill('1');
     }
     assert.ok(await button('Add selection').isDisabled(), 'No catalog rate for 9K ground');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await button('Deep Cleaning').click();
+    assert.equal(await button('First Floor').count(), 0);
     assert.equal(await selected('Standard Service 12K Ground Floor').inputValue(), '2');
     assert.ok(await button('Add selection').isDisabled(), 'Switching tabs must not bypass a missing rate');
     await button('Remove Standard Service 9K Ground Floor').click();
@@ -1574,6 +1581,7 @@ async function run() {
     await button('Ground Floor').click();
     await button('Second Floor').click();
     await button('Multiple sizes').click();
+    assert.equal(await units('12K First Floor').count(), 0);
     assert.equal(await units('12K Ground Floor').inputValue(), '1');
     assert.equal(await units('12K Second Floor').inputValue(), '1');
     await units('36K Ground Floor').fill('1');
@@ -1595,6 +1603,9 @@ async function run() {
     await button('Add another AC').click();
     await button('12K').click();
     await button('Standard · back-to-back').click();
+    assert.equal(await button('First Floor').count(), 0);
+    assert.equal(await button('Ground Floor').count(), 1);
+    assert.equal(await button('Flat roof').count(), 1);
     await button('Rooftop').click();
     await button('No new support').click();
     assert.equal(await selected('Sell AC 12K #1').inputValue(), '1');
