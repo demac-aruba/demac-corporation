@@ -108,7 +108,9 @@ async function main() {
           assert.deepEqual(data,{id:doc.id,version:doc.version});
           if (!doc.lines.length) return route.fulfill({status:400,json:{error:{code:'invalid_request',message:'No work requiring a visit.',details:{reason:'invoice-no-visit'}}}});
           const {id,version,number,customerId,propertyId}=doc;
-          return route.fulfill({json:{success:true,invoice:{id,version,number,customerId,propertyId,workToken:'verified'},workLines:work,requiredSpots:4}});
+          return route.fulfill({json:{success:true,invoice:{id,version,number,customerId,propertyId,workToken:'verified'},workLines:work.map((line,index) => ({
+            ...line, installation:true, ...(doc.date==='2026-12-29' ? {} : { equipmentSource:index?'customer':'demac' }),
+          })),requiredSpots:4}});
         }
         if (action === 'check_availability' && data.sourceInvoice) {
           checks.push(data);
@@ -201,6 +203,8 @@ async function main() {
     assert.deepEqual(checks.at(-1).supportSlotSelections,['spot-0','spot-1']);
     await page.getByText(/Primary · 1 × 12K/).waitFor();
     await page.getByText(/Support · 1 × 12K/).waitFor();
+    await page.getByText('Sold by DEMAC · Linked to invoice').waitFor();
+    assert.equal(await page.getByLabel('Van 3 · AC 2 equipment source').inputValue(),'customer');
     assert.doesNotMatch(await instructions.inputValue(), /Primary ·|Support ·/);
     await button('Close').click();
     invalidOffer = true;
@@ -296,6 +300,13 @@ async function main() {
     assert.equal(checks.length,beforeSplit,'Opening the prompt or declining must not request a booking offer');
     await capture('invoice-date-choices');
     await supportChoice.click();
+    const sale=page.getByLabel('Van 3 · AC 1 equipment source');
+    const owned=page.getByLabel('Van 1 · AC 2 equipment source');
+    await sale.waitFor();
+    assert.equal(await sale.inputValue(),'');
+    await sale.selectOption('demac');
+    assert.ok(await button('Confirm appointment').isDisabled());
+    await owned.selectOption('customer');
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Confirm appointment'&&!b.disabled));
     const chosen=checks.at(-1);
     assert.equal(chosen.requestedDate,'2027-01-05');

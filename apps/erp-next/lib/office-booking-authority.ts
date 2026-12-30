@@ -560,6 +560,7 @@ export async function checkOfficeCreateAvailability(input: {
 }
 
 export async function confirmOfficeAppointment(input: {
+  invoiceEquipment?: { lineId: string; unit: number; source: 'demac' | 'customer' }[];
   appointmentText: OfficeAppointmentText;
   charges?: ChargeDraft;
   visitReferences?: VisitReferences;

@@ -6,7 +6,7 @@ const built = buildSync({
   stdin: { contents: "export * from '../lib/invoice-visit-allocation';", resolveDir: import.meta.dirname },
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
-const { invoiceSplitPreview, invoiceSupportIds, invoiceWorkDescription, invoiceTechnicianInstructions, matchesInvoiceAllocation } =
+const { invoiceEquipmentRows, invoiceSplitPreview, invoiceSupportIds, invoiceWorkDescription, invoiceTechnicianInstructions, matchesInvoiceAllocation } =
   await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 
 const support = { vanId: 'b', starts: ['09:30', '10:30'] };
@@ -48,4 +48,19 @@ test('two spots cannot cover four unless both matching vans are validated togeth
   assert.equal(fits([{ ...a, slots: 3 }, { ...b, slots: 1 }], support), false);
   assert.equal(fits([a, { ...b, time: '10:30' }], support), false);
   assert.equal(fits([{ ...a, slots: 4 }], support), false);
+});
+
+test('each installation belongs to the selected van even with a shared invoice line', () => {
+  const installation = { ...install, installation: true, id: 'line' };
+  const two = invoiceEquipmentRows({ workToken: 'a', lines: [{ ...installation, quantity: 2 }] },
+    { ...support, vanName: 'Van 1' }, 'Van 3');
+  assert.deepEqual(two.map(row => [row.van, row.unit, row.source]), [['Van 3',1,undefined],['Van 1',2,undefined]]);
+  assert.notEqual(two[0].key, two[1].key);
+  const mixed = invoiceEquipmentRows({ workToken: 'b', lines: [
+    { ...installation, equipmentSource: 'demac' },
+    { ...installation, id: 'second', label: '18K installation', equipmentSource: 'customer' },
+  ] }, { ...support, vanName: 'Van 4' }, 'Van 1');
+  assert.deepEqual(mixed.map(row => [row.van, row.label, row.source]),
+    [['Van 1', install.label, 'demac'], ['Van 4', '18K installation', 'customer']]);
+  assert.notEqual(two[0].key, mixed[0].key);
 });

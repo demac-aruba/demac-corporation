@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { projectLiveSchedulingAppointments } from '../lib/live-scheduling';
-import { assignmentReservedSlots, hasServiceWorkEstimate, schedulingWorkSummary } from '../lib/scheduling-card-presentation';
+import { assignmentReservationLabel, assignmentReservedSlots, hasServiceWorkEstimate, schedulingAssignmentSummary, schedulingWorkSummary } from '../lib/scheduling-card-presentation';
 import { schedulingProjectLabel, schedulingProjectLabelFromSnapshots } from '../lib/scheduling-project-labels';
 
 const base = { id: 'SYNTHETIC-WO-1', appointmentId: 'SYNTHETIC-APT', date: '2026-09-18',
@@ -30,6 +30,49 @@ const [mixed] = projectLiveSchedulingAppointments([{ ...base, appointmentPresetI
 assert.equal(schedulingWorkSummary(mixed), 'Standard service · 2 units + Deep cleaning · 1 unit');
 assert.equal(schedulingWorkSummary(mixed, 99), 'Standard service + Deep cleaning', 'no appointment total copied onto each Van');
 assert.equal(hasServiceWorkEstimate(mixed), true);
+
+// Same input as loadLiveSchedulingAppointmentsFast: only Work Orders, no
+// supplemental appointment or invoice reads. Support is deliberately first.
+const install = { id: 'work-1', serviceId: 'install', label: '12K BTU Standard Installation', quantity: 1 };
+const second = { ...install, id: 'work-2' };
+const primary = { id: 'main', appointmentId: 'invoice-appointment', date: '2027-01-05', time: '13:30',
+  appointmentEndTime: '15:30', scheduledSlots: 2, appointmentDurationMinutes: 120, status: 'confirmed',
+  vanId: 'VAN-3', clientId: 'customer', propertyId: 'site', bookingOfferId: 'offer',
+  appointmentAssignmentRole: 'primary', appointmentWorkItems: [install, second], invoiceAssignment: [install] };
+const support = { ...primary, id: 'helper', vanId: 'VAN-1', appointmentAssignmentRole: 'support',
+  supportForWorkOrderId: 'main', workloadSupport: true, supportAssignmentKind: 'adhoc_rescue',
+  appointmentWorkItems: [], invoiceAssignment: [second] };
+const [same] = projectLiveSchedulingAppointments([support, primary], [], []);
+for (const job of same.assignments) {
+  assert.equal(schedulingAssignmentSummary(same, job), '1 × 12K BTU Standard Installation');
+  assert.equal(assignmentReservationLabel(job), '2 slots reserved');
+  assert.equal(job.capacityEnd, '15:30');
+}
+assert.equal(same.workSummaryLines?.length, 2, 'global appointment still describes the two services');
+const other = { ...second, serviceId: 'install-18', label: '18K BTU Standard Installation' };
+const [distinct] = projectLiveSchedulingAppointments([
+  { ...support, invoiceAssignment: [{ ...other, equipmentSource: 'customer' }] },
+  { ...primary, appointmentWorkItems: [install, other], invoiceAssignment: [{ ...install, equipmentSource: 'demac' }] },
+], [], []);
+assert.deepEqual(distinct.assignments.map(job => schedulingAssignmentSummary(distinct, job)), [
+  '1 × 12K BTU Standard Installation · Sold by DEMAC', '1 × 18K BTU Standard Installation · Customer’s own AC',
+]);
+const [grouped] = projectLiveSchedulingAppointments([
+  { ...primary, appointmentWorkItems: [{ ...install, quantity: 2 }], invoiceAssignment: [{ ...install, equipmentSource: 'customer' }] },
+  { ...support, invoiceAssignment: [{ ...install, equipmentSource: 'demac' }] },
+], [], []);
+assert.deepEqual(grouped.assignments.map(job => schedulingAssignmentSummary(grouped, job)), [
+  '1 × 12K BTU Standard Installation · Customer’s own AC', '1 × 12K BTU Standard Installation · Sold by DEMAC',
+]);
+for (const patch of [{ bookingOfferId: 'old' }, { propertyId: 'other' }, { invoiceAssignment: [install] },
+  { invoiceAssignment: [{ ...second, quantity: 2 }] }, { invoiceAssignment: [] }]) {
+  const [invalid] = projectLiveSchedulingAppointments([primary, { ...support, ...patch }], [], []);
+  for (const job of invalid.assignments) assert.equal(schedulingAssignmentSummary(invalid, job), 'Van assignment pending verification');
+}
+const [solo] = projectLiveSchedulingAppointments([primary, { ...support, status: 'cancelled' }], [], []);
+assert.equal(solo.assignments.length, 1);
+assert.equal(solo.assignments[0].invoiceAssignment, undefined);
+console.log('PASS invoice cards: exact per-van units, BTU, equipment source, slots and stale split rejection');
 const singleService = { ...base, appointmentPresetId: 'standard_service', appointmentDurationMode: 'per_unit',
   appointmentWorkItems: [{ id: 'standard', presetId: 'standard_service', label: 'Standard service', quantity: 4, durationMode: 'per_unit' }], quantity: 4 };
 const [split] = projectLiveSchedulingAppointments([singleService, { ...singleService, id: 'SYNTHETIC-SUPPORT', vanId: 'VAN-2',

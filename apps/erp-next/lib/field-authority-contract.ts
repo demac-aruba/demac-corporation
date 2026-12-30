@@ -173,6 +173,9 @@ export type FieldScheduleJob = {
   accessInstructions?: string;
   customerFacingDescription?: string;
   technicianInstructions?: string;
+  // Display-only crew allocation. Visit reconciliation always uses plannedWork.
+  vanWorkSummary?: string;
+  vanWorkQuantity?: number;
   plannedWork: FieldPlannedWork[];
   estimatedQuantity: number;
   vanId: string;
@@ -368,6 +371,8 @@ function scheduleJobValid(value: unknown): value is FieldScheduleJob {
     && optionalString(job.accessInstructions)
     && optionalString(job.customerFacingDescription)
     && optionalString(job.technicianInstructions)
+    && ((job.vanWorkSummary === undefined && job.vanWorkQuantity === undefined)
+      || (string(job.vanWorkSummary) && typeof job.vanWorkQuantity === 'number' && Number.isSafeInteger(job.vanWorkQuantity) && job.vanWorkQuantity > 0))
     && plannedWorkValid(job.plannedWork)
     && typeof job.estimatedQuantity === 'number'
     && Number.isFinite(job.estimatedQuantity)

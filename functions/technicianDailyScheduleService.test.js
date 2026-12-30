@@ -823,3 +823,54 @@ test('support fallback uses only the linked appointment and legacy jobs keep the
   assert.match(render({ id: order.appointmentId }), /\*Location:\* Synthetic complex/);
   assert.doesNotMatch(render({ id: order.appointmentId }), /Apartamento 4|A-04/);
 });
+
+test("invoice teams receive only their own installation and capacity plus an explicit handoff, including same-day changes", async () => {
+  const { createTechnicianScheduleChangeService } = require('./technicianScheduleChangeService');
+  for (const otherBTU of [12, 18]) {
+    const groups = [12, otherBTU].map((size, i) => ({
+      vanId: 'VAN-' + (i + 1), vanName: 'Former team',
+      lines: [{ id: 'line-' + i, serviceId: 'install', quantity: 1,
+        label: size + 'K BTU Standard Installation · Ground Floor', equipmentSource: i ? 'customer' : 'demac' }],
+    }));
+    const assignments = groups.map(({ vanId }, i) => ({
+      vanId, vanName: 'Van ' + (i + 1), slots: 2, role: i ? 'support' : 'primary',
+    }));
+    const appointment = { id: 'APT-SPLIT', status: 'confirmed', offerId: 'current', sourceInvoice: { id: 'INV-TEST' },
+      workloadSupport: true, workOrderIds: ['WO-1', 'WO-2'], assignments, invoiceVanAssignments: groups };
+    const orders = assignments.map(({ role, vanId }, i) => ({
+      id: appointment.workOrderIds[i], vanId, appointmentId: appointment.id, bookingOfferId: 'current',
+      date: '2027-01-05', time: '13:30', appointmentEndTime: '15:30', scheduledSlots: 2, airConditionerCount: 1,
+      clientId: 'client', propertyId: 'site', technicianInstructions: 'Use the side gate', customerFacingDescription: '2 ACs',
+      appointmentAssignmentRole: role, invoiceAssignment: groups[i].lines, status: 'Confirmada',
+      ...(i ? { supportAssignmentKind: 'adhoc_rescue', supportForWorkOrderId: 'WO-1', supportReason: 'Use the side gate' } : {}),
+    }));
+    const db = new ReferenceDb({
+      'appointments/APT-SPLIT': appointment,
+      'workOrders/WO-1': orders[0], 'workOrders/WO-2': orders[1],
+      'vans/VAN-1': { active: true, name: 'Van 1', whatsappScheduleGroupJid: '120000000000000001@g.us' },
+      'vans/VAN-2': { active: true, name: 'Van 2', whatsappScheduleGroupJid: '120000000000000002@g.us' },
+    });
+    const service = createTechnicianDailyScheduleService({ db });
+    await service.queueDay(orders[0].date, { deliveryKey: 'auto', reason: 'daily-van-schedule' });
+    const changes = createTechnicianScheduleChangeService({ db });
+    await changes.queueAdhocSupportChange({ order: orders[1], eventId: 'test-split-event' });
+    const messages = [...db.records.values()].filter(row => ['van-daily-work-order', 'van-adhoc-support-change'].includes(row.notificationType));
+    assert.equal(messages.length, 4);
+    for (const row of messages) {
+      const primary = row.vanId === 'VAN-1';
+      const own = primary ? '12K BTU Standard Installation · Ground Floor · equipo vendido por DEMAC'
+        : otherBTU + 'K BTU Standard Installation · Ground Floor · equipo del cliente';
+      assert.ok(row.text.includes('1 × ' + own + ' · 2 cupos'));
+      assert.match(row.text, /Cada equipo instala un aire distinto/);
+      assert.match(row.text, primary ? /Van 2.*equipo del cliente/ : /Van 1.*equipo vendido por DEMAC/);
+      assert.doesNotMatch(row.text, /Former team|2 ACs|1 spot|Apoyo operativo/);
+      if (row.notificationType === 'van-daily-work-order') {
+        assert.ok(row.text.includes('*Descripción:* 1 × ' + own + ' · 2 cupos'));
+        assert.match(row.text, /Use the side gate/);
+      }
+    }
+    const stale = renderVanWorkOrderText({ van: groupVan, order: orders[1],
+      appointment: { ...appointment, offerId: 'different' }, staffById: new Map(), sequence: 1 });
+    assert.doesNotMatch(stale, /equipo del cliente|equipo vendido por DEMAC|Cada equipo instala/);
+  }
+});

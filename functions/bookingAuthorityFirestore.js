@@ -1,4 +1,5 @@
 const { initialAppointmentText } = require('./bookingChangeText');
+const { normalizeEquipment, invoiceVanAssignments, invalidEquipment } = require('./invoiceVanAllocation');
 const { readInvoiceWork, authorizeInvoice, invoiceAssignments, prepareInvoiceBooking } = require('./bookingInvoice');
 const { chargeFingerprint, prepareInitialCharges, authorizeInitialCharges } = require('./appointmentCharges');
 const { prepareVisitReferencesCommit, referenceFingerprint } = require('./bookingVisitReferences');
@@ -340,7 +341,7 @@ function createBookingAuthority({
   }
 
   async function createAppointment({
-    appointmentText,
+    appointmentText, invoiceEquipment,
     offerId,
     offerVersion,
     optionId,
@@ -367,7 +368,9 @@ function createBookingAuthority({
     // No text argument means a legacy offer with its original per-line descriptions.
     // An explicit empty pair must remain distinguishable from that on every retry path.
     const finalText = appointmentText === undefined ? null : initialAppointmentText(appointmentText);
-    const initialTextFingerprint = finalText ? hashKey(JSON.stringify(finalText), 64) : null;
+    const equipment = normalizeEquipment(invoiceEquipment);
+    if (equipment && (!finalText || temporaryHold || context.channel !== 'office')) invalidEquipment();
+    const initialTextFingerprint = finalText ? hashKey(JSON.stringify(equipment ? { finalText, equipment } : finalText), 64) : null;
     function matchesReceipt(record) {
       return record.offerId === canonicalOfferId
         && Number(record.offerVersion) === Number(offerVersion)
@@ -580,8 +583,9 @@ function createBookingAuthority({
         }
       }
 
+      if (equipment && !request.sourceInvoice) invalidEquipment();
       const invoiceCommit = request.sourceInvoice || invoiceParent ? await prepareInvoiceBooking({
-        invoiceParent, context,
+        invoiceParent, context: { ...context, invoiceEquipment: equipment },
         db, tx: transaction, actor, requireOfficeRole, request, option: refreshedOption,
         appointmentId: identity.appointmentId, now, customer, property, locks,
       }) : null;
@@ -595,7 +599,10 @@ function createBookingAuthority({
         now,
         optionOverride: refreshedOption,
       });
-      if (invoiceCommit) appointment.sourceInvoice = invoiceCommit.sourceInvoice;
+      if (invoiceCommit) {
+        appointment.sourceInvoice = invoiceCommit.sourceInvoice;
+        appointment.invoiceVanAssignments = invoiceVanAssignments(invoiceCommit.groups, refreshedOption.assignments);
+      }
       // Attach only the validated pair after scheduling normalization, which
       // would otherwise flatten multiline instructions. Never mutate the offer.
       if (finalText) {

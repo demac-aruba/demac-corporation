@@ -184,7 +184,7 @@ export function FieldAdminSimulationDetail({
         </div>
         <div className={simulationStyles.scopeCard}>
           <span>Alcance programado</span>
-          <strong>{job.customerFacingDescription || job.plannedWork.map((item) => item.label).join(' · ') || 'Trabajo programado'}</strong>
+          <strong>{job.vanWorkSummary || job.customerFacingDescription || job.plannedWork.map((item) => item.label).join(' · ') || 'Trabajo programado'}</strong>
         </div>
       </div>
 
@@ -195,7 +195,7 @@ export function FieldAdminSimulationDetail({
         </div>
         <div className={simulationStyles.equipmentCard}>
           <div className={simulationStyles.equipmentIcon}>AC</div>
-          <div><span>Equipo actual</span><strong>{job.estimatedQuantity || 1} unidad(es) programada(s)</strong></div>
+          <div><span>Equipo actual</span><strong>{job.vanWorkQuantity || job.estimatedQuantity || 1} unidad(es) programada(s)</strong></div>
           <span>{job.vanId || 'Sin Van'}</span>
         </div>
         <div className={simulationStyles.simulationChecklist}>

@@ -4,6 +4,9 @@ const { BOOKING_ERROR_CODES, BookingAuthorityError, invoiceReference, hashKey, c
 const { normalizeCatalogService, serviceItem } = require('./serviceCatalog');
 const { adjustmentBalance, fullyCredited } = require('./commercialAdjustments');
 
+const { invoiceEquipmentSources, installationLabel } = require('./invoiceEquipmentSource');
+const { equipmentForVisit, previousUnitSources, splitLine } = require('./invoiceVanAllocation');
+
 const ROOT = 'commercialWorkspaces/DEMAC';
 
 function fail(reason, message) {
@@ -103,14 +106,20 @@ async function readInvoiceWork({ db, tx, actor, requireOfficeRole, reference, re
     if (!noVisit && !preset) invalidCatalog();
     return [key, preset];
   })));
+  const equipment = invoiceEquipmentSources(sale);
   const workLines = [];
   let minutes = 0;
   for (const line of services) {
     const preset = catalog.get(line.catalogItemId);
     if (!preset) continue;
     if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) invalidCatalog();
+    const equipmentSource = equipment.get(line.id);
+    const installation = equipmentSource || /\b(?:install(?:ation)?s?|instalaci[oó]n)\b/i.test([line.label, preset.label, preset.id].join(' ').replace(/_/g, ' '));
+    const label = cleanText(line.label, 240) || preset.label;
     workLines.push({ id: line.id, serviceId: line.catalogItemId, presetId: preset.id,
-      label: cleanText(line.label, 240) || preset.label, quantity: line.quantity,
+      ...(installation ? { installation: true } : {}),
+      ...(equipmentSource ? { equipmentSource } : {}),
+      label: installation ? installationLabel(sale, line, label, equipmentSource) : label, quantity: line.quantity,
       durationMinutesPerUnit: preset.durationMinutesPerUnit });
     minutes += line.quantity * preset.durationMinutesPerUnit;
   }
@@ -138,7 +147,7 @@ function sameScope(actual, expected, checkMinutes = false) {
 
 // A helper can take whole service units from the end of the invoice, never
 // half an installation. Keep one commercial scope and one notification owner.
-function invoiceAssignments({ workLines, requiredSpots }, option) {
+function invoiceAssignments({ workLines, requiredSpots }, option, sources) {
   const lanes = option.assignments;
   if (!sameScope(option.workItems, workLines, true) || lanes.length > 2 ||
       lanes[0]?.role !== 'primary' || (lanes[1] && (!option.workloadSupport ||
@@ -155,7 +164,7 @@ function invoiceAssignments({ workLines, requiredSpots }, option) {
       if (!remaining) remaining = lanes[++index]?.durationMinutes;
       const count = Math.min(units, Math.floor(remaining / line.durationMinutesPerUnit));
       if (!count) return null;
-      groups[index].push({ id: line.id, serviceId: line.serviceId, label: line.label, quantity: count });
+      groups[index].push(...splitLine(line, line.quantity - units, count, sources));
       remaining -= count * line.durationMinutesPerUnit;
       units -= count;
     }
@@ -168,7 +177,7 @@ function invoiceAssignments({ workLines, requiredSpots }, option) {
 function retainedInvoiceWork(appointment, request, option, partialRevision) {
   const previous = appointment.workItems;
   const outcome = appointment.executionOutcome;
-  let workLines = previous;
+  let workLines = previous?.map(item => ({ ...item }));
   if (partialRevision != null) {
     const remaining = outcome?.remainingWorkLines;
     if (previous?.length !== 1 || outcome?.status !== 'partial' || outcome.revision !== partialRevision ||
@@ -183,7 +192,8 @@ function retainedInvoiceWork(appointment, request, option, partialRevision) {
   }
   const minutes = workLines.reduce((sum, line) => sum + line.quantity * line.durationMinutesPerUnit, 0);
   const work = { invoice: appointment.sourceInvoice, workLines, requiredSpots: Math.ceil(minutes / 60) };
-  const groups = invoiceAssignments(work, option);
+  const sources = partialRevision == null ? previousUnitSources(appointment, workLines) : null;
+  const groups = invoiceAssignments(work, option, sources);
   if (!groups) fail('invoice-work-changed', 'Keep the duration and whole units on the original invoice.');
   return { ...work, groups };
 }
@@ -202,7 +212,8 @@ async function prepareInvoiceBooking({ db, tx, actor, requireOfficeRole, request
     work = await readInvoiceWork({ db, tx, actor, requireOfficeRole, reference: request.sourceInvoice, request });
   }
   const { id, version, number } = work.invoice;
-  const groups = work.groups || invoiceAssignments(work, option);
+  const sources = equipmentForVisit(work.workLines, option.assignments, context.invoiceEquipment);
+  const groups = work.groups || invoiceAssignments(work, option, sources);
   if (!groups || customer.active === false || property.active === false ||
       customer.id !== request.customerId || property.id !== request.propertyId ||
       locks.length !== work.requiredSpots || option.assignments.some(lane =>

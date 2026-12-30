@@ -1,3 +1,4 @@
+const { invoiceVanWork } = require('./invoiceVanWork');
 const { referenceMessageParts } = require('./bookingVisitReferences');
 const { bookingLocationLabel, bookingMessageAddressLines } = require('./bookingLocationDisplay');
 const { canonicalizeVanCatalog, resolveCanonicalVanId } = require("./bookingVanIdentity");
@@ -338,7 +339,8 @@ function renderVanWorkOrderText({ van, order, client, property, appointment, sta
   const contact = arrivalContact(order, client);
   const team = staffFirstNamesForOrder(order, staffById);
   const support = isSupportOrder(order);
-  const description = support ? workSummary(order) : (customerDescription(order) || workSummary(order));
+  const vanWork = invoiceVanWork(order, appointment);
+  const description = vanWork?.summary || (support ? workSummary(order) : (customerDescription(order) || workSummary(order)));
   const instructions = technicianInstructions(appointment, order);
   const access = propertyAccessInstructions(property);
   const district = geographicDistrict(property);
@@ -351,7 +353,7 @@ function renderVanWorkOrderText({ van, order, client, property, appointment, sta
   const customerBlock = [
     `*Hora:* ${start}${end ? ` – ${end}` : ""}`,
   ];
-  if (support) {
+  if (support && !vanWork) {
     const primaryVan = primaryVanLabel(appointment, order.vanId);
     customerBlock.push(`*Apoyo:* ${primaryVan ? `${primaryVan} · ` : ""}${supportUnitCount(order)} spot${supportUnitCount(order) === 1 ? "" : "s"}`);
   }
@@ -368,7 +370,8 @@ function renderVanWorkOrderText({ van, order, client, property, appointment, sta
   if (access) locationBlock.push(`*Acceso:* ${access}`);
   const descriptionBlock = description ? [`*Descripción:* ${description}`] : [];
   const blocks = [header, customerBlock, locationBlock, descriptionBlock];
-  if (instructions) blocks.push([`*Instrucciones técnico:* ${instructions}`]);
+  if (vanWork?.coordination) blocks.push(['*Instrucciones técnico:* ' + vanWork.coordination]);
+  if (instructions) blocks.push([(vanWork ? '*Notas de la visita:* ' : '*Instrucciones técnico:* ') + instructions]);
   if (appointment?.visitReferences?.notes) blocks.push([`*Referencias para la visita:* ${appointment.visitReferences.notes}`]);
   if (appointment?.visitReferences?.location?.url) blocks.push([`*GPS · ${appointment.visitReferences.location.label}:* ${appointment.visitReferences.location.url}`]);
   if (appointment?.visitReferences?.files?.length) blocks.push([`*Archivos de referencia:* ${appointment.visitReferences.files.length} (a continuación, en orden).`]);

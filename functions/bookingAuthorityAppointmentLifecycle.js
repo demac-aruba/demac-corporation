@@ -18,6 +18,7 @@ const {
 } = require("./bookingAuthorityFirestore");
 const { assertNoLinkedCommercialEvidence, assertNoFieldExecutionEvidence, assertNoProjectAssignmentExecution } = require("./projectCommercialGuard");
 
+const { invoiceVanAssignments } = require('./invoiceVanAllocation');
 const { retainedInvoiceWork } = require("./bookingInvoice");
 
 const APPOINTMENT_LIFECYCLE_VERSION = 8;
@@ -778,6 +779,7 @@ function createBookingAppointmentLifecycle({
         capacityEndTime: refreshedCapacityEndTime,
         workLines: currentRequest.workLines,
         workItems: refreshedOption.workItems,
+        ...(invoiceWork ? { invoiceVanAssignments: invoiceVanAssignments(invoiceWork.groups, refreshedOption.assignments) } : {}),
         workloadSupport: refreshedOption.workloadSupport === true,
         constraints: currentRequest.constraints,
         notes: currentRequest.notes,

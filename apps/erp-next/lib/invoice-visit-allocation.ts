@@ -36,6 +36,26 @@ export function invoiceSplitPreview(plan: InvoicePlan, support: InvoiceSupport) 
   return [];
 }
 
+// Walk the same whole units in invoice order as Booking Authority. An
+// installation line can have quantity two with one unit on each van.
+export function invoiceEquipmentRows(plan: InvoicePlan, support: InvoiceSupport, primary: string) {
+  const rows: { key: string; lineId: string; unit: number; label: string;
+    van: string; source?: 'demac' | 'customer' }[] = [];
+  let remaining = plan.lines.reduce((n, l) => n + l.durationMinutesPerUnit * l.quantity, 0) - support.starts.length * 60;
+  for (const line of plan.lines) {
+    if (!line.installation) {
+      remaining -= line.durationMinutesPerUnit * line.quantity;
+      continue;
+    }
+    for (let unit = 1; unit <= line.quantity; unit++) {
+      rows.push({ key: JSON.stringify([plan.workToken, line.id, unit]), lineId: line.id, unit,
+        van: remaining > 0 ? primary : support.vanName, label: line.label, source: line.equipmentSource });
+      remaining -= line.durationMinutesPerUnit;
+    }
+  }
+  return rows;
+}
+
 // The timetable supplies a proposal. Only the server can identify available
 // support spots, and a partial match must never result in a different allocation.
 export function invoiceSupportIds(support: InvoiceSupport, candidates: OfficeSupportSlotCandidate[]) {

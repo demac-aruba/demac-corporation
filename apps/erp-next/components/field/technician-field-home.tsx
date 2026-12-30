@@ -166,7 +166,8 @@ const ACTIVE_TRANSITION_LABELS: Record<FieldActiveVisitTransition, string> = {
   requires_return_visit: 'Requiere retorno',
 };
 
-function workSummary(job: Pick<FieldScheduleJob, 'plannedWork' | 'customerFacingDescription'>) {
+function workSummary(job: Pick<FieldScheduleJob, 'plannedWork' | 'customerFacingDescription' | 'vanWorkSummary'>) {
+  if (job.vanWorkSummary) return job.vanWorkSummary;
   if (job.plannedWork.length) {
     return job.plannedWork.map((line) => `${line.quantity} × ${line.label}`).join(' · ');
   }
@@ -369,7 +370,7 @@ function JobCard({
         <div className={styles.badges}>
           <span className={`${styles.badge} ${styles.badgeBrand}`}>{simulated ? 'Vista simulada' : `Campo: ${visitStatusLabel(job.fieldVisit?.status)}`}</span>
           <span className={styles.badge}>{job.vanId || 'Sin van'}</span>
-          <span className={styles.badge}>{job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C estimado` : 'Cantidad por confirmar'}</span>
+          <span className={styles.badge}>{job.vanWorkQuantity ? `${job.vanWorkQuantity} A/C en esta van` : job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C estimado` : 'Cantidad por confirmar'}</span>
         </div>
       </div>
       <JobActions job={job} onOpen={onOpen} simulated={simulated} featured={featured} />
@@ -698,14 +699,15 @@ function LegacyDetailView({
             <h2>PROGRAMADO POR LA OFICINA</h2>
             <div className={styles.planned}>
               <div className={styles.plannedTitle}>Alcance planificado · no se modifica en campo</div>
-              {job.plannedWork.length ? job.plannedWork.map((line) => (
+              {job.vanWorkSummary ? <strong>{job.vanWorkSummary}</strong> : job.plannedWork.length ? job.plannedWork.map((line) => (
                 <div className={styles.plannedItem} key={line.id}><span>{line.label}</span><strong>{line.quantity}×</strong></div>
               )) : <p className={styles.helper}>No hay líneas programadas estructuradas. Revisa la descripción del cliente.</p>}
             </div>
             <div className={styles.infoGrid} style={{ marginTop: 12 }}>
-              <div className={styles.info}><span>Cantidad estimada</span><strong>{job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C` : 'Por confirmar en sitio'}</strong></div>
+              <div className={styles.info}><span>Cantidad estimada</span><strong>{job.vanWorkQuantity ? `${job.vanWorkQuantity} A/C en esta van` : job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C` : 'Por confirmar en sitio'}</strong></div>
               <div className={styles.info}><span>Asignación</span><strong>{roleLabel(job.responsibility)} · {assignmentLabel(job.assignmentSource)}</strong></div>
             </div>
+            {job.vanWorkSummary && job.plannedWorkProgress.length > 0 && <h3>Seguimiento de toda la visita · ambas vans</h3>}
             {job.plannedWorkProgress.length ? (
               <div className={styles.infoGrid} style={{ marginTop: 12 }}>
                 {job.plannedWorkProgress.map((progress) => (
@@ -716,13 +718,13 @@ function LegacyDetailView({
                 ))}
               </div>
             ) : null}
-            {job.customerFacingDescription ? <p className={styles.helper}>{job.customerFacingDescription}</p> : null}
+            {!job.vanWorkSummary && job.customerFacingDescription ? <p className={styles.helper}>{job.customerFacingDescription}</p> : null}
           </section>
 
           <section className={styles.section}>
             <h2>CONFIRMADO EN SITIO</h2>
             <div className={styles.infoGrid}>
-              <div className={styles.info}><span>Programado</span><strong>{job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C` : 'Cantidad desconocida'}</strong></div>
+              <div className={styles.info}><span>Programado</span><strong>{job.vanWorkQuantity ? `${job.vanWorkQuantity} A/C en esta van` : job.estimatedQuantity > 0 ? `${job.estimatedQuantity} A/C` : 'Cantidad desconocida'}</strong></div>
               <div className={styles.info}><span>Confirmado físicamente</span><strong>{job.visitAssets.length} A/C</strong></div>
             </div>
             {job.visitAssets.length ? job.visitAssets.map((visitAsset) => {
@@ -1102,7 +1104,7 @@ function DetailView({
             </div>
             <div className={styles.planned}>
               <div className={styles.plannedTitle}>Alcance programado</div>
-              {job.plannedWork.length ? job.plannedWork.map((line) => (
+              {job.vanWorkSummary ? <strong>{job.vanWorkSummary}</strong> : job.plannedWork.length ? job.plannedWork.map((line) => (
                 <div className={styles.plannedItem} key={line.id}><span>{line.label}</span><strong>{line.quantity}×</strong></div>
               )) : <p className={styles.helper}>{job.customerFacingDescription || 'Trabajo programado'}</p>}
             </div>

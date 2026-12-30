@@ -28,7 +28,8 @@ export function fieldJobStatusPresentation(job: Pick<FieldScheduleJob, 'status' 
   return { label: job.status || 'Por confirmar', tone: 'muted' };
 }
 
-export function fieldWorkSummary(job: Pick<FieldScheduleJob, 'plannedWork' | 'customerFacingDescription'>) {
+export function fieldWorkSummary(job: Pick<FieldScheduleJob, 'plannedWork' | 'customerFacingDescription' | 'vanWorkSummary'>) {
+  if (job.vanWorkSummary) return job.vanWorkSummary;
   return job.plannedWork.length
     ? job.plannedWork.map((line) => `${line.label} · ${line.quantity}`).join(' / ')
     : job.customerFacingDescription || 'Alcance por confirmar';
