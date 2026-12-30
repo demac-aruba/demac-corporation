@@ -1,0 +1,103 @@
+name: Invoice visit 698 release
+on:
+  pull_request:
+    paths: ['.github/workflows/invoice-visit-698.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/invoice-visit-698.yml']
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require only the release file over the approved PR 698 tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 'e3b2b5559384edf4286ee939dd529bbe519886eb'
+          test "$(git rev-parse HEAD^1^{tree})" = 'c22ac19b732ff53e677d9edb8c24b9c5a2de73b7'
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/invoice-visit-698.yml'
+          test -s functions/package-lock.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --prefix functions --no-audit --no-fund
+      - run: npm run validate:firebase --prefix functions
+      - run: npm run test:field-authority --prefix functions
+      - run: npm run test:booking-authority --prefix functions
+  publish:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.before == 'e3b2b5559384edf4286ee939dd529bbe519886eb' &&
+      startsWith(github.event.head_commit.message, '[deploy-invoice-698] ') &&
+      contains(github.event.head_commit.message, '[merge-only]')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    concurrency:
+      group: field-operations-authority-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only existing functions and check their active revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=(--project=demac-corporation --gen2 --region=us-central1)
+          names=(fieldOperationsAuthority commercialWorkspace officeBookingAuthority)
+          declare -A prior
+          describe() {
+            gcloud functions describe "$1" "${target[@]}" --format='value(state,buildConfig.entryPoint,serviceConfig.revision,serviceConfig.environmentVariables.DEMAC_COMMERCIAL_ENABLED)'
+          }
+          for name in "${names[@]}"; do
+            read -r state entry revision enabled < <(describe "$name")
+            test "$state" = ACTIVE && test "$entry" = "$name" && test -n "$revision" || exit 1
+            if [[ "$name" = commercialWorkspace ]]; then test "$enabled" = true; fi
+            prior[$name]="$revision"
+          done
+          for name in "${names[@]}"; do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            flags=()
+            case "$name" in
+              fieldOperationsAuthority) action=get_schedule ;;
+              commercialWorkspace) action=get_document ;;
+              officeBookingAuthority)
+                action=get_invoice_work
+                flags+=(--update-env-vars=DEMAC_COMMERCIAL_ENABLED=true) ;;
+              *) exit 1 ;;
+            esac
+            echo "::group::Release $name"
+            gcloud functions deploy "$name" "${target[@]}" --source=functions "${flags[@]}" --quiet --format='value(state)'
+            read -r state entry revision enabled < <(describe "$name")
+            test "$state" = ACTIVE && test "$entry" = "$name" && test -n "$revision" || exit 1
+            test "$revision" != "${prior[$name]}"
+            if [[ "$name" != fieldOperationsAuthority ]]; then test "$enabled" = true; fi
+            endpoint="https://us-central1-demac-corporation.cloudfunctions.net/$name"
+            origin=https://demac-aruba.com
+            curlArgs=(--silent --show-error --retry 3 --max-time 25 --header "Origin: $origin" --write-out '%{http_code}')
+            status="$(curl "${curlArgs[@]}" --request OPTIONS --dump-header "$RUNNER_TEMP/headers" --output /dev/null \
+              --header 'Access-Control-Request-Method: POST' --header 'Access-Control-Request-Headers: authorization,content-type' "$endpoint")"
+            test "$status" = 204
+            grep -Eiq '^access-control-allow-origin: (https://demac-aruba\.com|\*)[[:space:]]*$' "$RUNNER_TEMP/headers"
+            status="$(curl "${curlArgs[@]}" --header 'Content-Type: application/json' --output "$RUNNER_TEMP/auth.json" \
+              --data "{\"action\":\"$action\",\"data\":{}}" "$endpoint")"
+            test "$status" = 401
+            jq -e '.error.code == "unauthenticated"' "$RUNNER_TEMP/auth.json" >/dev/null
+            echo "$name ACTIVE · $revision · CORS and authentication checked" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+          done
