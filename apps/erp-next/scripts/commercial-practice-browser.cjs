@@ -97,9 +97,8 @@ async function run() {
     await frame.getByText('Balance Afl 750.00',{exact:true}).waitFor();
     await button('Convert to Invoice').click();
     await button('Issue Invoice').click();
-    await button('Reserve Stock').click();
-    await frame.getByLabel(/Location with 1 units? available/).selectOption('WH-MAIN');
-    await button('Confirm Reservation').click();
+    await frame.getByText(/Reserved · WH-MAIN/).waitFor();
+    assert.equal(await button('Reserve Stock').count(), 0);
     await button('Deliver Items').click();
     await frame.getByLabel('Received by').fill('Receptor de prueba');
     await button('Confirm Delivery').click();

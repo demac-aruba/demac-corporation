@@ -74,7 +74,9 @@ test('sale, partial payment, physical delivery, accounting, bank and stock cover
   assert.deepEqual(sale.lines.map(line => line.accountId), items.map(item => item.accountId));
   assert.equal(sale.totalCents, 125000);
   const line = { invoiceId: sale.id, lineId: sale.lines[0].id };
-  await call('update_invoice_stock', { ...line, operation: 'reserve', locationId: 'WH-MAIN', expectedStockVersion: 0 });
+  assert.equal((await stock('split')).balances['WH-MAIN'].reserved, 1);
+  await assert.rejects(call('update_invoice_stock', { ...line, operation: 'reserve', locationId: 'WH-MAIN',
+    expectedStockVersion: 0 }), { code: 'stock_version' });
   assert.equal((await stock('split')).companyOnHand, 5);
   await call('update_invoice_stock', { ...line, operation: 'deliver', recipient: 'PRUEBA', expectedStockVersion: 1 });
   assert.equal((await stock('split')).companyOnHand, 4);

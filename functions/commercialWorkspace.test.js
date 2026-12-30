@@ -744,3 +744,180 @@ test('a revision moves its active allocation atomically between partial and comp
   assert.deepEqual(db.read(frozen + '/revisions/2').snapshot, active);
   assert.equal(db.read(pending).lines[0].saleCents,12500);
 });
+
+function stockFixture() {
+  const { cmd, db } = fixture();
+  const warehouse = (id, onHand, patch = {}) => db.write('commercialProductStock/' + id, {
+    productId: id, verifiedAt: at, balances: {
+      'WH-MAIN': { onHand, reserved: 0 }, 'VAN-1': { onHand: 5, reserved: 1, minimum: 2, target: 4 },
+    }, ...patch,
+  });
+  for (const id of ['split', 'bracket', 'kit', 'wire']) {
+    db.write('services/' + id, { name:id, sku:'demo-' + id, itemType:'Producto', basePrice:45, active:true,
+      inventoryUse:id === 'split' ? 'equipment' : 'material', inventoryUnit:id === 'wire' ? 'm' : 'unit' });
+    db.write(base + '/itemAccounts/' + id, {
+      catalogItemId:id, accountId:id === 'split' ? 'residential-split' : 'parts-sales', version:1,
+    });
+    warehouse(id, 2);
+  }
+  const stock = id => db.read('commercialProductStock/' + id).balances['WH-MAIN'];
+  const quote = async ids => {
+    const input = { ...sale, lines: ids.map(id => typeof id === 'string' ? { catalogItemId:id, quantity:1 } : id) };
+    return { ...input, quoteToken: (await cmd('quote_document', input)).quote.quoteToken };
+  };
+  return { cmd, db, warehouse, stock, quote };
+}
+
+test('conversion holds each repeated product line once, excluding all service work, without issuing goods', async () => {
+  const { cmd, db, stock, quote } = stockFixture();
+  const input = await quote(['split', 'service', 'bracket', 'kit', 'service', 'bracket', 'kit']);
+  const { document: estimate } = await cmd('create_estimate', input, 'estimate-creation');
+  await cmd('approve_estimate', { estimateId:estimate.id, expectedVersion:1, approvalReference:'Approved demo' },
+    'estimate-approval');
+  assert.equal(stock('split').reserved, 0);
+  const convert = () => cmd('convert_estimate', { estimateId:estimate.id, expectedVersion:2, date:sale.date },
+    'approved-conversion');
+  const [first, again] = await Promise.all([convert(), convert()]);
+  assert.deepEqual(first, again);
+  assert.deepEqual(first.stockReview, []);
+  assert.deepEqual(first.stock.map(row => row.lineId), ['line-1', 'line-3', 'line-4', 'line-6', 'line-7']);
+  assert.equal(new Set(first.stock.map(row => row.reservationId)).size, 5);
+  assert.equal(new Set(first.stock.map(row => row.movementId)).size, 5);
+  for (const row of first.stock) {
+    assert.equal(row.status, 'reserved');
+    assert.equal(row.locationId, 'WH-MAIN');
+    assert.equal(row.invoiceId, first.document.id);
+    assert.equal(db.read(base + '/invoiceStockReservations/' + row.reservationId).status, 'active');
+    assert.equal(db.read('inventoryMovements/' + row.movementId).type, 'commercial_reservation_reserved');
+  }
+  for (const id of ['split', 'bracket', 'kit']) {
+    assert.equal(stock(id).onHand, 2);
+    assert.equal(stock(id).reserved, id === 'split' ? 1 : 2);
+    assert.deepEqual(db.read('commercialProductStock/' + id).balances['VAN-1'], {onHand:5,reserved:1,minimum:2,target:4});
+  }
+  assert.equal((await cmd('get_document', {id:first.document.id})).stock.length, 5);
+  assert.equal([...db.store.keys()].filter(k => k.startsWith('inventoryMovements/')).length, 5);
+});
+
+test('competing invoices cannot overclaim stock, and retries preserve receipt, delivery and release decisions', async () => {
+  const { cmd, db, stock, quote } = stockFixture();
+  const input = await quote(['kit', 'kit', 'kit']);
+  const orders = await Promise.all(['one', 'two'].map(key => cmd('create_invoice', input, 'issue-parallel-' + key)));
+  const winner = orders.find(order => order.stock.length === 2);
+  const other = orders.find(order => order.stock.length === 0);
+  assert.equal(winner.stockReview.length, 1);
+  assert.equal(other.stockReview.length, 3);
+  assert.equal(winner.stockReview[0].reason, 'insufficient_stock');
+  assert.equal(stock('kit').reserved, 2);
+  assert.ok(db.retries > 0);
+  const invoiceId = winner.document.id;
+  const change = (lineId, operation) => cmd('update_invoice_stock', { invoiceId, lineId,
+    operation, expectedStockVersion:1, reason:'Use another location', recipient:'Demo' }, 'manual-action-' + lineId);
+  await change('line-1', 'release');
+  await change('line-2', 'deliver');
+  assert.equal(stock('kit').onHand, 1);
+  assert.equal(stock('kit').reserved, 0);
+  const recover = () => cmd('reserve_invoice_products', {invoiceId, expectedVersion:1}, 'recover-shortage');
+  const [a,b] = await Promise.all([recover(), recover()]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(a.stock.map(item => item.status), ['released', 'delivered', 'reserved']);
+  assert.deepEqual(a.stockReview, []);
+  assert.equal((await cmd('get_document', {id:invoiceId})).stockReview, undefined);
+  assert.equal(stock('kit').reserved, 1);
+  assert.equal(stock('kit').onHand, 1);
+  assert.equal([...db.store.keys()].filter(k => k.startsWith('inventoryMovements/')).length, 5);
+});
+
+test('warehouse shortages, verification, measured rolls and policy restrictions stay actionable without fake holds', async () => {
+  const { cmd, db, warehouse, stock, quote } = stockFixture();
+  warehouse('kit', 0);
+  warehouse('bracket', 6, {verifiedAt:null});
+  const input = await quote(['split', 'bracket', 'kit', {catalogItemId:'wire', quantity:1.25}]);
+  const result = await cmd('create_invoice', input, 'mixed-inventory-lines');
+  const invoiceId = result.document.id;
+  const pending = () => cmd('get_document', {id:invoiceId});
+  assert.deepEqual(result.stock.map(row => row.productId), ['split']);
+  assert.deepEqual((await pending()).stockReview.map(line => line.reason),
+    ['verify_stock', 'insufficient_stock', 'select_roll']);
+  assert.equal(stock('wire').reserved, 0);
+  assert.equal(stock('bracket').reserved, 0);
+  assert.equal(db.read('commercialProductStock/kit').balances['VAN-1'].reserved, 1);
+  const retry = {invoiceId, expectedVersion:1};
+  warehouse('kit', 2);
+  warehouse('bracket', 1);
+  db.write('businessSettings/commercial-sales-reservation-policy', {active:false, mode:'manual_release'});
+  const blocked = await cmd('reserve_invoice_products', retry, 'retry-policy-denied');
+  assert.deepEqual(blocked.stockReview.map(line => line.reason), ['policy_disabled','policy_disabled','select_roll']);
+  db.write('businessSettings/commercial-sales-reservation-policy', {active:true, mode:'manual_release'});
+  db.write('services/bracket', {...db.read('services/bracket'), sku:'replacement'});
+  const fresh = await cmd('reserve_invoice_products', retry, 'retry-after-receipt');
+  assert.deepEqual(fresh.stock.map(row => row.productId), ['split', 'kit']);
+  assert.deepEqual(fresh.stockReview.map(line => line.reason), ['review_product','select_roll']);
+  assert.deepEqual((await pending()).stockReview, fresh.stockReview);
+  assert.equal(stock('bracket').reserved, 0);
+  assert.equal(stock('split').reserved, 1);
+  assert.equal(stock('kit').reserved, 1);
+});
+
+test('stock authorization, stale attempts, credited lines, linked work orders and unknown failures fail closed', async () => {
+  const { cmd, db, stock, quote } = stockFixture();
+  const input = await quote(['split', 'kit']);
+  const issued = await cmd('create_invoice', input, 'finance-issued-unreserved', 'finance');
+  assert.deepEqual(issued.stockReview.map(r => r.reason), ['stock_permission', 'stock_permission']);
+  assert.equal(stock('split').reserved, 0);
+  const invoiceId = issued.document.id;
+  const retry = {invoiceId, expectedVersion:1};
+  await rejectCode(cmd('reserve_invoice_products', retry, 'retry-deny-finance', 'finance'), 'permission-denied');
+  await rejectCode(cmd('reserve_invoice_products', {...retry, locationId:'VAN-1'}, 'retry-choose-source'), 'invalid-argument');
+  const path = base + '/documents/' + invoiceId;
+  db.write(path, { ...issued.document, sourceAppointmentId:'visit' });
+  await rejectCode(cmd('reserve_invoice_products', retry, 'linked-visit-attempt'), 'failed-precondition');
+  db.write(path, issued.document);
+  await cmd('issue_credit_note', { ...retry, amountCents:100, reference:'test credit', reason:'price revision',
+    lines:[{lineId:'line-1', amountCents:100}] }, 'partial-credit-first', 'finance');
+  await rejectCode(cmd('reserve_invoice_products', retry, 'stale-visit-attempt'), 'version_conflict');
+  const result = await cmd('reserve_invoice_products', {...retry, expectedVersion:2}, 'stock-correct-version');
+  assert.deepEqual(result.stock.map(row => row.productId), ['kit']);
+  assert.equal(stock('split').reserved, 0);
+  assert.equal(stock('kit').reserved, 1);
+  const before = structuredClone(db.store);
+  const run = db.runTransaction.bind(db);
+  db.runTransaction = work => run(tx => work({ ...tx, get(ref) {
+    if (ref.path === 'commercialProductStock/kit') throw new Error('Test read failure');
+    return tx.get(ref);
+  } }));
+  await assert.rejects(cmd('create_invoice', input, 'storage-test-failure'), /Test read failure/);
+  assert.deepEqual(db.store, before);
+});
+
+test('eligible product revisions reserve the new quantities once and protect the invoice from later edits', async () => {
+  const { cmd, stock } = stockFixture();
+  const doc = await directInvoice(cmd);
+  const change = await revisionInput(cmd, doc, [{catalogItemId:'kit',quantity:2}]);
+  const updated = await cmd('update_invoice', change, 'updated-commercial-sale');
+  assert.equal(stock('kit').reserved, 2);
+  assert.equal(updated.stock[0].lineId, updated.document.lines[0].id);
+  assert.equal(updated.stock[0].quantity, 2);
+  const revision = await revisionInput(cmd, updated.document, sale.lines);
+  await rejectCode(cmd('update_invoice', revision, 'ineligible-commercial-sale'), 'invalid_transition');
+});
+
+test('live appointment blocks invoice edits and cancellation restores edit eligibility without writing on read', async () => {
+  const { hashKey } = require('./bookingAuthorityCore');
+  const { cmd, db } = fixture();
+  const doc = await directInvoice(cmd);
+  const { id } = doc;
+  const input = await revisionInput(cmd, doc, sale.lines);
+  db.write('bookingIdempotency/invoice-' + hashKey(id, 40), { invoiceId:id, appointmentId:'demo-visit' });
+  assert.ok((await cmd('get_document', {id})).bookingWarning);
+  const appointment = {sourceInvoice:{id}, status:'confirmed'};
+  db.write('appointments/demo-visit', appointment);
+  const rev = db.revision;
+  const read = await cmd('get_document', {id});
+  assert.equal(read.bookedAppointmentId, 'demo-visit');
+  assert.ok(!read.canEditInvoice);
+  assert.equal(db.revision, rev);
+  await rejectCode(cmd('update_invoice', input, 'linked-attempt-edit'), 'invalid_transition');
+  db.write('appointments/demo-visit', {...appointment, status:'cancelled'});
+  assert.equal((await cmd('get_document', {id})).canEditInvoice, true);
+});

@@ -531,6 +531,7 @@ export function deactivateOfficeContactAssignment(input: {
 
 export async function checkOfficeCreateAvailability(input: {
   project?: { id: string; phaseId: string; version: number };
+  sourceInvoice?: { id: string; version: number; workToken: string };
   sourcePartialAppointmentId?: string;
   dwellingId?: string;
   requesterId?: string;
@@ -554,8 +555,8 @@ export async function checkOfficeCreateAvailability(input: {
   changeKind?: OfficeLifecycleChangeKind;
   bookingMode?: OfficeBookingMode;
   backdatingAcknowledged?: boolean;
-}, signal?: AbortSignal) {
-  return callOfficeBookingAuthority<OfficeAvailabilityResult>('check_availability', input, 12_000, signal);
+}, signal?: AbortSignal, expectedUid?: string) {
+  return callOfficeBookingAuthority<OfficeAvailabilityResult>('check_availability', input, 12_000, signal, expectedUid);
 }
 
 export async function confirmOfficeAppointment(input: {
@@ -568,8 +569,8 @@ export async function confirmOfficeAppointment(input: {
   optionId: string;
   bookingMode?: OfficeBookingMode;
   backdatingAcknowledged?: boolean;
-}) {
-  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_appointment_with_text', input, 12_000);
+}, expectedUid?: string) {
+  const result = await callOfficeBookingAuthority<OfficeCreateAppointmentResult>('create_appointment_with_text', input, 12_000, undefined, expectedUid);
   if (!result.success || !result.appointmentId) {
     throw new Error('Booking Authority did not return a verified appointment id. Nothing was marked as confirmed.');
   }

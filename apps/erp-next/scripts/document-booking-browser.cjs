@@ -58,19 +58,28 @@ async function main() {
       b.onLoad({filter:/.*/,namespace:'offline'}, ({path:p})=>({contents:adapters[p], loader:'tsx',resolveDir:root}));
     }}],
   });
+  const css = outputFiles.find(f=>f.path.endsWith('.css')).text;
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({viewport:{width:1440,height:960}});
     await page.clock.install({time:new Date('2026-09-23T12:00:00Z')});
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(Number(process.env.BOOKING_BROWSER_TIMEOUT_MS) || 15000);
     const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    let doc, readOnly = false, newVersion = false;
+    page.on('pageerror', e => { errors.push(e.message); console.error(e.message); });
+    let doc, readOnly = false, newVersion = false, invalidOffer = false, closedWeek = false;
+    const starts = ['08:30','09:30','10:30','13:30','14:30','15:30'];
+    const label = '12K BTU Standard Installation (Back-to-Back) - Ground Floor';
+    const work = [1, 2].map(n=>({id:'line-'+n, presetId:'ins', serviceId:'ins', label, quantity:1, durationMinutesPerUnit:120}));
+    const checks = [];
+    async function capture(name) {
+      if (!process.env.INVOICE_VISIT_SCREENSHOTS) return;
+      await page.screenshot({path:path.join(process.env.INVOICE_VISIT_SCREENSHOTS,name+'.png')});
+    }
     await page.route('**/*', route => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin === origin && request.isNavigationRequest()) return route.fulfill({contentType:'text/html',
-        body:'<div id="app"></div><script>window.readOnly='+readOnly+'</script><script src="/app.js"></script>'});
+        body:'<style>:root{--text:#112846;--surface:white;--canvas:#f2f7fa;--surface-2:#f2f7fa;--muted:#48627c;--brand:#007c77;--brand-2:#047777;--brand-strong:#00625d;--brand-hover:#00625d;--border:#d4dfe6;--brand-soft:#e5f7f4;--success:#007c77;font:15px Arial}*{box-sizing:border-box}button,input{font:inherit}body{margin:0}</style><style>'+css+'</style><div id="app"></div><script>window.readOnly='+readOnly+'</script><script src="/app.js"></script>'});
       if (url.href === origin+'/app.js') return route.fulfill({contentType:'text/javascript',body:outputFiles.find(f=>f.path.endsWith('.js')).text});
       const body = request.postDataJSON() || {};
       const { action, data } = body;
@@ -78,10 +87,36 @@ async function main() {
         const ok = data => route.fulfill({json:{ok:true,data}});
         if (action === 'list_accounts') return ok({permissions:{canSell:true}});
         if (action === 'list_documents') return ok({documents:[doc]});
-        if (action === 'get_document' && data.id === doc.id) return ok({document:newVersion ? {...doc,version:2} : doc, stock:[]});
+        if (action === 'get_document' && data.id === doc.id) return ok({document:newVersion && page.url().includes('/scheduling/') ? {...doc,version:2} : doc, stock:[]});
       }
       if (url.pathname === '/officeBookingAuthority') {
-        if (action === 'list_internal_blocks') return route.fulfill({json:{blocks:[]}});
+        if (action === 'list_internal_blocks') {
+          const blocks = ['VAN-1','VAN-2','VAN-3'].flatMap(vanId => starts.flatMap(slot =>
+            (vanId === 'VAN-1' || ['09:30','10:30'].includes(slot)) ? [] :
+            [{date:'2026-09-23',vanId,slot,blockId:vanId+slot,reason:'Internal'}]));
+          if (closedWeek && data.start==='2026-09-21') {
+            for (const day of [23,24,25,26]) for (const slot of starts) for (const vanId of ['VAN-1','VAN-2','VAN-3'])
+              blocks.push({date:'2026-09-'+day,vanId,slot,blockId:vanId+slot,reason:'Unavailable'});
+          }
+          return route.fulfill({json:{blocks}});
+        }
+        if (action === 'get_invoice_work') {
+          assert.deepEqual(data,{id:doc.id,version:doc.version});
+          if (!doc.lines.length) return route.fulfill({status:400,json:{error:{code:'invalid_request',message:'No work requiring a visit.',details:{reason:'invoice-no-visit'}}}});
+          const {id,version,number,customerId,propertyId}=doc;
+          return route.fulfill({json:{success:true,invoice:{id,version,number,customerId,propertyId,workToken:'verified'},workLines:work,requiredSpots:4}});
+        }
+        if (action === 'check_availability' && data.sourceInvoice) {
+          checks.push(data);
+          const time=data.requestedTime, vanId=data.requiredVanId, split=vanId==='VAN-2';
+          const supportSlotCandidates=['09:30','10:30'].map((time,i)=>({id:'spot-'+i,vanId:'VAN-3',vanName:'Van 3',time,endTime:i?'11:30':'10:30',slots:1}));
+          if (split && !data.supportSlotSelections.length) return route.fulfill({json:{success:true,available:false,options:[],metadata:{supportSlotCandidates}}});
+          const assignments=[{vanId,vanName:split?'Van 2':'Van 1',role:'primary',time,slots:split?2:4,quantity:split?1:2,durationMinutes:split?120:240,endTime:split?'11:30':'14:30'}];
+          if (split) assignments.push({vanId:invalidOffer?'VAN-1':'VAN-3',vanName:'Van 3',role:'support',time,slots:2,quantity:1,durationMinutes:120,endTime:'11:30'});
+          return route.fulfill({json:{success:true,available:true,offer:{id:'offer',version:1,status:'open'},options:[
+            {id:'option',date:data.requestedDate,time,assignments,endTime:assignments[0].endTime,workItems:work}
+          ]}});
+        }
         if (action === 'list_presets') return route.fulfill({json:{presets:[]}});
         if (action === 'list_property_locations') return route.fulfill({json:{property:sites.find(s=>s.id===data.propertyId),areas:[],dwellings:[],assignments:[]}});
       }
@@ -109,11 +144,79 @@ async function main() {
       assert.equal(await page.getByLabel('Customer-facing work description').inputValue(),'');
       assert.ok((await instructions.inputValue()).endsWith(doc.number));
     }
+    const invoice = async (extra={}) => {
+      await open('invoice',{propertyName:'Correct site', lines:[
+        ...work.map(w=>({...w,kind:'service',catalogItemId:w.serviceId,unitCents:22500,totalCents:22500})),
+        {id:'p',label:'Standard brackets',catalogItemId:'bracket',kind:'product',quantity:2,unitCents:4500,totalCents:9000},
+        {id:'r',label:'Old AC Removal',catalogItemId:'remove',kind:'service',quantity:2,unitCents:7500,totalCents:15000},
+      ],...extra});
+      await schedule.click();
+      await page.getByRole('heading',{name:'4 spots required'}).waitFor();
+      assert.equal(page.url(),origin+'/scheduling/');
+      assert.equal(await page.evaluate(()=>sessionStorage.getItem('demac.erp-next.schedule-document.v1')),null);
+    };
+    const choice = (name) => page.getByRole('dialog').getByRole('button',{name}).first();
+    await invoice();
+    await capture('invoice-review');
+    await button('Choose date').click();
+    await page.getByText('2 of 4 spots',{exact:true}).first().waitFor();
+    const van2=page.getByRole('region',{name:'Van 2 schedule'});
+    assert.equal(await van2.getByRole('button',{name:'BOOK',exact:true}).count(),0);
+    assert.equal(await van2.getByRole('button',{name:/Book VAN-2 at/}).count(),0);
+    await button('Find a van').click();
+    await choice(/Van 1 .*4 spots.*8:30 AM/).waitFor();
+    assert.equal(await choice(/Van 2/).count(),0);
+    await capture('invoice-solo');
+    await choice(/Van 1 .*4 spots.*8:30 AM/).click();
+    await page.getByText(/Already invoiced/).waitFor();
+    await page.getByText(/Correct site/).first().waitFor();
+    await page.waitForFunction(()=>document.querySelector('textarea') && [...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Confirm appointment'&&!b.disabled));
+    assert.equal(await page.getByLabel('Search customer').count(),0);
+    assert.equal(await page.getByLabel('Customer-facing work description').inputValue(),'2 × '+label);
+    assert.match(await instructions.inputValue(),/Invoice: INV-42/);
+    assert.match(await instructions.inputValue(),/2 × Standard brackets/);
+    assert.doesNotMatch(await instructions.inputValue(),/22500|Afl/);
+    assert.equal(await button('Importes y pagos').count(),0);
+    assert.equal(await button('Temporary hold').count(),0);
+    assert.deepEqual(checks[0].sourceInvoice,{id:doc.id,version:1,workToken:'verified'});
+    assert.equal(checks[0].customerId,'c1');
+    assert.equal(checks[0].propertyId,'site');
+    assert.equal(checks[0].workLines.length,2);
+    assert.equal(checks[0].requiredVanId,'VAN-1');
+    await capture('invoice-confirm');
+    await button('Close').click();
+    await button('Find two vans').click();
+    await choice(/Van 2 .*2 spots.*Van 3 .*2 spots/).waitFor();
+    await capture('invoice-split');
+    await choice(/Van 2 .*2 spots.*Van 3 .*2 spots/).click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Confirm appointment'&&!b.disabled));
+    assert.deepEqual(checks.at(-1).supportSlotSelections,['spot-0','spot-1']);
+    await page.getByText(/Primary · 1 × 12K/).waitFor();
+    await page.getByText(/Support · 1 × 12K/).waitFor();
+    assert.doesNotMatch(await instructions.inputValue(), /Primary ·|Support ·/);
+    await button('Close').click();
+    invalidOffer = true;
+    await button('Find two vans').click();
+    await choice(/Van 2 .*2 spots.*Van 3 .*2 spots/).click();
+    await page.getByText(/selected vans or time cannot cover/i).first().waitFor();
+    assert.ok(await button('Confirm appointment').isDisabled());
+    invalidOffer = false;
+    closedWeek = true;
+    await invoice();
+    await button('Find a van').click();
+    await page.getByRole('heading',{name:/Mon, Sep 28, 2026/}).waitFor();
+    await choice(/Van 1 .*4 spots/).waitFor();
+    closedWeek = false;
     await open('invoice');
+    await schedule.click();
+    await page.getByText(/No work requiring a visit/).waitFor();
+    assert.equal(await button('BOOK').count(),0);
+    // Estimates retain the optional, detachable reference and user-entered text.
+    await open('estimate');
     await handoff();
     await page.getByRole('button',{name:/Correct site/,pressed:true}).waitFor();
-    await page.getByText(/Already invoiced/).waitFor();
-    await instructions.fill('Invoice: INV-42\nKeep my instructions');
+    await page.getByText(/Convert this estimate/).waitFor();
+    await instructions.fill('Estimate: EST-23\nKeep my instructions');
     await page.getByLabel('Customer-facing work description').fill('Keep my description');
     await page.getByRole('button',{name:/First site/}).click();
     await page.getByText(/Document reference removed/).waitFor();
@@ -131,16 +234,18 @@ async function main() {
     await page.getByRole('button',{name:/Another client/}).click();
     await page.getByText(/Document reference removed/).waitFor();
     assert.equal(await instructions.inputValue(),'');
-    await open('invoice',{propertyId:'unrelated'});
-    await schedule.click();
-    await page.getByText(/Choose a date and van/).waitFor();
-    await button('BOOK').click();
+    await invoice({propertyId:'unrelated'});
+    await button('Find a van').click();
+    await choice(/Van 1 .*4 spots/).click();
     await page.getByText(/could not be verified in CRM/).waitFor();
-    assert.equal(await instructions.inputValue(),'');
+    assert.equal(await instructions.count(),0);
+    assert.ok(await button('Confirm appointment').isDisabled());
     await open('estimate');
     newVersion = true;
     await schedule.click();
-    await page.getByText(/Could not verify this document/).waitFor();
+    await page.getByText(/Could not verify this document/).waitFor().catch(async err=>{
+      console.error(page.url(), (await page.locator('body').innerText()).slice(0,520)); throw err;
+    });
     await button('Cancel').click();
     await button('BOOK').click();
     assert.equal(await instructions.inputValue(),'');

@@ -119,7 +119,9 @@ test('real invoice, stock, payments, credit and refund reconcile across persiste
   await call('save_allocation_policy', { catalogItemId: 'unit', ...policy });
   const first = await sale();
   const invoiceId = first.id, lineId = first.lines[0].id;
-  await call('update_invoice_stock', { invoiceId, lineId, operation: 'reserve', locationId, expectedStockVersion: 0 });
+  assert.equal((await call('get_document', { id: invoiceId })).stock[0].status, 'reserved');
+  await assert.rejects(call('update_invoice_stock', { invoiceId, lineId, operation: 'reserve', locationId,
+    expectedStockVersion: 0 }), { code: 'stock_version' });
   const restored = practice(reload(db));
   await restored.call('update_invoice_stock', {
     invoiceId, lineId, operation: 'deliver', recipient: 'Prueba', expectedStockVersion: 1,

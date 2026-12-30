@@ -1,4 +1,5 @@
 const { initialAppointmentText } = require('./bookingChangeText');
+const { readInvoiceWork, authorizeInvoice, invoiceAssignments, prepareInvoiceBooking } = require('./bookingInvoice');
 const { chargeFingerprint, prepareInitialCharges, authorizeInitialCharges } = require('./appointmentCharges');
 const { prepareVisitReferencesCommit, referenceFingerprint } = require('./bookingVisitReferences');
 const crypto = require("node:crypto");
@@ -232,6 +233,7 @@ function createBookingAuthority({
   serverTimestamp = defaultServerTimestamp,
   offerTtlMinutes = 30,
   collections = BOOKING_COLLECTIONS,
+  requireOfficeRole,
 } = {}) {
   if (!db || typeof db.collection !== "function" || typeof db.runTransaction !== "function") {
     throw new Error("A Firestore-compatible db is required.");
@@ -245,7 +247,15 @@ function createBookingAuthority({
     if (normalizedRequest.project) await availabilityProvider.authorizeProjectRequest({ request: normalizedRequest, context });
     const now = asDate(clock());
     const requestKey = cleanText(context.requestKey || context.inboundMessageId || context.idempotencyKey, 500);
-    const offerId = canonicalOfferIdentity(requestKey);
+    const reference = normalizedRequest.sourceInvoice;
+    const invoiceWork = reference ? await db.runTransaction(tx => readInvoiceWork({
+      db, tx, actor, requireOfficeRole, reference, request: normalizedRequest,
+    })) : null;
+    // Changing the support selection must not replay a previous split for
+    // the same invoice, even if the browser reuses its availability key.
+    const offerId = canonicalOfferIdentity(invoiceWork && requestKey ? hashKey(JSON.stringify([
+      requestKey, requestFingerprint(normalizedRequest), context.requiredPrimaryVanId, context.requestedSupportSlotIds,
+    ]), 64) : requestKey);
     const offerRef = db.collection(collections.offers).doc(offerId);
 
     if (requestKey) {
@@ -267,7 +277,8 @@ function createBookingAuthority({
     }
 
     const rawOptions = Array.isArray(result?.options) ? result.options : [];
-    const options = rawOptions.map((option, index) => normalizeOfferOption(option, index));
+    const options = rawOptions.map((option, index) => normalizeOfferOption(option, index))
+      .filter(option => !invoiceWork || invoiceAssignments(invoiceWork, option));
     if (!options.length) {
       return {
         success: true,
@@ -380,6 +391,7 @@ function createBookingAuthority({
         );
       }
       const replay = await getAppointment(record.appointmentId);
+      if (replay.sourceInvoice) await db.runTransaction(tx => authorizeInvoice(db, tx, actor, requireOfficeRole));
       if (replay.projectId) {
         if (availabilityProvider.authorizeProjectReplay) await availabilityProvider.authorizeProjectReplay({ appointment: replay, actor });
         else if (!availabilityProvider.supportsHistoricalProjects) throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, 'Project booking replay requires Project Authority.');
@@ -453,6 +465,7 @@ function createBookingAuthority({
           );
         }
         const replay = { id: replaySnapshot.id, ...replaySnapshot.data() };
+        if (replay.sourceInvoice) await authorizeInvoice(db, transaction, actor, requireOfficeRole);
         if (replay.projectId && availabilityProvider.authorizeProjectReplay) await availabilityProvider.authorizeProjectReplay({ appointment: replay, actor, transaction });
         return {
           success: true,
@@ -466,6 +479,7 @@ function createBookingAuthority({
 
       if (appointmentSnapshot.exists) {
         const existing = { id: appointmentSnapshot.id, ...appointmentSnapshot.data() };
+        if (existing.sourceInvoice) await authorizeInvoice(db, transaction, actor, requireOfficeRole);
         if (existing.projectId && availabilityProvider.authorizeProjectReplay) await availabilityProvider.authorizeProjectReplay({ appointment: existing, actor, transaction });
         if (existing.idempotencyKeyHash !== identity.idempotencyKeyHash
           || (existing.initialTextFingerprint ?? null) !== initialTextFingerprint
@@ -491,6 +505,14 @@ function createBookingAuthority({
       assertBackdatedCreateIntent({ offer: currentOffer, context, createMode: normalizedCreateMode });
       const backdatedMetadata = backdatedOfferMetadata(currentOffer);
       const request = normalizeBookingRequest(currentOffer.request);
+      if (request.sourceInvoice || initialOffer.request.sourceInvoice) {
+        if (!request.sourceInvoice || context.channel !== 'office' || currentOffer.actorId !== actor.id ||
+            requestFingerprint(request) !== initialOffer.requestFingerprint || context.charges != null ||
+            context.sourcePartialAppointmentId || backdatedMetadata || temporaryHold) {
+          throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST,
+            'Confirm the visit from the original invoice. Register payments there.');
+        }
+      }
       const customerRef = db.collection(collections.clients).doc(request.customerId);
       const propertyRef = db.collection(collections.properties).doc(request.propertyId);
       const [customerSnapshot, propertySnapshot] = await Promise.all([
@@ -498,6 +520,7 @@ function createBookingAuthority({
         transaction.get(propertyRef),
       ]);
       const { customer, property } = assertCustomerPropertyRelationship({ customerSnapshot, propertySnapshot, request });
+      let invoiceParent;
       let legacyFollowUp = false;
       let followUpLocation;
       if (context.sourcePartialAppointmentId) {
@@ -507,6 +530,7 @@ function createBookingAuthority({
           || cleanText(previous.dwellingId, 180) !== cleanText(request.dwellingId, 180)) {
           throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST, 'The follow-up location must match the original appointment.');
         }
+        if (previous.sourceInvoice) invoiceParent = previous;
         legacyFollowUp = !previous.dwellingId;
         followUpLocation = previous.locationSnapshot;
       }
@@ -556,6 +580,11 @@ function createBookingAuthority({
         }
       }
 
+      const invoiceCommit = request.sourceInvoice || invoiceParent ? await prepareInvoiceBooking({
+        invoiceParent, context,
+        db, tx: transaction, actor, requireOfficeRole, request, option: refreshedOption,
+        appointmentId: identity.appointmentId, now, customer, property, locks,
+      }) : null;
       const appointment = buildAppointmentDraft({
         request,
         offer: currentOffer,
@@ -566,6 +595,7 @@ function createBookingAuthority({
         now,
         optionOverride: refreshedOption,
       });
+      if (invoiceCommit) appointment.sourceInvoice = invoiceCommit.sourceInvoice;
       // Attach only the validated pair after scheduling normalization, which
       // would otherwise flatten multiline instructions. Never mutate the offer.
       if (finalText) {
@@ -602,7 +632,9 @@ function createBookingAuthority({
       const workOrderIds = workOrders.map((item) => item.id);
       const actorInfo = actorFields(actor);
       const referencesCommit = await prepareVisitReferencesCommit({ db, transaction, input: context.visitReferences, actor, appointmentId: identity.appointmentId, now });
-      const chargesCommit = await prepareInitialCharges({ db, transaction, input: context.charges, actor, appointmentId: identity.appointmentId,
+      // An issued invoice owns the charge, balance and receipts. Even an
+      // automatic booking estimate would create a second financial projection.
+      const chargesCommit = invoiceCommit ? null : await prepareInitialCharges({ db, transaction, input: context.charges, actor, appointmentId: identity.appointmentId,
         appointment: { ...appointment, status: normalizedCreateMode, workOrderIds }, now });
       const appointmentRecord = compactObject({
         ...(finalText ? { initialTextFingerprint } : {}),
@@ -633,12 +665,14 @@ function createBookingAuthority({
       });
 
       transaction.set(appointmentRef, appointmentRecord);
+      if (invoiceCommit) invoiceCommit.write();
       if (referencesCommit) referencesCommit.write();
       if (chargesCommit) chargesCommit.write();
       if (projectCommit) projectCommit.write({ workOrders, createMode: normalizedCreateMode });
-      workOrders.forEach((workOrder) => {
+      workOrders.forEach((workOrder, index) => {
         transaction.set(db.collection(collections.workOrders).doc(workOrder.id), compactObject({
           ...workOrder,
+          ...(invoiceCommit ? { invoiceAssignment: invoiceCommit.groups[index] } : {}),
           ...(projectCommit?.fields || {}),
           ...(locationSnapshot ? { dwellingId: locationSnapshot.dwellingId || '', locationSnapshot,
             requesterId: request.requesterId || '', accessContactId: request.accessContactId || '' } : {}),

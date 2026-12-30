@@ -66,6 +66,8 @@ import { LiveAppointmentCreateDrawer, type LiveBookingTarget, type LiveCreatedBo
 import { LiveAppointmentDetailsDrawer } from './live-appointment-details-drawer';
 import { historyForSlots, type SlotHistoryItem } from '../../lib/scheduling-slot-history';
 import type { BookingDocument } from '../../lib/document-booking';
+import { arubaClock, invoiceDay, startKey, type InvoiceDay, type InvoiceStart } from '../../lib/invoice-availability';
+import { InvoiceVisitPlanner } from './invoice-visit-planner';
 import { useDocumentBooking } from './use-document-booking';
 import { useScheduleHistory } from './use-schedule-history';
 import { SlotHistoryNote, SlotHistoryDialog } from './slot-history';
@@ -255,6 +257,8 @@ function LiveSchedulingSession() {
   const canManage = principal.active && principal.capabilities.has('scheduling.manage');
   const ask = useErpDecision(`${principal.userId}:${canManage}:${activeDate}`);
   const { request: documentRequest, clear: clearDocument } = useDocumentBooking(principal.userId, principal.role, canManage);
+  const invoice = documentRequest?.status === 'ready' && documentRequest.source.plan ? documentRequest.source : null;
+  const invoicePlan = invoice?.plan;
   const canView = principal.active && principal.capabilities.has('scheduling.view');
   const canScheduleProjects = principal.active && principal.capabilities.has('projects.schedule');
   const canManageProjects = principal.active && principal.capabilities.has('projects.view') && principal.capabilities.has('projects.manage');
@@ -498,6 +502,35 @@ function LiveSchedulingSession() {
     .filter(block => block.date === activeDate)
     .map(block => liveMoveTargetKey(block.vanId, block.slot))), [blocks, activeDate]);
   const activeJobs = useMemo(() => jobs.filter((job) => job.dateKey === activeDate), [jobs, activeDate]);
+  // Use the same dated lanes, ownership (including lunch), holds and blocks
+  // as the board. A shown start is a suggestion, never a reservation.
+  const invoiceDays = useMemo(() => {
+    if (!invoicePlan || !capacityVerified || !capacityState || unresolvedJobs.length) return null;
+    const currentDay = currentArubaDateKey();
+    const clock = arubaClock();
+    return week.map(day => invoiceDay(invoicePlan, day.dateKey, allVans.map(van => {
+      const occupied = jobs.filter(job => job.dateKey === day.dateKey && job.vanId === van.id);
+      const blocked = new Set(blocks.filter(b => b.date === day.dateKey && b.vanId === van.id).map(b => b.slot));
+      const slots = displaySlotsForVan(day, van.id, capacityState).map(slot => ({
+        ...slot, free: slot.operational && !blocked.has(slot.start) && !occupied.some(job => overlapsSlot(job, slot)),
+      }));
+      return { vanId: van.id, vanName: van.name, slots };
+    }), currentDay, clock));
+  }, [invoicePlan, capacityVerified, capacityState, unresolvedJobs, week, allVans, jobs, blocks]);
+  const invoiceToday = invoiceDays?.find(day => day.dateKey === activeDate);
+  function reviewInvoiceStart(option: InvoiceStart) {
+    if (!invoice || !canManage || !capacityVerified || interactionActive || !invoiceToday ||
+        !(option.invoiceSupport ? invoiceToday.split : invoiceToday.solo).includes(option)) return;
+    const now = currentArubaDateKey();
+    if (activeDate < now || (activeDate === now && option.start + ':00' < arubaClock())) {
+      setMoveNotice('This start time has passed. Select a later time.');
+      void refresh(true);
+      return;
+    }
+    setMoveNotice('');
+    setBookingDrawer({ target: option, source: invoice });
+  }
+
   // Removing an unavailable lane must never make its existing bookings inaccessible.
   const unavailableVanJobs = activeJobs.filter((job) => !vans.some((van) => van.id === job.vanId));
   const unavailableVanBlocks = blocks.filter(b => b.date === activeDate && !vans.some(van => van.id === b.vanId));
@@ -565,7 +598,7 @@ function LiveSchedulingSession() {
 
   const openJob = (jobId: string) => {
     const link = jobLinks.get(jobId);
-    if (link) { clearDocument(); setSelectedAppointmentId(link.appointmentId); }
+    if (link) { if (!invoice) clearDocument(); setSelectedAppointmentId(link.appointmentId); }
   };
 
   const scheduleOpenJob = (jobId: string) => {
@@ -591,6 +624,12 @@ function LiveSchedulingSession() {
     if (!van) return;
     setSelectedAppointmentId('');
     setMoveNotice('');
+    if (invoice) {
+      const candidate = invoiceToday?.solo.find(option => option.vanId === vanId && option.start === start);
+      if (candidate && !restDayOvertime) reviewInvoiceStart(candidate);
+      else setMoveNotice('Not enough consecutive spots for this invoice. Choose a full block or find two vans.');
+      return;
+    }
     if (restDayOvertime && !await ask(`${van.name} tiene libre en este horario. Cualquier trabajo agendado en este bloque será considerado overtime.\n\n¿Deseas continuar?`)) return;
     if (documentRequest && documentRequest.status !== 'ready') return;
     setBookingDrawer({
@@ -650,6 +689,7 @@ function LiveSchedulingSession() {
   };
 
   const handleCreatedBooking = (booking: LiveCreatedBooking) => {
+    if (invoice) clearDocument();
     setBookingDrawer(null);
     setSelectedAppointmentId('');
     const customer = booking.customer.name || booking.customer.company || 'customer';
@@ -932,9 +972,14 @@ function LiveSchedulingSession() {
         </div>
       </header>
 
-      {documentRequest && <div role="status" className={styles.notice}>
+      {invoice && invoicePlan && !bookingDrawer && !selectedAppointmentId && <InvoiceVisitPlanner
+        key={invoicePlan.id} source={invoice} plan={invoicePlan} activeDate={activeDate}
+        days={invoiceDays} nextWeek={addDays(weekEndDate, 1)} today={currentArubaDateKey()}
+        error={Boolean(error || capacityError || unresolvedJobs.length)} busy={interactionActive}
+        onDate={setActiveDate} onChoose={reviewInvoiceStart} onCancel={clearDocument} onRetry={() => void refreshNow()} />}
+      {documentRequest && !invoice && <div role="status" className={styles.notice}>
         <span>{documentRequest.status === 'loading' ? 'Checking document…'
-          : documentRequest.status === 'unavailable' ? 'Could not verify this document. Reopen it to schedule, or cancel to book without it.'
+          : documentRequest.status === 'unavailable' ? documentRequest.message || 'Could not verify this document. Reopen it to schedule, or cancel to book without it.'
           : <><strong>{documentRequest.source.number}</strong> · Choose a date and van, then select BOOK. Check for an existing visit before you confirm.</>}</span>
         <button type="button" onClick={clearDocument}>Cancel</button>
       </div>}
@@ -974,7 +1019,7 @@ function LiveSchedulingSession() {
           const summary = weekSummaries[day.dateKey];
           const halfDayVans = halfDayVansForDay(day, allVans, capacityState);
           return (
-            <button key={day.dateKey} type="button" data-schedule-day aria-pressed={day.dateKey === activeDate} className={`${styles.dayCard} ${day.dateKey === activeDate ? styles.dayActive : ''} ${day.isToday ? styles.today : ''}`} disabled={!day.isOpen || interactionActive} onClick={() => setActiveDate(day.dateKey)}>
+            <button key={day.dateKey} type="button" data-schedule-day aria-pressed={day.dateKey === activeDate} className={`${styles.dayCard} ${day.dateKey === activeDate ? styles.dayActive : ''} ${day.isToday ? styles.today : ''}`} disabled={!day.isOpen || interactionActive || (!!invoice && day.dateKey < currentArubaDateKey())} onClick={() => setActiveDate(day.dateKey)}>
               <div><span>{day.weekday}</span><strong>{day.shortDate}</strong>{day.isToday ? <b>Today</b> : null}</div>
               <small>{day.shiftLabel}{halfDayVans.length ? ` · ${halfDayVans.join(', ')} PM off` : ''}</small>
               <i><em style={{ width: `${summary?.percent ?? 0}%` }} /></i>
@@ -1076,7 +1121,9 @@ function LiveSchedulingSession() {
                     moveArmedJobId={moveArmedJobId}
                     moveBusy={moveBusy}
                     canCreate={canManage && capacityVerified && (!documentRequest || documentRequest.status === 'ready')}
-                    canSupport={canManage && capacityVerified && canPlanCoworkerSupport(activeDay.dateKey)}
+                    invoiceSpots={invoicePlan?.requiredSpots}
+                    invoiceDay={invoiceToday}
+                    canSupport={!documentRequest && canManage && capacityVerified && canPlanCoworkerSupport(activeDay.dateKey)}
                     validDropTargets={validDropTargets}
                     swapCandidates={swapCandidates}
                     overtimeDropTargets={overtimeDropTargets}
@@ -1092,7 +1139,7 @@ function LiveSchedulingSession() {
                     <button
                       type="button"
                       className={styles.secondary}
-                      disabled={!canManage || !capacityVerified || !canPlanAfterHours(activeDay.dateKey, today) || !operational || interactionActive}
+                      disabled={!!documentRequest || !canManage || !capacityVerified || !canPlanAfterHours(activeDay.dateKey, today) || !operational || interactionActive}
                       onClick={() => openAfterHours(van)}
                       title={canPlanAfterHours(activeDay.dateKey, today) ? `Create after-hours emergency for ${van.name} on ${activeDay.dateKey}` : 'Choose today or a future date'}
                     >＋ AFTER-HOURS / EMERGENCY</button>
@@ -1144,7 +1191,7 @@ function LiveSchedulingSession() {
         }
       }} /> : null}
       {bookingTarget ? <LiveAppointmentCreateDrawer documentSource={bookingDrawer?.source} availableSlotStarts={capacityVerified ? displaySlotsForVan(activeDay, bookingTarget.vanId, capacityState, activeJobs)
-        .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : []} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={canManage && capacityVerified && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingDrawer(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
+        .filter(slot => slot.operational && !blocks.some(b => b.date === bookingTarget.dateKey && b.vanId === bookingTarget.vanId && b.slot === slot.start) && !activeJobsForSlot(activeJobs.filter(job => job.vanId === bookingTarget.vanId), slot).length).map(slot => slot.start) : []} mode={bookingTarget.restDayOvertime ? 'rest_day_overtime' : 'standard'} target={bookingTarget} onSendSupport={!invoice && canManage && capacityVerified && !bookingTarget.restDayOvertime && canPlanCoworkerSupport(bookingTarget.dateKey) ? () => openSupportAssignment(bookingTarget.vanId, bookingTarget.start, bookingTarget.end) : undefined} support={supportTarget ? { target: supportTarget, appointments, onCreated: handleCreatedSupport } : undefined} onClose={() => { setBookingDrawer(null); setSupportTarget(null); }} onCreated={(booking) => { setSupportTarget(null); handleCreatedBooking(booking); }} onAvailabilityConflict={handleAvailabilityConflict} /> : null}
       {canManage && blockTarget && <dialog className={laneStyles.blockDialog} aria-labelledby="internal-block-title" ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); if (!blockBusy) setBlockTarget(null); }}>
         <form onSubmit={async event => {
           event.preventDefault();
@@ -1178,7 +1225,7 @@ function LiveSchedulingSession() {
 }
 
 function VanScheduleSlots({
-  blocks, onBlock, capacityVerified,
+  blocks, onBlock, capacityVerified, invoiceSpots, invoiceDay,
   slots,
   jobs,
   vanId,
@@ -1200,6 +1247,8 @@ function VanScheduleSlots({
   onDropMove,
 }: {
   capacityVerified: boolean;
+  invoiceSpots?: number;
+  invoiceDay?: InvoiceDay;
   blocks: InternalBlock[];
   onBlock: (start:string,max:number,existing?:string) => void;
   slots: DisplaySlot[];
@@ -1248,7 +1297,7 @@ function VanScheduleSlots({
       continue;
     }
     if (!active.length && !slot.operational && !weeklyRestMoveTarget) {
-      const canBookOvertime = slot.restDayOvertime && canCreate && !moveArmedJobId && !moveBusy;
+      const canBookOvertime = !invoiceSpots && slot.restDayOvertime && canCreate && !moveArmedJobId && !moveBusy;
       rows.push(<div
         className={styles.openSlot}
         data-schedule-slot="off"
@@ -1269,7 +1318,9 @@ function VanScheduleSlots({
         && !moveBusy
         && (slot.operational || weeklyRestMoveTarget)
         && validDropTargets.has(liveMoveTargetKey(vanId, slot.start));
-      const createEnabled = !moveArmedJobId && !moveBusy && canCreate && slot.operational;
+      const available = invoiceDay?.open.get(startKey(vanId, slot.start)) ?? 0;
+      const tooShort = invoiceSpots && !dropEnabled && available < invoiceSpots;
+      const createEnabled = !tooShort && !moveArmedJobId && !moveBusy && canCreate && slot.operational;
       const overtimeTarget = dropEnabled && overtimeDropTargets.has(liveMoveTargetKey(vanId, slot.start));
       const supportEnabled = !moveArmedJobId && !moveBusy && canSupport && slot.operational;
       const runAvailableAction = (intent: AvailableSlotIntent) => {
@@ -1279,7 +1330,7 @@ function VanScheduleSlots({
       };
       const labels = <>
         <span className={styles.slotTime}><strong>{formatTime(slot.start)}</strong><span>{formatTime(slot.end)}</span></span>
-        <span className={laneStyles.availabilityLabel}><strong>{weeklyRestMoveTarget ? 'Día libre · overtime' : overtimeTarget ? 'Posible overtime' : dropEnabled ? 'Drop to move' : capacityVerified ? 'Available' : 'Por verificar'}</strong><span>{overtimeTarget ? 'Requiere confirmación · conserva todos los cupos' : dropEnabled ? 'Valid for the complete appointment' : createEnabled || supportEnabled ? 'Choose how to use this operating capacity' : capacityVerified ? 'Open work spot' : 'Disponibilidad pendiente'}</span></span>
+        <span className={laneStyles.availabilityLabel}><strong>{weeklyRestMoveTarget ? 'Día libre · overtime' : overtimeTarget ? 'Posible overtime' : dropEnabled ? 'Drop to move' : tooShort ? 'Cannot fit invoice' : capacityVerified ? 'Available' : 'Por verificar'}</strong><span>{overtimeTarget ? 'Requiere confirmación · conserva todos los cupos' : dropEnabled ? 'Valid for the complete appointment' : invoiceSpots ? (invoiceDay ? (tooShort ? `${available} of ${invoiceSpots} spots` : `${invoiceSpots} spots available`) : 'Checking capacity…') : createEnabled || supportEnabled ? 'Choose how to use this operating capacity' : capacityVerified ? 'Open work spot' : 'Disponibilidad pendiente'}</span></span>
       </>;
       rows.push(<div
         className={styles.openSlot}
@@ -1299,7 +1350,7 @@ function VanScheduleSlots({
         {createEnabled ? <button type="button" className={laneStyles.slotCardButton} aria-label={`Book ${vanId} at ${formatTime(slot.start)}`} onClick={() => runAvailableAction('card')}>{labels}</button> : labels}
         {dropEnabled ? <button type="button" className={styles.secondary} onClick={() => onDropMove(vanId, slot.start)}>{overtimeTarget ? 'REVISAR' : 'MOVE'}</button> : createEnabled || supportEnabled ? <div className={createEnabled ? laneStyles.slotActions : undefined} style={{ display: 'flex', gap: 5, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           {createEnabled ? <button type="button" className={styles.secondary} data-slot-action="book" style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('book'); }}>BOOK</button> : null}
-          {createEnabled && <button type="button" className={styles.secondary} data-slot-action="block" onClick={() => {
+          {createEnabled && !invoiceSpots && <button type="button" className={styles.secondary} data-slot-action="block" onClick={() => {
             const options = consecutiveSupportOptions(slots.map(item => ({
               ...item,
               occupied: blocks.some(b => b.slot === item.start) || activeJobsForSlot(jobs, item).length > 0,
@@ -1307,7 +1358,7 @@ function VanScheduleSlots({
             if (options.length) onBlock(slot.start, options.length);
           }}>Bloquear</button>}
           {supportEnabled ? <button type="button" className={styles.secondary} data-slot-action="support" style={{ padding: '5px 7px', minHeight: 0 }} onClick={(event) => { event.stopPropagation(); runAvailableAction('support'); }}>SUPPORT</button> : null}
-        </div> : <b>LIVE</b>}
+        </div> : tooShort ? <b>—</b> : <b>LIVE</b>}
         <SlotHistoryNote items={slotHistory} disabled={historyDisabled} onOpen={onOpenHistory} />
       </div>);
       index += 1;

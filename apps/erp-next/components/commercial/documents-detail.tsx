@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { CircleCheck } from 'lucide-react';
 import { commercialRequest } from '@/lib/commercial-workspace';
 import { getInventorySnapshot, type InventoryLocation, type InventoryRoll } from '@/lib/inventory-authority';
+import { isMeterUnit } from '../../../../functions/inventoryUnits.js';
 import { rollLabel, stockByRoll } from '@/lib/inventory-rolls';
 import {
   arubaDate,
@@ -31,7 +32,19 @@ import { DocumentActions, type NextAction } from './document-actions';
 import type { SubmitCommand } from './documents-editor';
 import styles from './documents.module.css';
 
+const reviewReasons = {
+  insufficient_stock: 'Not enough stock in the main warehouse.',
+  verify_stock: 'Verify the stock balance and unit in Inventory.',
+  select_roll: 'Select the location and roll used for this cut.',
+  stock_permission: 'An operator with stock access must reserve this item.',
+  policy_disabled: 'Check the warehouse reservation policy.',
+  review_product: 'Review the product and unit in Services & Products.',
+};
+
 export type DocumentRead = {
+  bookedAppointmentId?: string;
+  bookingWarning?: string;
+  stockReview?: {lineId: string; reason: keyof typeof reviewReasons}[];
   document: CommercialDocument;
   canEditInvoice?: boolean;
   stock: StockLine[];
@@ -55,6 +68,7 @@ function Delivery({
   document,
   line,
   stock,
+  review,
   editable,
   locked,
   onSubmit,
@@ -62,6 +76,7 @@ function Delivery({
   document: CommercialDocument;
   line: SaleLine;
   stock?: StockLine;
+  review?: keyof typeof reviewReasons;
   editable: boolean;
 }) {
   const [operation, setOperation] = useState(''),
@@ -142,13 +157,13 @@ function Delivery({
           ? 'Reserved'
           : status === 'delivered'
             ? 'Delivered'
-            : status === 'released'
-              ? 'Reservation released'
-              : credited ? 'Line fully credited' : 'Awaiting reservation'}
-        {stock?.locationId && ' · ' + stock.locationId}
+            : credited ? 'Line fully credited'
+              : status === 'released' ? 'Reservation released' : 'Awaiting reservation'}
+        {stock?.locationId && !(credited && status === 'released') && ' · ' + stock.locationId}
         {stock?.rollId && ' · Roll ' + stock.rollId}
         {stock?.recipient && ' · ' + stock.recipient}
       </span>
+      {review && !stock && !credited && <small>Last check · {reviewReasons[review]}</small>}
       {status === 'delivered' && stock?.movementId && (
         <small style={{ overflowWrap: 'anywhere' }}>Inventory delivery ID · {stock.movementId}</small>
       )}
@@ -299,6 +314,9 @@ export function DocumentDetail({
   nextAction,
 }: Shared & { result: DocumentRead; access: Access; reload: () => void; edit: () => void; schedule?: () => void; nextAction?: NextAction }) {
   const doc = result.document;
+  const pendingProducts = doc.lines.filter(line => line.kind === 'product' && !isMeterUnit(line.inventoryUnit)
+    && !result.stock?.some(stock => stock.lineId === line.id)
+    && !doc.adjustments?.some(a => a.lines?.some(item => item.lineId === line.id)));
   const canConvert = access.canSell && doc.type === 'estimate' && !doc.invoiceId && !result.paymentWarning &&
     (doc.status === 'issued' || (doc.status === 'approved' && !!result.paymentSummary));
   const startConversion = canConvert && nextAction === 'convert';
@@ -463,6 +481,8 @@ export function DocumentDetail({
         <div className={sheet.secondary}>{management}</div>
         <div className={sheet.primary}>{outputs}{collect}</div>
       </div>
+      {result.bookedAppointmentId && <p role="status">Appointment scheduled · Use Scheduling &amp; Dispatch to review or reschedule this visit.</p>}
+      {result.bookingWarning && <p role="alert">{result.bookingWarning}</p>}
       {access.canSell && <OfferHistory records={[doc]} single />}
       {error && (
         <p role="alert" className={styles.error}>
@@ -636,6 +656,18 @@ export function DocumentDetail({
       {doc.type === 'invoice' && !doc.sourceAppointmentId && doc.lines.some((l) => l.kind === 'product') && (
         <div>
           <h3>Product Delivery</h3>
+          {doc.status === 'issued' && access.canManageStock && pendingProducts.length > 0 && (
+            <div className={styles.actions}>
+              <span>{pendingProducts.length} {pendingProducts.length === 1 ? 'line needs' : 'lines need'} a reservation.</span>
+              <button type="button" className="btn" disabled={locked || !!mode} onClick={async () => {
+                try {
+                  await onSubmit('reserve_invoice_products', { invoiceId: doc.id, expectedVersion: doc.version });
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Could not verify the reservations. Refresh the invoice.');
+                }
+              }}>Reserve available items · WH-MAIN</button>
+            </div>
+          )}
           {doc.lines
             .filter((l) => l.kind === 'product')
             .map((l) => (
@@ -644,6 +676,7 @@ export function DocumentDetail({
                 document={doc}
                 line={l}
                 stock={result.stock?.find((s) => s.lineId === l.id)}
+                review={result.stockReview?.find(entry => entry.lineId === l.id)?.reason}
                 editable={access.canManageStock}
                 locked={locked}
                 onSubmit={onSubmit}

@@ -230,4 +230,11 @@ The [decision record](adrs/demac-native-commerce-20261207.md) describes the oper
 
 ### Commercial invoice revisions · 2026-12-22
 
-Commercial Workspace verifies the same active Office selling role for `update_invoice` as for issuance and the Finance role for existing or proposed discounts. A revision checks native documents, payments, fulfillment and the private issue capture in one transaction. It stores the previous version under the document's revisions and the previous allocation under the private snapshot's revisions, then replaces the active invoice and capture. No counter, stock, payment or new communication is implied by the revision. Client availability flags are advisory. The WhatsApp queue remains the delivery authority.
+Commercial Workspace verifies the same active Office selling role for `update_invoice` as for issuance and the Finance role for existing or proposed discounts. A revision checks native documents, payments, fulfillment and the private issue capture in one transaction. It stores the previous version under the document's revisions and the previous allocation under the private snapshot's revisions, then replaces the active invoice and capture. A revision does not advance a counter, collect payment or send a communication. Eligible replacement product lines follow the issue reservation policy below. Client availability flags are advisory. The WhatsApp queue remains the delivery authority.
+
+
+### Scheduling issued invoices and holding products · 2026-12-29
+
+- Commercial Workspace verifies the issued document, adjustment evidence, actor and native invoice identity. Only the existing stock authority reserves eligible WH-MAIN units, both at issue and during an explicit retry. The last stock check is informational. The fulfillment and warehouse balances govern actual reservations and deliveries.
+- Office Booking Authority resolves approved service definitions, validates the CRM identities and locks the full allocation in the booking transaction. It binds the invoice through the existing booking idempotency and appointment invoice records. The board proposes possible starts. Only confirmation creates a visit.
+- The primary work order owns scope and customer notifications. Support assignments are operational. The original invoice remains the sole payment and credit reference. Field instructions display current assignments separately from the saved notes. No new financial ledger or client-side write access is introduced.

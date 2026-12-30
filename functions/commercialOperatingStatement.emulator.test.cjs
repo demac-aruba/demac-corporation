@@ -42,7 +42,9 @@ test('statement matches a discounted sale, actual cost, return, damage, credit, 
     const { quote } = await call('quote_document', input);
     const { document:invoice } = await call('create_invoice', { ...input, quoteToken:quote.quoteToken });
     const invoiceId = invoice.id, lineId = invoice.lines[0].id;
-    await call('update_invoice_stock', { invoiceId, lineId, operation:'reserve', expectedStockVersion:0, locationId });
+    assert.equal((await call('get_document', { id: invoiceId })).stock[0].status, 'reserved');
+    await assert.rejects(call('update_invoice_stock', { invoiceId, lineId, operation:'reserve',
+      expectedStockVersion:0, locationId }), { code:'stock_version' });
     const { stock } = await call('update_invoice_stock', { invoiceId, lineId, operation:'deliver',
       expectedStockVersion:1, recipient:'Demo' });
     await call('record_invoice_payment', { invoiceId, expectedVersion:1, receivedDate:day, method:'cash', amount:'1800' });

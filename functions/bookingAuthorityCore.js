@@ -103,8 +103,20 @@ function normalizeWorkLines(value) {
   });
 }
 
+function invoiceReference(reference, requireToken = true) {
+  const { id, version, workToken } = reference || {};
+  if (typeof id !== 'string' || !/^(?:INV-[a-zA-Z0-9_-]{1,176}|DEMAC-INV-\d{4}-\d{6,})$/.test(id) || id.length > 180 ||
+      !Number.isSafeInteger(version) || version <= 0 ||
+      (requireToken && (typeof workToken !== 'string' || !/^[a-f0-9]{64}$/.test(workToken)))) {
+    throw new BookingAuthorityError(BOOKING_ERROR_CODES.INVALID_REQUEST,
+      'Open the current invoice to schedule this visit.', { reason: 'invoice-reference-invalid' });
+  }
+  return { id, version, ...(requireToken ? { workToken } : {}) };
+}
+
 function normalizeBookingRequest(value = {}) {
   return {
+    ...(value.sourceInvoice !== undefined ? { sourceInvoice: invoiceReference(value.sourceInvoice) } : {}),
     ...(value.project ? { project: {
       id: requireText(value.project.id, 'project.id', 180), phaseId: requireText(value.project.phaseId, 'project.phaseId', 180),
       version: positiveInteger(value.project.version),
@@ -367,6 +379,7 @@ module.exports = {
   canonicalAppointmentIdentity,
   cleanText,
   hashKey,
+  invoiceReference,
   normalizeBookingRequest,
   normalizeIdempotencyKey,
   normalizeOfferOption,

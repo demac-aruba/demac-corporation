@@ -398,3 +398,23 @@ test('inactive staff and direct assignment do not fabricate regular crew members
   assert.equal(direct.assignmentSource, 'direct_staff');
   assert.equal(direct.crew, undefined);
 });
+
+test('invoice split instructions use the active offer only and preserve operator notes without exposing sales fields', async () => {
+  const seed = structuredClone(baseSeed);
+  const notes = 'a'.repeat(1500);
+  const order = seed.workOrders[0];
+  const appointment = seed.appointments[0];
+  const line = { id: 'line-1', label: '12K · Rooftop', quantity: 1, unitCents: 22500 };
+  Object.assign(order, { technicianInstructions: notes, bookingOfferId: 'current', invoiceAssignment: [line, { ...line, id: 'line-2' }] });
+  Object.assign(appointment, { sourceInvoice: { id: 'INV-TEST' }, workloadSupport: true, offerId: 'current', workOrderIds: [order.id] });
+  const assigned = () => loadAssignedJob(createDb(seed), technician('staff-lead'), order.id);
+  const job = await assigned();
+  assert.equal(job.technicianInstructions, 'Esta van · 2 × 12K · Rooftop\n' + notes);
+  assert.equal(job.invoiceAssignment, undefined);
+  assert.equal(job.sourceInvoice, undefined);
+  assert.equal(job.customerFacingDescription, order.customerFacingDescription);
+  for (const patch of [{ offerId: 'new-offer' }, { workOrderIds: ['other'] }, { sourceInvoice: null }, { workloadSupport: false }]) {
+    seed.appointments[0] = { ...appointment, ...patch };
+    assert.equal((await assigned()).technicianInstructions, notes);
+  }
+});
