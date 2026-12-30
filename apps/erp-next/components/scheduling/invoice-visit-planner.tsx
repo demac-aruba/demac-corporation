@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { CalendarCheck, Clock3, Truck, X } from 'lucide-react';
 import type { BookingDocument, InvoicePlan } from '../../lib/document-booking';
-import { invoiceSplitSizes, type InvoiceDay, type InvoiceStart } from '../../lib/invoice-availability';
+import { invoiceSplitSizes, startKey, type InvoiceDay, type InvoiceStart } from '../../lib/invoice-availability';
+import { invoiceSplitPreview } from '../../lib/invoice-visit-allocation';
 import s from './invoice-visit-planner.module.css';
 
 type Mode = 'solo' | 'split';
@@ -16,6 +17,60 @@ const hour = (clock: string) => {
   return (Number(h) % 12 || 12) + ':' + m + (Number(h) < 12 ? ' AM' : ' PM');
 };
 const spots = (n: number) => n + (n === 1 ? ' spot' : ' spots');
+
+export type BoardSplitRequest = Pick<InvoiceStart, 'dateKey' | 'vanId' | 'start'>;
+
+export function InvoiceBoardSupport({ number, plan, request, day, busy, onChoose, onBack }: {
+  number: string; plan: InvoicePlan; request: BoardSplitRequest; day?: InvoiceDay;
+  busy: boolean; onChoose: (option: InvoiceStart) => void; onBack: () => void;
+}) {
+  const [choosing, setChoosing] = useState(false);
+  const key = startKey(request.vanId, request.start);
+  // Remember only the operator's starting point. Refreshes can remove a
+  // helper or change its available hours while this dialog is open.
+  const options = day?.dateKey === request.dateKey ? day.supportByStart.get(key) : undefined;
+  const first = options?.[0];
+  const available = day?.open.get(key) ?? 0;
+  const fixedSplit = first && options?.every(option => option.spots === first.spots);
+  const time = hour(request.start);
+  return <dialog ref={node => { if (node && !node.open) node.showModal(); }}
+    className={s.dialog} aria-labelledby="support-title" onCancel={e => { e.preventDefault(); onBack(); }}>
+    <header>
+      <span><CalendarCheck size={17}/> {number} · {dayLabel(request.dateKey)} · {time}</span>
+      <button type="button" aria-label="Close support options" onClick={onBack}><X size={18}/></button>
+    </header>
+    <main>
+      <h2 id="support-title" aria-live="polite"><Truck size={22}/>
+        {choosing ? 'Choose a support van' : 'Send a support van?'}
+      </h2>
+      {!first ? <p role="status">This split is no longer available. Check the schedule again.</p> : <>
+        <p><strong>{first.vanName}</strong> has {spots(available)} open. This invoice needs {spots(plan.requiredSpots)}.</p>
+        {fixedSplit && <ul className={s.assignment}>
+          {invoiceSplitPreview(plan, first.invoiceSupport).map((detail, i) =>
+            <li key={detail}><span>{detail}</span><b>{spots(i ? first.invoiceSupport.starts.length : first.spots)}</b></li>)}
+        </ul>}
+        <p>Both vans start at {time}. You’ll review the appointment before confirming.</p>
+        {choosing && <div className={s.options}>
+          {options.map(option => {
+            const helper = option.invoiceSupport;
+            return <button type="button" key={helper.vanId + '/' + option.spots}
+              onClick={() => onChoose(option)} disabled={busy}>
+              <Truck size={18}/><span>
+                <strong>{helper.vanName} · {spots(helper.starts.length)}</strong>
+                {!fixedSplit && <small className={s.primaryShare}>{option.vanName} · {spots(option.spots)}</small>}
+              </span><b>{time}</b>
+            </button>;
+          })}
+        </div>}
+      </>}
+    </main>
+    <footer>
+      <button type="button" onClick={onBack}>Back to schedule</button>
+      {!choosing && first && <button type="button" className={s.primary}
+        disabled={busy} onClick={() => setChoosing(true)}>Choose support van</button>}
+    </footer>
+  </dialog>;
+}
 
 export function InvoiceVisitPlanner({ source, plan, activeDate, days, nextWeek, today, error, onDate, onChoose, onCancel, onRetry, busy }: {
   source: BookingDocument; plan: InvoicePlan; activeDate: string; days: InvoiceDay[] | null;
@@ -56,7 +111,9 @@ export function InvoiceVisitPlanner({ source, plan, activeDate, days, nextWeek, 
   const title = spots(plan.requiredSpots) + ' required';
   if (step === 'board') return <div className={s.banner} role="status">
     <strong>{source.number} · {title}</strong>
-    <span>{!days ? 'Checking capacity…' : day?.solo.length ? 'Select a full block below.' : 'No single van fits on this date.'}</span>
+    <span>{!days ? 'Checking capacity…' : day?.split.length
+      ? day.solo.length ? 'Book one van or select Split to choose a support van.' : 'Select Split to choose a support van.'
+      : day?.solo.length ? 'Select a full block below.' : 'No single van fits on this date.'}</span>
     <button type="button" disabled={busy} onClick={() => search('solo', activeDate)}>Find a van</button>
     {canSplit && <button type="button" disabled={busy} onClick={() => search('split', activeDate)}>Find two vans</button>}
     <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>

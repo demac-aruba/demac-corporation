@@ -231,6 +231,7 @@
   color: var(--sd-amber);
   border-color: color-mix(in srgb, var(--sd-amber) 22%, transparent);
 }
+[data-schedule-ui] [data-schedule-slots] [data-slot-action="split"],
 [data-schedule-ui] [data-schedule-slots] [data-slot-action="support"] {
   background: var(--sd-purple-soft);
   color: var(--sd-purple);

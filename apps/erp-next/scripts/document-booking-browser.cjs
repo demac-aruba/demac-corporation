@@ -98,6 +98,10 @@ async function main() {
             for (const day of [23,24,25,26]) for (const slot of starts) for (const vanId of ['VAN-1','VAN-2','VAN-3'])
               blocks.push({date:'2026-09-'+day,vanId,slot,blockId:vanId+slot,reason:'Unavailable'});
           }
+          if (data.start==='2027-01-04') {
+            for (const slot of ['13:30','14:30','15:30'])
+              blocks.push({date:'2027-01-05',vanId:'VAN-2',slot,blockId:'off-'+slot,reason:'PM off'});
+          }
           return route.fulfill({json:{blocks}});
         }
         if (action === 'get_invoice_work') {
@@ -108,11 +112,15 @@ async function main() {
         }
         if (action === 'check_availability' && data.sourceInvoice) {
           checks.push(data);
-          const time=data.requestedTime, vanId=data.requiredVanId, split=vanId==='VAN-2';
-          const supportSlotCandidates=['09:30','10:30'].map((time,i)=>({id:'spot-'+i,vanId:'VAN-3',vanName:'Van 3',time,endTime:i?'11:30':'10:30',slots:1}));
+          const time=data.requestedTime, vanId=data.requiredVanId;
+          const afternoon=data.requestedDate==='2027-01-05', split=afternoon || vanId==='VAN-2';
+          const helper=afternoon ? 'VAN-1' : 'VAN-3', times=afternoon ? ['13:30','14:30','15:30'] : ['09:30','10:30','11:30'];
+          const supportSlotCandidates=times.slice(0,2).map((time,i)=>({
+            id:(afternoon?'pm-':'spot-')+i,vanId:helper,vanName:helper.replace('VAN-','Van '),time,endTime:times[i+1],slots:1,
+          }));
           if (split && !data.supportSlotSelections.length) return route.fulfill({json:{success:true,available:false,options:[],metadata:{supportSlotCandidates}}});
-          const assignments=[{vanId,vanName:split?'Van 2':'Van 1',role:'primary',time,slots:split?2:4,quantity:split?1:2,durationMinutes:split?120:240,endTime:split?'11:30':'14:30'}];
-          if (split) assignments.push({vanId:invalidOffer?'VAN-1':'VAN-3',vanName:'Van 3',role:'support',time,slots:2,quantity:1,durationMinutes:120,endTime:'11:30'});
+          const assignments=[{vanId,vanName:vanId.replace('VAN-','Van '),role:'primary',time,slots:split?2:4,quantity:split?1:2,durationMinutes:split?120:240,endTime:split?times[2]:'14:30'}];
+          if (split) assignments.push({vanId:invalidOffer?'VAN-1':helper,vanName:helper.replace('VAN-','Van '),role:'support',time,slots:2,quantity:1,durationMinutes:120,endTime:times[2]});
           return route.fulfill({json:{success:true,available:true,offer:{id:'offer',version:1,status:'open'},options:[
             {id:'option',date:data.requestedDate,time,assignments,endTime:assignments[0].endTime,workItems:work}
           ]}});
@@ -159,7 +167,7 @@ async function main() {
     await invoice();
     await capture('invoice-review');
     await button('Choose date').click();
-    await page.getByText('2 of 4 spots',{exact:true}).first().waitFor();
+    await button('Split VAN-2 at 9:30 AM').waitFor();
     const van2=page.getByRole('region',{name:'Van 2 schedule'});
     assert.equal(await van2.getByRole('button',{name:'BOOK',exact:true}).count(),0);
     assert.equal(await van2.getByRole('button',{name:/Book VAN-2 at/}).count(),0);
@@ -257,8 +265,52 @@ async function main() {
     readOnly = true;
     await open('invoice');
     assert.equal(await schedule.count(),0);
+
+    // Choose date must honor the clicked primary even when the global search
+    // would show the same pair once in the opposite order.
+    readOnly = false;
+    await page.clock.setSystemTime(new Date('2026-12-30T16:00:00Z'));
+    await invoice({date:'2026-12-29'});
+    await button('Choose date').click();
+    await button('›').click();
+    const tuesday=page.locator('[data-schedule-day]').filter({hasText:'Jan 5'});
+    await tuesday.click();
+    const primary=button('Split VAN-3 at 1:30 PM');
+    await primary.waitFor();
+    assert.equal(await button('Book VAN-3 at 1:30 PM').count(),0);
+    assert.equal(await button('Split VAN-2 at 1:30 PM').count(),0);
+    assert.equal(await page.getByRole('button',{name:/^(Split|Book) VAN-3 at 3:30 PM$/}).count(),0);
+    const beforeSplit=checks.length;
+    await primary.click();
+    await page.getByRole('dialog',{name:'Send a support van?'}).waitFor();
+    await capture('invoice-date-prompt');
+    await button('Back to schedule').click();
+    await primary.waitFor();
+    assert.equal(await tuesday.getAttribute('aria-pressed'),'true');
+    assert.equal(await button('Confirm appointment').count(),0);
+    await primary.click();
+    await button('Choose support van').click();
+    const supportChoice=choice(/Van 1 · 2 spots/);
+    await supportChoice.waitFor();
+    assert.equal(await choice(/Van [23] ·/).count(),0);
+    assert.equal(checks.length,beforeSplit,'Opening the prompt or declining must not request a booking offer');
+    await capture('invoice-date-choices');
+    await supportChoice.click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Confirm appointment'&&!b.disabled));
+    const chosen=checks.at(-1);
+    assert.equal(chosen.requestedDate,'2027-01-05');
+    assert.equal(chosen.requestedTime,'13:30');
+    assert.equal(chosen.requiredVanId,'VAN-3');
+    assert.deepEqual(chosen.supportSlotSelections,['pm-0','pm-1']);
+    assert.deepEqual(chosen.sourceInvoice,checks[0].sourceInvoice);
+    assert.equal(chosen.customerId,'c1');
+    assert.equal(chosen.propertyId,'site');
+    assert.deepEqual(chosen.workLines,checks[0].workLines);
+    await page.getByText('Van 3 · 2 spots + Van 1 · 2 spots',{exact:true}).first().waitFor();
+    assert.equal(await page.getByLabel('Customer-facing work description').inputValue(),'2 × '+label);
+    await capture('invoice-date-drawer');
     assert.deepEqual(errors,[]);
-    console.log('PASS: document handoff, exact CRM property, customer changes, cancellation, access, converted/linked/stale documents, no writes.');
+    console.log('PASS: document handoff, date-specific 2+2 support, exact CRM property, customer changes, cancellation, access, converted/linked/stale documents, no writes.');
   } finally { await browser.close(); }
 }
 main().catch(error => {console.error(error); process.exitCode=1;});

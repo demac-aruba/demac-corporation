@@ -15,6 +15,8 @@
 .dialog li { display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0; }
 .dialog li + li { border-top:1px solid var(--border); }
 .dialog b { white-space:nowrap; }
+.assignment span { white-space:pre-line; }
+.primaryShare { display:block;color:var(--muted); }
 .dialog button,.banner button {
   background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:9px;
   font:inherit;font-size:13px;font-weight:650;cursor:pointer;min-height:38px;padding:7px 12px;
