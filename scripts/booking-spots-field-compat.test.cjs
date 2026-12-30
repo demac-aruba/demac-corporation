@@ -11,7 +11,11 @@ test('helper-scope guard works with the previously deployed Field generation',()
     const archive=path.join(directory,'source.tar'),source=path.join(directory,'functions');fs.mkdirSync(source);
     execFileSync('git',['archive','--format=tar','--output='+archive,baseline+':functions']);
     execFileSync('tar',['-xf',archive,'-C',source]);
-    fs.copyFileSync('functions/fieldOperationsAuthorityCore.js',path.join(source,'fieldOperationsAuthorityCore.js'));
+    // Bring the current Field core and its per-van formatter into the old generation.
+    // Keep the old generation's other dependencies and all of its tests.
+    for (const file of ['fieldOperationsAuthorityCore.js','invoiceVanWork.js']) {
+      fs.copyFileSync(path.join('functions',file),path.join(source,file));
+    }
     fs.symlinkSync(path.resolve('functions/node_modules'),path.join(source,'node_modules'),'dir');
     execFileSync(process.execPath,['--test','fieldOperationsAuthorityCore.test.js','fieldOperationsAuthorityWorkVisit.test.js','fieldOperationsPlannedWorkDispositions.test.js','fieldOperationsProfessionalReport.test.js'],{cwd:source,stdio:'pipe'});
     const {plannedWorkItems}=require(path.join(source,'fieldOperationsAuthorityCore.js'));

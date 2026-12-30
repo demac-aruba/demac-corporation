@@ -24,7 +24,7 @@ jobs:
           export GIT_INDEX_FILE="$RUNNER_TEMP/approved-index"
           git read-tree HEAD
           git update-index --force-remove .github/workflows/invoice-crew-release.yml
-          test "$(git write-tree)" = 'fa74f6d89d588079e1ee7d281c8fbb7be090eb2c'
+          test "$(git write-tree)" = '22953a90ad78223adc326ae0def3a13239e410fa'
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
