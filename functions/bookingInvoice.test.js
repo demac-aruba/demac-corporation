@@ -319,8 +319,14 @@ test('Field shows only the current van allocation without mutating notes or bill
   const identity = normalizeFieldIdentity({ uid: 'scheduler', profile: { active: true, role: 'office_operator' }, decoded: {} });
   const jobs = await loadAssignedSchedule(db, identity, day, day);
   const [primary, helper] = workOrderIds.map(id => jobs.find(job => job.workOrderId === id));
-  assert.equal(primary.technicianInstructions, 'Esta van · 1 × install · Ground Floor\nCheck the brackets');
-  assert.equal(helper.technicianInstructions, 'Esta van · 1 × Second Floor installation\nCheck the brackets');
+  assert.equal(primary.vanWorkSummary, '1 × install · Ground Floor · 2 cupos');
+  assert.equal(helper.vanWorkSummary, '1 × Second Floor installation · 2 cupos');
+  for (const [job, name, other, peer] of [[primary, 'Van 2', helper, 'Van 3'], [helper, 'Van 3', primary, 'Van 2']]) {
+    assert.ok(job.technicianInstructions.startsWith(name + ' · ' + job.vanWorkSummary));
+    assert.ok(job.technicianInstructions.includes(peer + ' hará otro trabajo en la misma dirección'));
+    assert.ok(job.technicianInstructions.includes(other.vanWorkSummary.split(' · 2 cupos')[0]));
+    assert.ok(job.technicianInstructions.endsWith('Check the brackets'));
+  }
   assert.equal((await loadAssignedJob(db, identity, helper.workOrderId)).technicianInstructions, helper.technicianInstructions);
   assert.equal(primary.plannedWork.length, 2);
   assert.deepEqual(helper.plannedWork, []);
@@ -338,4 +344,61 @@ test('Field shows only the current van allocation without mutating notes or bill
   assert.equal(updated.length, 1);
   assert.equal(updated[0].technicianInstructions, 'Check the brackets');
   assert.equal(updated[0].plannedWork.length, 2);
+});
+
+async function splitAfternoon(lines) {
+  const { db, call, check } = setup({ lines });
+  const input = await check({ requestedTime: '13:30', requiredVanId: 'VAN-3' });
+  const first = ok(await call('check_availability', input));
+  const supportSlotSelections = first.metadata.supportSlotCandidates
+    .filter(c => c.vanId === 'VAN-1' && ['13:30','14:30'].includes(c.time)).map(c => c.id);
+  assert.equal(supportSlotSelections.length, 2);
+  const booking = reservation(ok(await call('check_availability', { ...input, supportSlotSelections })));
+  const save = invoiceEquipment => call('create_appointment_with_text', { ...booking, invoiceEquipment });
+  return { db, input, save };
+}
+
+test('two vans keep sold 12K and customer 18K separate, including after confirmation retries', async () => {
+  const { db, input, save } = await splitAfternoon([
+    { ...line('ac','equipment','product'), guided: { role:'main', group:'a', capacity:12000, installation:'standard' } },
+    { ...line('new','install'), label:'Standard Installation', guided:{ role:'installation', group:'a' } },
+    { ...line('owned','install'), label:'Standard Installation', guided:{ role:'main', group:'b', capacity:18000, installation:'standard' } },
+  ]);
+  assert.deepEqual(input.workLines.map(l => [l.label,l.equipmentSource]), [
+    ['12K BTU Standard Installation','demac'], ['18K BTU Standard Installation','customer'],
+  ]);
+  const choices = [{ lineId:'new', unit:1, source:'demac' }, { lineId:'owned', unit:1, source:'customer' }];
+  for (const invalid of [[], choices.slice(1), [choices[0],choices[0]], choices.slice().reverse(),
+    [{...choices[0],source:'customer'},choices[1]], [choices[0],{...choices[1],source:'free text'}]]) {
+    assert.equal((await save(invalid)).body.error.details.reason,'invoice-equipment-changed');
+  }
+  assert.equal([...db.store.keys()].filter(k => k.startsWith('appointments/')).length,0);
+  const saved = ok(await save(choices));
+  assert.equal(ok(await save(choices)).replayed,true);
+  assert.equal((await save([choices[0],{...choices[1],source:'demac'}])).body.error.code,'idempotency_conflict');
+  assert.equal(saved.appointment.capacityLockIds.length,4);
+  const id = normalizeFieldIdentity({uid:'scheduler',profile:{active:true,role:'office_operator'},decoded:{}});
+  const jobs = (await loadAssignedSchedule(db,id,day,day)).filter(job => job.appointmentId === saved.appointmentId);
+  assert.equal(jobs.length,2);
+  for (const job of jobs) {
+    const primary = job.vanId === 'VAN-3';
+    assert.equal(job.vanWorkQuantity,1);
+    assert.match(job.vanWorkSummary,primary ? /12K.*DEMAC.*2 cupos/ : /18K.*cliente.*2 cupos/);
+    assert.match(job.technicianInstructions,primary ? /Van 1.*18K.*cliente/ : /Van 3.*12K.*DEMAC/);
+    assert.match(job.technicianInstructions,/Cada equipo instala un aire distinto/);
+    assert.equal(job.customerFacingDescription,'Two installations');
+    assert.equal(job.time,'13:30');
+    assert.equal(job.endTime,'15:30');
+  }
+});
+
+test('two identical installs on one line keep separate equipment origins by unit', async () => {
+  const { db, save } = await splitAfternoon([line('both','install','service',2)]);
+  const choices = [{ lineId:'both', unit:1, source:'customer' },{ lineId:'both', unit:2, source:'demac' }];
+  const saved = ok(await save(choices));
+  assert.deepEqual(saved.workOrderIds.map(id=>db.read('workOrders/'+id).invoiceAssignment[0].equipmentSource),['customer','demac']);
+  const { retainedInvoiceWork } = require('./bookingInvoice');
+  const apt = saved.appointment;
+  const moved = retainedInvoiceWork(apt, { workLines:apt.workItems }, { ...apt, time:apt.startTime, assignments:apt.assignments.slice().map((lane,i)=>({...lane,vanId:'VAN-'+(i+4)})) });
+  assert.deepEqual(moved.groups.map(lines=>lines[0].equipmentSource),['customer','demac']);
 });

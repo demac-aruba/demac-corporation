@@ -1,3 +1,4 @@
+const { invoiceVanWork } = require('./invoiceVanWork');
 const { referenceMessageParts } = require('./bookingVisitReferences');
 const { bookingLocationLabel, bookingMessageAddressLines } = require('./bookingLocationDisplay');
 const { arubaDateParts, resolveAssignment } = require("./bookingSchedulingPrimitives");
@@ -116,6 +117,7 @@ function renderAdhocSupportVanText({
     halfDaySchedules,
     sequence,
   });
+  if (invoiceVanWork(supportOrder, appointment)) return "🚨 *TRABAJO ASIGNADO · MISMO DÍA*\n" + detail;
   const primaryName = text(primaryVan?.name || primaryVan?.id) || "Van principal";
   const primaryTeam = crewLabel(primaryCrew, staffById);
   const reason = text(supportOrder.supportReason || supportOrder.technicianInstructions);
@@ -129,6 +131,7 @@ function renderAdhocSupportVanText({
 
 function renderAdhocPrimaryVanText({
   primaryVan,
+  primaryOrder,
   supportVan,
   supportOrder,
   client,
@@ -137,6 +140,7 @@ function renderAdhocPrimaryVanText({
   supportCrew,
   staffById,
 }) {
+  const vanWork = primaryOrder && invoiceVanWork(primaryOrder, appointment);
   const supportName = text(supportVan?.name || supportVan?.id) || "Van de apoyo";
   const supportTeam = crewLabel(supportCrew, staffById);
   const customer = text(client?.name || client?.company || supportOrder.clientName) || "Cliente";
@@ -157,7 +161,7 @@ function renderAdhocPrimaryVanText({
     ...addressLines.map((line) => `*Dirección:* ${line}`),
     `*Apoyo:* ${supportName} · ${supportTeam}`,
     `*Hora de apoyo:* ${formatClock(supportOrder.time)}${end ? ` – ${formatClock(end)}` : ""}`,
-    reason ? `*Motivo:* ${reason}` : "",
+    vanWork ? vanWork.instructions : reason ? `*Motivo:* ${reason}` : "",
     "*Tu agenda principal no cambia.*",
   ].filter(Boolean).join("\n");
 }
@@ -281,6 +285,7 @@ function createTechnicianScheduleChangeService({ db } = {}) {
     });
     const primaryMessage = renderAdhocPrimaryVanText({
       primaryVan,
+      primaryOrder,
       supportVan,
       supportOrder: currentOrder,
       client,

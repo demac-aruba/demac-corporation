@@ -53,6 +53,8 @@ type LiveWorkOrder = {
   appointmentPresetId?: string;
   appointmentWorkLabel?: string;
   appointmentWorkItems?: LiveWorkItem[];
+  bookingOfferId?: string;
+  invoiceAssignment?: Array<LiveWorkItem & { equipmentSource?: 'demac' | 'customer' }>;
   appointmentAssignmentRole?: string;
   appointmentEndTime?: string;
   appointmentCapacityEndTime?: string;
@@ -241,6 +243,38 @@ function workOrderSupportForId(order: LiveWorkOrder) {
 function workOrderQuantity(order: LiveWorkOrder) {
   const singleItem = order.appointmentWorkItems?.length === 1 ? order.appointmentWorkItems[0] : undefined;
   return positiveInteger(order.airConditionerCount ?? order.quantity ?? singleItem?.quantity);
+}
+
+// The fast board reads the work orders, without fetching an appointment per card.
+// Only trust shares from the same booking which account for all the sold units.
+// Keep the primary's appointmentWorkItems intact for the whole-visit details.
+function projectInvoiceSplit(orders: LiveWorkOrder[], jobs: CalendarDispatchJob[]) {
+  const [primary, helper] = orders;
+  if (helper?.workloadSupport !== true || (!primary.invoiceAssignment && !helper.invoiceAssignment)) return;
+  // A partial or stale pair cannot safely fall back to showing both installations.
+  for (const job of jobs) job.invoiceAssignment = [];
+  if (orders.length !== 2 || !jobs[0].isPrimaryAssignment || jobs[1].isPrimaryAssignment ||
+      jobs[1].supportForJobId !== primary.id || jobs[0].vanId === jobs[1].vanId ||
+      !text(primary.bookingOfferId) || primary.bookingOfferId !== helper.bookingOfferId ||
+      primary.clientId !== helper.clientId || primary.propertyId !== helper.propertyId ||
+      primary.date !== helper.date || primary.time !== helper.time ||
+      !Array.isArray(primary.appointmentWorkItems)) return;
+  const remaining = new Map(primary.appointmentWorkItems.map(item => [item.id, { ...item }]));
+  if (remaining.size !== primary.appointmentWorkItems.length) return;
+  const shares = orders.map((): NonNullable<CalendarDispatchJob['invoiceAssignment']> => []);
+  for (const [index, order] of orders.entries()) {
+    if (!Array.isArray(order.invoiceAssignment) || !order.invoiceAssignment.length) return;
+    for (const line of order.invoiceAssignment) {
+      const item = remaining.get(line?.id);
+      if (!item || !text(line.id) || !text(line.serviceId) || line.serviceId !== item.serviceId ||
+          !text(line.label) || !Number.isSafeInteger(item.quantity) || !item.quantity ||
+          !Number.isSafeInteger(line.quantity) || !line.quantity || line.quantity < 1 || line.quantity > item.quantity) return;
+      item.quantity -= line.quantity;
+      shares[index].push({ label: text(line.label), quantity: line.quantity, equipmentSource: line.equipmentSource });
+    }
+  }
+  if ([...remaining.values()].some(item => item.quantity !== 0)) return;
+  jobs.forEach((job, i) => { job.invoiceAssignment = shares[i]; });
 }
 
 function contributesAppointmentWorkQuantity(order: LiveWorkOrder) {
@@ -539,6 +573,7 @@ export function projectLiveSchedulingAppointments(
     const site = text(primary.locationSnapshot?.locationLabel) || propertyLabel(property, propertyId);
     const sector = text(primary.operationalZone) || text(primary.zone) || text(property?.operationalZone) || text(property?.zone) || 'Unknown';
     const assignments = sorted.map((order) => workOrderAssignment(order, customer, site, sector, vans, operationalState));
+    projectInvoiceSplit(sorted, assignments);
     const primaryAssignment = assignments.find((assignment) => assignment.isPrimaryAssignment) ?? assignments[0];
     const supportAssignment = assignments.find((assignment) => !assignment.isPrimaryAssignment);
     const quantity = sorted.reduce((total, order) => total + (contributesAppointmentWorkQuantity(order) ? workOrderQuantity(order) : 0), 0);

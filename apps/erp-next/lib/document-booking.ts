@@ -3,6 +3,7 @@ import { availableCredit, type CommercialDocument } from '../components/commerci
 export type InvoiceWorkLine = {
   id: string; presetId: string; serviceId: string; label: string;
   quantity: number; durationMinutesPerUnit: number;
+  installation?: boolean; equipmentSource?: 'demac' | 'customer';
 };
 export type InvoicePlan = {
   id: string; version: number; workToken: string; lines: InvoiceWorkLine[]; requiredSpots: number; materials: string[];

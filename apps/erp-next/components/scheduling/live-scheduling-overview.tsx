@@ -25,7 +25,7 @@ import {
 } from '../../lib/live-scheduling-fast';
 import { liveJobCapacityEnd } from '../../lib/live-scheduling';
 import { applySchedulingAttribution, retainSchedulingAttribution, schedulingAttributionAuthorizationLost } from '../../lib/scheduling-attribution';
-import { assignmentReservationLabel, hasServiceWorkEstimate, schedulingWorkSummary } from '../../lib/scheduling-card-presentation';
+import { assignmentReservationLabel, hasServiceWorkEstimate, schedulingAssignmentSummary } from '../../lib/scheduling-card-presentation';
 import {
   liveDragMoveCandidates,
   liveMoveSource,
@@ -1478,7 +1478,7 @@ function AppointmentBlock({ job, appointment, project, span, crossesLunch, conti
       >
         <div>
           <div className={styles.jobTitle}><strong>{job.customer}</strong><b className={armed ? styles.ready : temporaryHold ? styles.risk : slotClass(job.readiness)}>{armed ? 'MOVE ARMED' : temporaryHold ? 'TEMP HOLD' : readinessLabel(job.readiness)}</b></div>
-          {continuation ? <span>Van capacity reserved until {formatTime(capacityEnd)}</span> : <span>{schedulingWorkSummary(appointment, job.quantity, project)}</span>}
+          {continuation ? <span>Van capacity reserved until {formatTime(capacityEnd)}</span> : <span>{schedulingAssignmentSummary(appointment, job, project)}</span>}
           <small>{job.site} · {job.sector}{job.supportForJobId ? ' · Support assignment' : ''}</small>
           {!continuation ? <small>{formatTime(job.start)}–{formatTime(capacityEnd)} · {assignmentReservationLabel(job)}</small> : null}
           {job.scheduledOvertime && job.scheduledOvertimeKind !== 'capacity_overflow_overtime' ? <small style={{ color: 'var(--warning)', fontWeight: 800 }}>Overtime programado · descanso semanal · hasta {formatTime(job.end)}</small> : null}
@@ -1524,7 +1524,7 @@ function ConflictBlock({ jobs, span, jobLinks, historyNote, onOpenAppointment }:
       }} style={{ cursor: 'pointer' }}>
         <div>
           <div className={styles.jobTitle}><strong>{job.customer}</strong><b className={styles.risk}>CONFLICT</b></div>
-          <span>{schedulingWorkSummary(jobLinks.get(job.id)?.appointment, job.quantity, jobLinks.get(job.id)?.project)} · Van capacity {formatTime(job.start)}–{formatTime(capacityEnd)}</span>
+          <span>{schedulingAssignmentSummary(jobLinks.get(job.id)?.appointment, job, jobLinks.get(job.id)?.project)} · Van capacity {formatTime(job.start)}–{formatTime(capacityEnd)}</span>
           <small>{assignmentReservationLabel(job)}</small>
           {capacityEnd !== job.end && hasServiceWorkEstimate(jobLinks.get(job.id)?.appointment, jobLinks.get(job.id)?.project) ? <small>Service-work estimate ends {formatTime(job.end)} · capacity remains protected through {formatTime(capacityEnd)}</small> : null}
           <small>{job.site} · {job.sector}</small>

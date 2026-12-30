@@ -1326,7 +1326,7 @@ function createOfficeBookingApi({
         || action === OFFICE_BOOKING_ACTIONS.CREATE_TEMPORARY_HOLD_WITH_TEXT;
       const bookingIntent = bookingIntentFromOffice(data);
       const result = await authority.createAppointment({
-        ...(withText ? { appointmentText: data.appointmentText ?? null } : {}),
+        ...(withText ? { appointmentText: data.appointmentText ?? null, invoiceEquipment: data.invoiceEquipment } : {}),
         offerId,
         offerVersion,
         optionId,

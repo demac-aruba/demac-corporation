@@ -4,7 +4,7 @@ import { useErpDecision } from '../use-erp-decision';
 import { useCustomerBookingAlerts } from '../crm/use-customer-booking-alerts';
 
 import type { BookingDocument } from '../../lib/document-booking';
-import { invoiceSplitPreview, invoiceSupportIds, invoiceTechnicianInstructions, invoiceWorkDescription, matchesInvoiceAllocation, type InvoiceSupport } from '../../lib/invoice-visit-allocation';
+import { invoiceEquipmentRows, invoiceSplitPreview, invoiceSupportIds, invoiceTechnicianInstructions, invoiceWorkDescription, matchesInvoiceAllocation, type InvoiceSupport } from '../../lib/invoice-visit-allocation';
 import { BookingTextFields, type BookingTextDraft } from './booking-text-fields';
 import { VisitReferenceEditor } from './booking-visit-references';
 import { BookingChargesEditor } from './appointment-charges';
@@ -363,6 +363,13 @@ function sameStringArray(left: string[], right: string[]) {
 export function LiveAppointmentCreateDrawer({ target, documentSource, availableSlotStarts, mode = 'standard', onClose, onCreated, onAvailabilityConflict, onSendSupport, support }: Props) {
   const invoicePlan = documentSource?.type === 'invoice' ? documentSource.plan : undefined;
   const invoiceSupport = invoicePlan && target.invoiceSupport;
+  const [equipmentChoices, setEquipmentChoices] = useState<Record<string, 'demac' | 'customer'>>({});
+  const installationRows = invoicePlan && invoiceSupport ? invoiceEquipmentRows(invoicePlan, invoiceSupport, target.vanName) : [];
+  const invoiceEquipment = installationRows.flatMap(({ key, lineId, unit, source }) => {
+    const selected = equipmentChoices[key] || source;
+    return selected ? [{ lineId, unit, source: selected }] : [];
+  });
+  const missingEquipment = installationRows.length !== invoiceEquipment.length;
   const [supportActive, setSupportActive] = useState(Boolean(support));
   useEffect(() => { if (support?.target) setSupportActive(true); }, [support?.target]);
   const { principal } = useAuth();
@@ -1448,7 +1455,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
 
   // Snapshot before the first await. A lost response must replay these exact strings.
   const confirmBooking = async (acknowledgedBudget?: string, requestCapacityOvertime = false, draft = readBookingText()) => {
-    if (!draft) return;
+    if (!draft || missingEquipment) return;
     if (!await customerAlerts.checkBeforeBooking()) return;
     if ((chargeDraft || chargeTab) && !chargesInput?.quoteToken) { setAuthorityError('Revisa los importes y espera la tarifa actualizada antes de confirmar.'); setChargeTab(true); return; }
     if (requestCapacityOvertime && !activeCapacityOvertime) return;
@@ -1553,6 +1560,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
     const option = selectedValidatedOption;
     try {
       const result = await confirmOfficeAppointment({
+        ...(invoiceEquipment.length ? { invoiceEquipment } : {}),
         appointmentText: draft.workText,
         ...(hasVisitReferences(visitReferences) ? { visitReferences } : {}),
         ...(chargesInput ? { charges: chargesInput } : {}),
@@ -1894,6 +1902,28 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
                   {invoiceSupport && invoiceSplitPreview(invoicePlan, invoiceSupport).map(detail => (
                     <small key={detail} style={{ whiteSpace: 'pre-line' }}>{detail}</small>
                   ))}
+                  {installationRows.length > 0 && <div className={styles.invoiceEquipment}>
+                    <strong>Equipment by van</strong>
+                    <small>Each crew will see its own installation and what the other van will do at this address.</small>
+                    {installationRows.map(({ key, label, van, source }, index) => (
+                      <label key={key}>
+                        <strong>{van} · AC {index + 1}</strong>
+                        <small>{label}</small>
+                        {source === 'demac' ? <b>Sold by DEMAC · Linked to invoice</b> :
+                          <select disabled={busy} aria-label={van + ' · AC ' + (index + 1) + ' equipment source'}
+                            value={equipmentChoices[key] || source || ''} required
+                            onChange={event => {
+                              const value = event.target.value;
+                              if (value === 'customer' || value === 'demac') setEquipmentChoices(prev => ({ ...prev, [key]: value }));
+                            }}>
+                            <option value="" disabled>Choose who supplies this AC</option>
+                            <option value="customer">Customer’s own AC</option>
+                            <option value="demac">Sold by DEMAC</option>
+                          </select>}
+                      </label>
+                    ))}
+                    {missingEquipment && <strong role="status">Select the equipment source for each AC to confirm.</strong>}
+                  </div>}
                   {invoicePlan.materials.length > 0 && <details className={styles.disclosure}>
                     <summary><strong>Equipment &amp; extras</strong><span>No extra spots</span></summary>
                     <ul>{invoicePlan.materials.map((label, index) => <li key={index}>{label}</li>)}</ul>
@@ -2179,7 +2209,7 @@ export function LiveAppointmentCreateDrawer({ target, documentSource, availableS
             {!invoicePlan && !isSpecialBooking && !backdatedTarget ? <button type="button" className={styles.secondaryButton} style={{ color: 'var(--warning, #b45309)', borderColor: 'var(--warning, #f59e0b)' }} disabled={!selectedValidatedOption || busy || checking || projectWriteBlocked} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void holdBooking()}>{holding ? 'Holding…' : 'Temporary hold'}</button> : null}
             <button type="button" className={styles.confirmButton} disabled={isSpecialBooking
               ? busy || projectWriteBlocked || !locationReady || !selectedCustomer || !selectedProperty || !workValid || (isAfterHours && !validAfterHoursStart(requestTarget.start))
-              : (invoicePlan && !workValid) || (!selectedValidatedOption && !activeCapacityOvertime) || busy || checking || projectWriteBlocked || (backdatedTarget && !backdatingAcknowledged)} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void confirmBooking()}>{saving ? 'Confirming…' : isRestDayOvertime ? 'Review and confirm overtime' : isAfterHours ? `Create for ${requestTarget.vanName}` : backdatedTarget ? 'Save backdated appointment' : activeCapacityOvertime && !selectedValidatedOption ? 'Revisar posible overtime' : 'Confirm appointment'}</button>
+              : missingEquipment || (invoicePlan && !workValid) || (!selectedValidatedOption && !activeCapacityOvertime) || busy || checking || projectWriteBlocked || (backdatedTarget && !backdatingAcknowledged)} title={projectWriteBlocked ? 'Project scheduling permission or a published Project required' : undefined} onClick={() => void confirmBooking()}>{saving ? 'Confirming…' : isRestDayOvertime ? 'Review and confirm overtime' : isAfterHours ? `Create for ${requestTarget.vanName}` : backdatedTarget ? 'Save backdated appointment' : activeCapacityOvertime && !selectedValidatedOption ? 'Revisar posible overtime' : 'Confirm appointment'}</button>
           </div>
           </>}
         </footer>

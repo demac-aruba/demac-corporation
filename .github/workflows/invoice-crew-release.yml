@@ -1,0 +1,115 @@
+name: Split invoice crew instructions
+on:
+  pull_request:
+    paths: ['.github/workflows/invoice-crew-release.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/invoice-crew-release.yml']
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check the approved sources and parent
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = '51035a4c7d27358577cc69a8d42eac9a65000c29'
+          export GIT_INDEX_FILE="$RUNNER_TEMP/approved-index"
+          git read-tree HEAD
+          git update-index --force-remove .github/workflows/invoice-crew-release.yml
+          test "$(git write-tree)" = 'fa74f6d89d588079e1ee7d281c8fbb7be090eb2c'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --prefix functions --no-audit --no-fund
+      - run: npm run validate:firebase --prefix functions
+      - run: npm run test:field-authority --prefix functions
+      - run: npm run test:booking-authority --prefix functions
+      - run: npm run test:transactional-whatsapp --prefix functions
+      - run: npm run test:booking-references --prefix functions
+  publish:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.before == '51035a4c7d27358577cc69a8d42eac9a65000c29' &&
+      startsWith(github.event.head_commit.message, '[deploy-invoice-crews] ') &&
+      contains(github.event.head_commit.message, '[merge-only]')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    concurrency:
+      group: field-operations-authority-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEMAC_CORPORATION }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only existing functions and check their active revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=(--project=demac-corporation --gen2 --region=us-central1)
+          names=(fieldOperationsAuthority sendDailyTechnicianSchedules notifyBookingReferenceUpdate queueAppointmentConfirmation officeBookingAuthority)
+          describe() {
+            gcloud functions describe "$1" "${target[@]}" --format=json |
+              jq -er --arg name "$1" '
+                select(.state == "ACTIVE" and .buildConfig.entryPoint == $name)
+                | select($name != "officeBookingAuthority" or .serviceConfig.environmentVariables.DEMAC_COMMERCIAL_ENABLED == "true")
+                | select($name != "queueAppointmentConfirmation" or .eventTrigger.eventType == "google.cloud.firestore.document.v1.written")
+                | select($name != "notifyBookingReferenceUpdate" or .eventTrigger.eventType == "google.cloud.firestore.document.v1.updated")
+                | .serviceConfig.revision | select(length > 0)'
+          }
+          for name in "${names[@]}"; do
+            describe "$name" > "$RUNNER_TEMP/prior-$name"
+          done
+          publish_one() {
+            local name="$1" revision action endpoint origin status
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            gcloud functions deploy "$name" "${target[@]}" --source=functions --quiet --format='value(state)'
+            revision="$(describe "$name")"
+            test "$revision" != "$(cat "$RUNNER_TEMP/prior-$name")"
+            echo "$name ACTIVE · $revision" | tee -a "$GITHUB_STEP_SUMMARY"
+            case "$name" in
+              fieldOperationsAuthority) action=get_schedule ;;
+              officeBookingAuthority) action=get_invoice_work ;;
+              *) return 0 ;;
+            esac
+            endpoint="https://us-central1-demac-corporation.cloudfunctions.net/$name"
+            origin=https://demac-aruba.com
+            curlArgs=(--silent --show-error --retry 3 --max-time 25 --header "Origin: $origin" --write-out '%{http_code}')
+            status="$(curl "${curlArgs[@]}" --request OPTIONS --dump-header "$RUNNER_TEMP/$name-headers" --output /dev/null \
+              --header 'Access-Control-Request-Method: POST' --header 'Access-Control-Request-Headers: authorization,content-type' "$endpoint")"
+            test "$status" = 204
+            grep -Eiq '^access-control-allow-origin: (https://demac-aruba\.com|\*)[[:space:]]*$' "$RUNNER_TEMP/$name-headers"
+            status="$(curl "${curlArgs[@]}" --header 'Content-Type: application/json' --output "$RUNNER_TEMP/$name-auth.json" \
+              --data "{\"action\":\"$action\",\"data\":{}}" "$endpoint")"
+            test "$status" = 401
+            jq -e '.error.code == "unauthenticated"' "$RUNNER_TEMP/$name-auth.json" >/dev/null
+          }
+          # Publish the readers before accepting the new split allocation.
+          publish_one fieldOperationsAuthority &
+          field=$!
+          publish_one sendDailyTechnicianSchedules &
+          daily=$!
+          wait "$field"
+          wait "$daily"
+          publish_one notifyBookingReferenceUpdate &
+          reference=$!
+          publish_one queueAppointmentConfirmation &
+          confirmation=$!
+          wait "$reference"
+          wait "$confirmation"
+          publish_one officeBookingAuthority

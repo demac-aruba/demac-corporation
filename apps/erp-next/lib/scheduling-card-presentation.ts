@@ -2,6 +2,15 @@ import type { BrowserAppointmentRecord } from './browser-operational';
 import type { CalendarDispatchJob } from './scheduling-capacity';
 import type { SchedulingProjectLabel } from './scheduling-project-labels';
 
+export function schedulingAssignmentSummary(appointment: BrowserAppointmentRecord | undefined, job: CalendarDispatchJob, project?: SchedulingProjectLabel) {
+  if (project || !job.invoiceAssignment) return schedulingWorkSummary(appointment, job.quantity, project);
+  if (!job.invoiceAssignment.length) return 'Van assignment pending verification';
+  return job.invoiceAssignment.map(line => {
+    const source = line.equipmentSource === 'demac' ? ' · Sold by DEMAC' : line.equipmentSource === 'customer' ? ' · Customer’s own AC' : '';
+    return `${line.quantity} × ${line.label}${source}`;
+  }).join(' + ');
+}
+
 export function schedulingWorkSummary(appointment: BrowserAppointmentRecord | undefined, assignmentQuantity?: number, project?: SchedulingProjectLabel) {
   if (project) return ['Project', project.name, ...project.phaseNames].join(' · ');
   const lines = appointment?.workSummaryLines;

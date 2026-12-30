@@ -11,6 +11,8 @@ export type OperationalDay = {
 };
 
 export type CalendarDispatchJob = DispatchJob & {
+  /** Read-only, per-van work for a split invoice. Never used for totals or capacity. */
+  invoiceAssignment?: Array<{ label: string; quantity: number; equipmentSource?: 'demac' | 'customer' }>;
   possibleOvertime?: boolean;
   scheduledOvertime?: boolean;
   scheduledOvertimeKind?: string;

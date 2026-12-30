@@ -1,3 +1,4 @@
+const { invoiceVanWork } = require('./invoiceVanWork');
 const { canonicalizeVanCatalog, resolveCanonicalVanId } = require('./bookingVanIdentity');
 const { resolveCrewMembership } = require('./bookingSchedulingPrimitives');
 
@@ -307,26 +308,9 @@ function finiteNumberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-// Render only the current van's share. Never copy it into editable notes,
-// customer text, the immutable visit record or the helper's billable scope.
-function fieldTechnicianInstructions(order, appointment) {
-  const notes = text(order.technicianInstructions, 1500);
-  const lines = order.invoiceAssignment;
-  if (!appointment?.sourceInvoice?.id || appointment.workloadSupport !== true ||
-      !appointment.offerId || order.bookingOfferId !== appointment.offerId ||
-      !Array.isArray(appointment.workOrderIds) || !appointment.workOrderIds.includes(order.id) ||
-      !Array.isArray(lines) || !lines.length) return notes;
-  const units = new Map();
-  for (const line of lines) {
-    const label = text(line?.label, 240);
-    if (!label || !Number.isSafeInteger(line.quantity) || line.quantity < 1) return notes;
-    units.set(label, (units.get(label) || 0) + line.quantity);
-  }
-  const work = [...units].map(([label, quantity]) => quantity + ' × ' + label).join(' · ');
-  return ['Esta van · ' + work, notes].filter(Boolean).join('\n');
-}
-
 function projectScheduleJob({ order, client, property, appointment, identity, assignment }) {
+  const vanWork = invoiceVanWork(order, appointment);
+  const notes = text(order.technicianInstructions, 1500);
   return {
     id: order.id,
     workOrderId: order.id,
@@ -348,7 +332,8 @@ function projectScheduleJob({ order, client, property, appointment, identity, as
     arrivalWhatsapp: text(order.locationSnapshot ? order.locationSnapshot.accessContact?.phone : client?.whatsapp || client?.phone, 80),
     accessInstructions: text(order.locationSnapshot?.accessInstructions || property?.accessInstructions || property?.propertyAccessInstructions || property?.entryInstructions || property?.accessNotes, 1500),
     customerFacingDescription: text(order.customerFacingDescription || order.problem, 1500),
-    technicianInstructions: fieldTechnicianInstructions(order, appointment),
+    technicianInstructions: [vanWork?.instructions, notes].filter(Boolean).join('\n'),
+    ...(vanWork ? { vanWorkSummary: vanWork.summary, vanWorkQuantity: vanWork.quantity } : {}),
     plannedWork: plannedWorkItems(order, appointment),
     estimatedQuantity: Math.max(0, Number(order.airConditionerCount) || 0),
     vanId: canonicalVanReference(order.vanId, assignment.context),
